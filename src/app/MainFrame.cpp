@@ -1,0 +1,185 @@
+#include "MainFrame.h"
+
+#include <wx/filedlg.h>
+#include <wx/menu.h>
+#include <wx/msgdlg.h>
+#include <wx/sizer.h>
+#include <wx/statusbr.h>
+
+#include "NavSidebar.h"
+#include "Theme.h"
+#include "views/AccountsView.h"
+#include "views/BudgetView.h"
+#include "views/ImportView.h"
+#include "views/ReconcileView.h"
+#include "views/RegisterView.h"
+#include "views/ReportsView.h"
+
+namespace {
+enum MenuIds {
+    ID_IMPORT = wxID_HIGHEST + 1,
+    ID_RECONCILE,
+    ID_VIEW_BUDGET,
+    ID_VIEW_REPORTS,
+    ID_VIEW_ACCOUNTS,
+    ID_VIEW_REGISTER,
+    ID_VIEW_IMPORT,
+};
+}
+
+MainFrame::MainFrame(AppContext& ctx, const wxSize& clientSize)
+    : wxFrame(nullptr, wxID_ANY, "Track Finance"), ctx_(ctx) {
+    SetBackgroundColour(theme::colors().appBg);
+    BuildMenu();
+    auto* sb = CreateStatusBar(2);
+    int widths[] = {-1, 220};
+    sb->SetStatusWidths(2, widths);
+
+    auto* root = new wxBoxSizer(wxHORIZONTAL);
+    sidebar_ = new NavSidebar(this, ctx_);
+    sidebar_->onNavigate = [this](const NavRequest& r) { NavigateTo(r); };
+    root->Add(sidebar_, 0, wxEXPAND);
+
+    book_ = new wxSimplebook(this);
+    book_->SetBackgroundColour(theme::colors().appBg);
+    auto add = [&](ViewId id, ViewBase* v) {
+        pageIndex_[id] = static_cast<int>(book_->GetPageCount());
+        views_[id] = v;
+        book_->AddPage(v, v->Title());
+    };
+    add(ViewId::Budget, new BudgetView(book_, ctx_));
+    add(ViewId::Reports, new ReportsView(book_, ctx_));
+    add(ViewId::Accounts, new AccountsView(book_, ctx_));
+    add(ViewId::Register, new RegisterView(book_, ctx_));
+    add(ViewId::Import, new ImportView(book_, ctx_));
+    add(ViewId::Reconcile, new ReconcileView(book_, ctx_));
+    root->Add(book_, 1, wxEXPAND);
+    SetSizer(root);
+
+    ctx_.navigate = [this](const NavRequest& r) { NavigateTo(r); };
+    ctx_.setStatus = [this](const wxString& s) { SetStatusText(s, 0); };
+    ctx_.cmds->onChange = [this] { OnLedgerChanged(); };
+
+    SetClientSize(clientSize);
+    sidebar_->Reload();
+    UpdateTitle();
+}
+
+void MainFrame::BuildMenu() {
+    auto* file = new wxMenu;
+    file->Append(wxID_NEW, "&New Book...\tCtrl+N");
+    file->Append(wxID_OPEN, "&Open Book...\tCtrl+O");
+    file->AppendSeparator();
+    file->Append(ID_IMPORT, "&Import Statement or QIF...\tCtrl+I");
+    file->Append(ID_RECONCILE, "&Reconcile Account...\tCtrl+R");
+    file->AppendSeparator();
+    file->Append(wxID_EXIT, "E&xit");
+    auto* edit = new wxMenu;
+    edit->Append(wxID_UNDO, "&Undo\tCtrl+Z");
+    edit->Append(wxID_REDO, "&Redo\tCtrl+Y");
+    auto* view = new wxMenu;
+    view->Append(ID_VIEW_BUDGET, "&Budget\tCtrl+1");
+    view->Append(ID_VIEW_REGISTER, "&Register\tCtrl+2");
+    view->Append(ID_VIEW_ACCOUNTS, "&Accounts\tCtrl+3");
+    view->Append(ID_VIEW_REPORTS, "R&eports\tCtrl+4");
+    view->Append(ID_VIEW_IMPORT, "&Import\tCtrl+5");
+    auto* bar = new wxMenuBar;
+    bar->Append(file, "&File");
+    bar->Append(edit, "&Edit");
+    bar->Append(view, "&View");
+    SetMenuBar(bar);
+
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { Close(); }, wxID_EXIT);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { OnOpen(); }, wxID_OPEN);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { OnNew(); }, wxID_NEW);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { OnImport(); }, ID_IMPORT);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) {
+        NavRequest r{ViewId::Reconcile, currentAccount_};
+        NavigateTo(r);
+    }, ID_RECONCILE);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { ctx_.cmds->undo(); }, wxID_UNDO);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { ctx_.cmds->redo(); }, wxID_REDO);
+    Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) {
+        e.Enable(ctx_.cmds->canUndo());
+        e.SetText(ctx_.cmds->canUndo() ? "&Undo " + theme::u8(ctx_.cmds->undoLabel()) + "\tCtrl+Z" : wxString("&Undo\tCtrl+Z"));
+    }, wxID_UNDO);
+    Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) {
+        e.Enable(ctx_.cmds->canRedo());
+        e.SetText(ctx_.cmds->canRedo() ? "&Redo " + theme::u8(ctx_.cmds->redoLabel()) + "\tCtrl+Y" : wxString("&Redo\tCtrl+Y"));
+    }, wxID_REDO);
+    auto nav = [this](ViewId v) { return [this, v](wxCommandEvent&) { NavigateTo(NavRequest{v, currentAccount_}); }; };
+    Bind(wxEVT_MENU, nav(ViewId::Budget), ID_VIEW_BUDGET);
+    Bind(wxEVT_MENU, nav(ViewId::Register), ID_VIEW_REGISTER);
+    Bind(wxEVT_MENU, nav(ViewId::Accounts), ID_VIEW_ACCOUNTS);
+    Bind(wxEVT_MENU, nav(ViewId::Reports), ID_VIEW_REPORTS);
+    Bind(wxEVT_MENU, nav(ViewId::Import), ID_VIEW_IMPORT);
+}
+
+ViewBase* MainFrame::View(ViewId id) const {
+    auto it = views_.find(id);
+    return it == views_.end() ? nullptr : it->second;
+}
+
+ViewBase* MainFrame::CurrentView() const { return View(current_); }
+
+void MainFrame::NavigateTo(const NavRequest& req) {
+    NavRequest r = req;
+    if ((r.view == ViewId::Register || r.view == ViewId::Reconcile) && r.accountId == tf::kNoId) {
+        // default to the first bank account
+        for (auto& a : ctx_.ledger->accounts())
+            if (a.kind == tf::AccountKind::Bank) { r.accountId = a.id; break; }
+    }
+    current_ = r.view;
+    if (r.accountId != tf::kNoId) currentAccount_ = r.accountId;
+    auto* v = View(r.view);
+    v->EnsureFresh();
+    v->Navigate(r);
+    if (!r.state.empty()) v->ApplyState(r.state);
+    book_->ChangeSelection(static_cast<size_t>(pageIndex_[r.view]));
+    sidebar_->SetCurrent(r.view, r.view == ViewId::Register || r.view == ViewId::Reconcile ? r.accountId : tf::kNoId);
+    UpdateTitle();
+}
+
+void MainFrame::OnLedgerChanged() {
+    sidebar_->Reload();
+    for (auto& [id, v] : views_) v->Invalidate();
+    if (auto* v = CurrentView()) v->EnsureFresh();
+    UpdateTitle();
+}
+
+void MainFrame::UpdateTitle() {
+    wxString file = theme::u8(ctx_.ledger->path()).AfterLast('\\').AfterLast('/');
+    auto* v = CurrentView();
+    SetTitle((v ? v->Title() + " - " : wxString()) + file + " - Track Finance");
+    SetStatusText(wxString::Format("%d transactions", ctx_.ledger->transactionCount()), 1);
+}
+
+void MainFrame::OnOpen() {
+    wxFileDialog dlg(this, "Open book", "", "", "Track Finance books (*.tfdb;*.db)|*.tfdb;*.db|All files (*.*)|*.*",
+                     wxFD_OPEN | wxFD_FILE_MUST_EXIST);
+    if (dlg.ShowModal() != wxID_OK) return;
+    if (ctx_.openLedger && ctx_.openLedger(theme::s8(dlg.GetPath()))) {
+        ctx_.cmds->onChange = [this] { OnLedgerChanged(); };
+        OnLedgerChanged();
+        NavigateTo(NavRequest{ViewId::Accounts});
+    }
+}
+
+void MainFrame::OnNew() {
+    wxFileDialog dlg(this, "New book", "", "untitled.tfdb", "Track Finance books (*.tfdb)|*.tfdb", wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
+    if (dlg.ShowModal() != wxID_OK) return;
+    wxRemoveFile(dlg.GetPath());
+    if (ctx_.openLedger && ctx_.openLedger(theme::s8(dlg.GetPath()))) {
+        ctx_.cmds->onChange = [this] { OnLedgerChanged(); };
+        OnLedgerChanged();
+        NavigateTo(NavRequest{ViewId::Accounts});
+    }
+}
+
+void MainFrame::OnImport() {
+    wxFileDialog dlg(this, "Import", "", "", "Statements and QIF (*.ofx;*.qfx;*.qif)|*.ofx;*.qfx;*.qif|All files (*.*)|*.*",
+                     wxFD_OPEN | wxFD_FILE_MUST_EXIST);
+    if (dlg.ShowModal() != wxID_OK) return;
+    NavigateTo(NavRequest{ViewId::Import});
+    static_cast<ImportView*>(View(ViewId::Import))->LoadFile(dlg.GetPath());
+}

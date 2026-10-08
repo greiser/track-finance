@@ -1,0 +1,3 @@
+// Standard wx resources (icons, cursors). The manifest comes from track-finance.manifest.
+#define wxUSE_NO_MANIFEST 1
+#include "wx/msw/wx.rc"

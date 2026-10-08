@@ -1,0 +1,361 @@
+#include "QifImport.h"
+
+#include <fstream>
+#include <map>
+#include <sstream>
+#include <unordered_map>
+
+namespace tf {
+
+namespace {
+
+std::string trim(std::string s) {
+    while (!s.empty() && (s.back() == '\r' || s.back() == '\n' || s.back() == ' ' || s.back() == '\t')) s.pop_back();
+    size_t i = 0;
+    while (i < s.size() && (s[i] == ' ' || s[i] == '\t')) ++i;
+    return s.substr(i);
+}
+
+std::string lower(std::string s) {
+    for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+struct QifSplit {
+    std::string category;
+    std::string memo;
+    std::optional<Money> amount;
+};
+
+struct QifRecord {
+    std::map<char, std::string> f;  // last value per field code (non-split fields)
+    std::vector<QifSplit> splits;
+    bool has(char c) const { return f.count(c) != 0; }
+    std::string get(char c) const {
+        auto it = f.find(c);
+        return it == f.end() ? std::string() : it->second;
+    }
+};
+
+ClearState clearFrom(const std::string& c) {
+    if (c.empty()) return ClearState::Uncleared;
+    char ch = c[0];
+    if (ch == 'X' || ch == 'x' || ch == 'R' || ch == 'r') return ClearState::Reconciled;
+    if (ch == '*' || ch == 'c' || ch == 'C') return ClearState::Cleared;
+    return ClearState::Uncleared;
+}
+
+struct AcctTypeInfo {
+    AccountType type;
+    AccountKind kind;
+};
+
+AcctTypeInfo qifAccountType(const std::string& t) {
+    auto l = lower(t);
+    if (l == "ccard" || l == "credit card") return {AccountType::Liability, AccountKind::CreditCard};
+    if (l == "oth l" || l == "liability") return {AccountType::Liability, AccountKind::Loan};
+    if (l == "cash") return {AccountType::Asset, AccountKind::Cash};
+    if (l == "oth a" || l == "asset") return {AccountType::Asset, AccountKind::Generic};
+    if (l == "invst" || l == "port" || l == "401(k)/403(b)") return {AccountType::Asset, AccountKind::Investment};
+    return {AccountType::Asset, AccountKind::Bank};
+}
+
+struct PendingTransfer {
+    Id txnId;
+    Id otherSplitId;  // split in the "to" account awaiting its mirror record
+};
+
+class Importer {
+public:
+    Importer(Ledger& l, const QifImportOptions& o) : L(l), opt(o) {}
+
+    QifImportResult run(const std::string& text) {
+        DbTxn tx(L.db());
+        std::istringstream in(text);
+        std::string line;
+        QifRecord rec;
+        bool inRecord = false;
+        while (std::getline(in, line)) {
+            line = trim(line);
+            if (line.empty()) continue;
+            if (line[0] == '!') {
+                if (inRecord) flush(rec);
+                rec = QifRecord();
+                inRecord = false;
+                header(line);
+                continue;
+            }
+            if (line[0] == '^') {
+                flush(rec);
+                rec = QifRecord();
+                inRecord = false;
+                continue;
+            }
+            inRecord = true;
+            char code = line[0];
+            std::string val = line.substr(1);
+            if (code == 'S') {
+                rec.splits.push_back(QifSplit{val, "", std::nullopt});
+            } else if (code == 'E' && !rec.splits.empty()) {
+                rec.splits.back().memo = val;
+            } else if (code == '$' && !rec.splits.empty()) {
+                rec.splits.back().amount = Money::parse(val);
+            } else {
+                rec.f[code] = val;
+            }
+        }
+        if (inRecord) flush(rec);
+        tx.commit();
+        L.touch();
+        return res;
+    }
+
+private:
+    enum class Mode { None, AccountList, Account, Category, Txn, Skip };
+
+    void header(const std::string& line) {
+        auto l = lower(line);
+        if (l.rfind("!option:autoswitch", 0) == 0) { autoSwitch = true; mode = Mode::AccountList; return; }
+        if (l.rfind("!clear:autoswitch", 0) == 0) { autoSwitch = false; mode = Mode::None; return; }
+        if (l.rfind("!account", 0) == 0) { mode = autoSwitch ? Mode::AccountList : Mode::Account; return; }
+        if (l.rfind("!type:cat", 0) == 0) { mode = Mode::Category; return; }
+        if (l.rfind("!type:", 0) == 0) {
+            std::string t = line.substr(6);
+            auto lt = lower(t);
+            if (lt == "bank" || lt == "cash" || lt == "ccard" || lt == "oth a" || lt == "oth l") {
+                mode = Mode::Txn;
+                curType = t;
+                if (current == kNoId) current = accountFor(opt.defaultAccountName, t);
+            } else {
+                mode = Mode::Skip;
+                res.warnings.push_back("skipped unsupported section " + line);
+            }
+            return;
+        }
+        mode = Mode::Skip;
+    }
+
+    Id accountFor(const std::string& name, const std::string& qifType) {
+        auto key = lower(name);
+        if (auto it = qifAccounts.find(key); it != qifAccounts.end()) return it->second;
+        auto info = qifAccountType(qifType);
+        std::string full = std::string(Ledger::rootName(info.type)) + ":" + name;
+        bool existed = L.findAccount(full) != nullptr;
+        Id id = L.ensureAccount(full, info.type, info.kind);
+        if (!existed) ++res.accountsCreated;
+        qifAccounts[key] = id;
+        return id;
+    }
+
+    void flush(const QifRecord& r) {
+        if (r.f.empty() && r.splits.empty()) return;
+        switch (mode) {
+            case Mode::AccountList:
+            case Mode::Account: {
+                auto name = r.get('N');
+                if (name.empty()) return;
+                Id id = accountFor(name, r.has('T') ? r.get('T') : opt.defaultAccountType);
+                if (r.has('D')) {
+                    if (auto a = L.account(id); a && a->description.empty()) {
+                        Account copy = *a;
+                        copy.description = r.get('D');
+                        L.updateAccount(copy);
+                    }
+                }
+                current = id;
+                break;
+            }
+            case Mode::Category: {
+                auto name = r.get('N');
+                if (name.empty()) return;
+                catIsIncome[lower(name)] = r.has('I');
+                break;
+            }
+            case Mode::Txn:
+                txn(r);
+                break;
+            default:
+                break;
+        }
+    }
+
+    // Resolve a category string ("Food:Groceries", "Food:Groceries/Class") to an account.
+    Id category(std::string cat, Money amountOnAccount) {
+        if (auto slash = cat.find('/'); slash != std::string::npos) cat = cat.substr(0, slash);
+        cat = trim(cat);
+        if (cat.empty()) return uncategorized(amountOnAccount);
+        auto key = lower(cat);
+        if (auto it = catCache.find(key); it != catCache.end()) return it->second;
+        // Already a full path?
+        auto root = cat.substr(0, cat.find(':'));
+        if (auto t = accountTypeFromName(root); t && cat.find(':') != std::string::npos) {
+            Id id = L.ensureAccount(cat, *t);
+            catCache[key] = id;
+            return id;
+        }
+        bool income;
+        if (auto it = catIsIncome.find(key); it != catIsIncome.end()) income = it->second;
+        else income = amountOnAccount.cents > 0;
+        std::string full = std::string(income ? "Income:" : "Expenses:") + cat;
+        bool existed = L.findAccount(full) != nullptr;
+        Id id = L.ensureAccount(full, income ? AccountType::Income : AccountType::Expense);
+        if (!existed) ++res.categoriesCreated;
+        catCache[key] = id;
+        return id;
+    }
+
+    Id uncategorized(Money amountOnAccount) {
+        (void)amountOnAccount;
+        return L.ensureAccount("Expenses:Uncategorized", AccountType::Expense);
+    }
+
+    Id openingBalances() { return L.ensureAccount("Equity:Opening Balances", AccountType::Equity); }
+
+    static bool isTransfer(const std::string& s, std::string& name) {
+        auto t = trim(s);
+        if (auto slash = t.find('/'); slash != std::string::npos && t.find(']') < slash) t = t.substr(0, slash);
+        if (t.size() >= 2 && t.front() == '[' && t.back() == ']') {
+            name = t.substr(1, t.size() - 2);
+            return true;
+        }
+        return false;
+    }
+
+    std::string pendKey(Id from, Id to, Date d, Money amountOnFrom) {
+        return std::to_string(from) + "|" + std::to_string(to) + "|" + std::to_string(d.ymd) + "|" + std::to_string(amountOnFrom.cents);
+    }
+
+    void txn(const QifRecord& r) {
+        ++res.recordsRead;
+        auto date = Date::parse(r.get('D'));
+        if (!date) {
+            res.warnings.push_back("bad date '" + r.get('D') + "' skipped");
+            return;
+        }
+        std::optional<Money> total = r.has('T') ? Money::parse(r.get('T')) : (r.has('U') ? Money::parse(r.get('U')) : std::nullopt);
+        if (!total) {
+            Money s;
+            for (auto& sp : r.splits) s += sp.amount.value_or(Money());
+            total = s;
+        }
+        // Liability/asset registers both use "amount on this account" sign in QIF:
+        // positive = money into the account (deposit / card payment), which is a debit for both.
+        Money amt = *total;
+        ClearState cs = clearFrom(r.get('C'));
+        Id acct = current;
+        std::string lcat = r.get('L');
+
+        // Mirror of a transfer already recorded from the other side?
+        std::string xname;
+        if (r.splits.empty() && isTransfer(lcat, xname)) {
+            Id other = (lower(xname) == lower(nameOf(acct))) ? kNoId : accountFor(xname, "Bank");
+            if (other != kNoId) {
+                auto key = pendKey(other, acct, *date, -amt);
+                auto it = pending.find(key);
+                if (it != pending.end() && !it->second.empty()) {
+                    PendingTransfer p = it->second.back();
+                    it->second.pop_back();
+                    if (cs != ClearState::Uncleared) L.setSplitState(p.otherSplitId, cs);
+                    ++res.transfersPaired;
+                    return;
+                }
+            }
+        }
+
+        Transaction t;
+        t.date = *date;
+        t.num = r.get('N');
+        t.payee = r.get('P');
+        t.memo = r.get('M');
+        Split mine;
+        mine.accountId = acct;
+        mine.amount = amt;
+        mine.state = cs;
+        t.splits.push_back(mine);
+        std::vector<std::pair<size_t, Id>> transferSplits;  // (split index, other account)
+        if (r.splits.empty()) {
+            Split s;
+            s.amount = -amt;
+            if (isTransfer(lcat, xname)) {
+                if (lower(xname) == lower(nameOf(acct))) {
+                    s.accountId = openingBalances();
+                } else {
+                    s.accountId = accountFor(xname, "Bank");
+                    transferSplits.emplace_back(1, s.accountId);
+                }
+            } else {
+                s.accountId = category(lcat, amt);
+            }
+            t.splits.push_back(s);
+        } else {
+            Money sum;
+            for (auto& qs : r.splits) {
+                Split s;
+                Money a = qs.amount.value_or(Money());
+                sum += a;
+                s.amount = -a;
+                s.memo = qs.memo;
+                if (isTransfer(qs.category, xname)) {
+                    if (lower(xname) == lower(nameOf(acct))) {
+                        s.accountId = openingBalances();
+                    } else {
+                        s.accountId = accountFor(xname, "Bank");
+                        transferSplits.emplace_back(t.splits.size(), s.accountId);
+                    }
+                } else {
+                    s.accountId = category(qs.category, a);
+                }
+                t.splits.push_back(s);
+            }
+            if (sum != amt) {
+                Split s;
+                s.amount = sum - amt;
+                s.accountId = L.ensureAccount("Expenses:Imbalance", AccountType::Expense);
+                s.memo = "QIF split total mismatch";
+                t.splits.push_back(s);
+                res.warnings.push_back("split total mismatch on " + date->iso() + " " + t.payee);
+            }
+        }
+        L.addTransaction(t);
+        ++res.transactionsCreated;
+        for (auto& [idx, other] : transferSplits) {
+            // The mirror record (in `other`) will carry amount = -(split amount on acct side)...
+            // i.e. amountOnFrom == amount flowing on acct for that leg == -t.splits[idx].amount.
+            pending[pendKey(acct, other, *date, -t.splits[idx].amount)].push_back({t.id, t.splits[idx].id});
+        }
+    }
+
+    std::string nameOf(Id acct) {
+        auto a = L.account(acct);
+        return a ? a->name : std::string();
+    }
+
+    Ledger& L;
+    QifImportOptions opt;
+    QifImportResult res;
+    Mode mode = Mode::None;
+    bool autoSwitch = false;
+    Id current = kNoId;
+    std::string curType;
+    std::unordered_map<std::string, Id> qifAccounts;
+    std::unordered_map<std::string, bool> catIsIncome;
+    std::unordered_map<std::string, Id> catCache;
+    std::unordered_map<std::string, std::vector<PendingTransfer>> pending;
+};
+
+}  // namespace
+
+QifImportResult importQifText(Ledger& ledger, const std::string& text, const QifImportOptions& opt) {
+    Importer imp(ledger, opt);
+    return imp.run(text);
+}
+
+QifImportResult importQifFile(Ledger& ledger, const std::string& path, const QifImportOptions& opt) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) throw std::runtime_error("cannot open " + path);
+    std::stringstream ss;
+    ss << f.rdbuf();
+    return importQifText(ledger, ss.str(), opt);
+}
+
+}  // namespace tf

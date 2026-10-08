@@ -1,0 +1,30 @@
+// Shared state handed to every view. Views never talk to each other directly; they read the
+// ledger, mutate it through `cmds` (undoable), and ask the shell to navigate.
+#pragma once
+#include <functional>
+#include <wx/string.h>
+
+#include "Commands.h"
+#include "Ledger.h"
+
+enum class ViewId { Accounts, Register, Budget, Reports, Import, Reconcile };
+
+struct NavRequest {
+    ViewId view = ViewId::Accounts;
+    tf::Id accountId = tf::kNoId;   // Register / Reconcile target
+    wxString state;                 // view-specific state name (see ViewBase::ApplyState)
+};
+
+struct AppContext {
+    tf::Ledger* ledger = nullptr;
+    tf::CommandStack* cmds = nullptr;
+    wxString dataDir;               // repo data/ folder when found (sample files), may be empty
+    bool screenshotMode = false;    // deterministic rendering: no caret blink, no animations, fixed "today"
+    tf::Date today;                 // fixed to 2026-09-30 in screenshot mode
+    std::function<void(const NavRequest&)> navigate;
+    std::function<void(const wxString&)> setStatus;
+    // Replaces the open ledger file (File > Open/New). Implemented by the app object.
+    std::function<bool(const std::string& path)> openLedger;
+    // Runs an undoable command and refreshes the UI.
+    void run(std::unique_ptr<tf::Command> c) { cmds->run(std::move(c)); }
+};

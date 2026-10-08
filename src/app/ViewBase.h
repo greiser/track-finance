@@ -1,0 +1,39 @@
+// Base class for the main views hosted in MainFrame's page book.
+//
+// Contract for view owners:
+//  * Reload(): rebuild everything from the ledger. Called lazily by the shell when the view is
+//    shown and ledger->revision() changed since the last load.
+//  * Navigate(req): the shell passes account ids etc. Default stores nothing.
+//  * ApplyState(name): put the view in a named, deterministic state for screenshots
+//    (e.g. "entry" for register inline entry). Return false for unknown names.
+//  * Title(): shown in the window title / status bar.
+#pragma once
+#include <wx/panel.h>
+
+#include "AppContext.h"
+#include "Theme.h"
+
+class ViewBase : public wxPanel {
+public:
+    ViewBase(wxWindow* parent, AppContext& ctx) : wxPanel(parent, wxID_ANY), ctx_(ctx) {
+        SetBackgroundColour(theme::colors().appBg);
+    }
+    virtual void Reload() = 0;
+    virtual void Navigate(const NavRequest& req) { (void)req; }
+    virtual bool ApplyState(const wxString& state) { return state.empty() || state == "default"; }
+    virtual wxString Title() const = 0;
+
+    void EnsureFresh() {
+        if (loadedRevision_ != ctx_.ledger->revision()) {
+            loadedRevision_ = ctx_.ledger->revision();
+            Reload();
+        }
+    }
+    void Invalidate() { loadedRevision_ = 0; }
+
+protected:
+    AppContext& ctx_;
+
+private:
+    uint64_t loadedRevision_ = 0;
+};

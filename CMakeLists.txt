@@ -1,0 +1,94 @@
+cmake_minimum_required(VERSION 3.25)
+
+# Reuse a prebuilt vcpkg tree (main checkout's vcpkg_installed) from any worktree:
+#   -DTF_VCPKG_INSTALLED=C:/dev/git/track-finance/vcpkg_installed   (or env TF_VCPKG_INSTALLED)
+# tools/build.bat passes this automatically. Must be set before project().
+if(NOT DEFINED TF_VCPKG_INSTALLED AND DEFINED ENV{TF_VCPKG_INSTALLED})
+  set(TF_VCPKG_INSTALLED "$ENV{TF_VCPKG_INSTALLED}")
+endif()
+if(TF_VCPKG_INSTALLED)
+  set(VCPKG_INSTALLED_DIR "${TF_VCPKG_INSTALLED}" CACHE PATH "" FORCE)
+  set(VCPKG_MANIFEST_INSTALL OFF CACHE BOOL "" FORCE)
+endif()
+if(NOT DEFINED VCPKG_TARGET_TRIPLET)
+  set(VCPKG_TARGET_TRIPLET x64-windows CACHE STRING "")
+endif()
+if(NOT CMAKE_TOOLCHAIN_FILE AND DEFINED ENV{VCPKG_ROOT})
+  set(CMAKE_TOOLCHAIN_FILE "$ENV{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake" CACHE FILEPATH "")
+endif()
+
+project(track_finance VERSION 0.1.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
+endif()
+
+if(MSVC)
+  add_compile_options(/W4 /permissive- /utf-8 /Zc:__cplusplus /MP /wd4100 /wd4996)
+  add_compile_definitions(_CRT_SECURE_NO_WARNINGS NOMINMAX UNICODE _UNICODE)
+endif()
+
+find_package(unofficial-sqlite3 CONFIG REQUIRED)
+find_package(Catch2 3 CONFIG REQUIRED)
+
+# ---------------------------------------------------------------- core (no UI)
+add_library(ledger_core STATIC
+  src/core/Money.cpp
+  src/core/Date.cpp
+  src/core/Db.cpp
+  src/core/Ledger.cpp
+  src/core/Budget.cpp
+  src/core/QifImport.cpp
+  src/core/OfxImport.cpp
+  src/core/Reconcile.cpp
+  src/core/Commands.cpp
+  src/core/Fixture.cpp
+)
+target_include_directories(ledger_core PUBLIC src/core)
+target_link_libraries(ledger_core PUBLIC unofficial::sqlite3::sqlite3)
+
+# ---------------------------------------------------------------- app
+option(TF_BUILD_APP "Build the wxWidgets app" ON)
+if(TF_BUILD_APP)
+find_package(wxWidgets CONFIG REQUIRED)
+# One file per view so parallel builders can own them independently.
+set(TF_APP_SOURCES
+  src/app/App.cpp
+  src/app/Cli.cpp
+  src/app/MainFrame.cpp
+  src/app/NavSidebar.cpp
+  src/app/Theme.cpp
+  src/app/Screenshot.cpp
+  src/app/Widgets.cpp
+  src/app/views/AccountsView.cpp
+  src/app/views/RegisterView.cpp
+  src/app/views/BudgetView.cpp
+  src/app/views/ReportsView.cpp
+  src/app/views/ImportView.cpp
+  src/app/views/ReconcileView.cpp
+)
+add_executable(track-finance WIN32 ${TF_APP_SOURCES} src/app/app.rc src/app/track-finance.manifest)
+target_include_directories(track-finance PRIVATE src/app)
+target_link_libraries(track-finance PRIVATE ledger_core wx::core wx::base)
+set_target_properties(track-finance PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+endif()
+
+# ---------------------------------------------------------------- tests
+enable_testing()
+add_executable(ledger_tests
+  tests/test_money_date.cpp
+  tests/test_ledger.cpp
+  tests/test_qif.cpp
+  tests/test_ofx.cpp
+  tests/test_reconcile.cpp
+  tests/test_budget.cpp
+  tests/test_commands.cpp
+)
+target_link_libraries(ledger_tests PRIVATE ledger_core Catch2::Catch2WithMain)
+target_compile_definitions(ledger_tests PRIVATE TF_DATA_DIR="${CMAKE_SOURCE_DIR}/data")
+set_target_properties(ledger_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+include(Catch)
+catch_discover_tests(ledger_tests DISCOVERY_MODE PRE_TEST)

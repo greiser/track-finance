@@ -1,0 +1,4149 @@
+!Option:AutoSwitch
+!Account
+NChecking
+TBank
+DFirst Community Bank checking ...4417
+^
+NSavings
+TBank
+DFirst Community Bank high-yield savings ...8802
+^
+NCredit Card
+TCCard
+DVisa Rewards card ...3391
+^
+!Clear:AutoSwitch
+!Type:Cat
+NSalary
+DGross salary
+I
+^
+NBonus
+DAnnual bonus
+I
+^
+NInterest
+DSavings interest
+I
+^
+NOther Income
+DMisc income / reimbursements
+I
+^
+NHousing:Rent
+DMonthly rent
+E
+^
+NHousing:Renters Insurance
+D
+E
+^
+NUtilities:Electric
+D
+E
+^
+NUtilities:Gas
+D
+E
+^
+NUtilities:Water
+D
+E
+^
+NUtilities:Internet
+D
+E
+^
+NUtilities:Phone
+D
+E
+^
+NFood:Groceries
+D
+E
+^
+NFood:Dining Out
+D
+E
+^
+NFood:Coffee
+D
+E
+^
+NAuto:Fuel
+D
+E
+^
+NAuto:Insurance
+D
+E
+^
+NAuto:Maintenance
+D
+E
+^
+NAuto:Parking
+D
+E
+^
+NSubscriptions:Streaming
+D
+E
+^
+NSubscriptions:Software
+D
+E
+^
+NSubscriptions:News
+D
+E
+^
+NShopping:Household
+D
+E
+^
+NShopping:Clothing
+D
+E
+^
+NShopping:Online
+D
+E
+^
+NHealth:Gym
+D
+E
+^
+NHealth:Medical
+DCopays
+E
+^
+NHealth:Pharmacy
+D
+E
+^
+NHealth:Insurance
+DPayroll health premium
+E
+^
+NPersonal Care
+D
+E
+^
+NEntertainment
+D
+E
+^
+NGifts
+D
+E
+^
+NTravel
+D
+E
+^
+NCash
+DATM withdrawals
+E
+^
+NBank Fees
+D
+E
+^
+NTaxes:Federal
+DFederal income tax withholding
+E
+^
+NTaxes:State
+DState income tax withholding
+E
+^
+NTaxes:Social Security
+D
+E
+^
+NTaxes:Medicare
+D
+E
+^
+!Account
+NChecking
+TBank
+DFirst Community Bank checking ...4417
+^
+!Type:Bank
+D01/01/2026
+T4218.37
+U4218.37
+CX
+POpening Balance
+L[Checking]
+^
+D01/01/2026
+T-2150.00
+U-2150.00
+CX
+N1041
+PMaple Court Apartments
+MRent January
+LHousing:Rent
+^
+D01/03/2026
+T-142.50
+U-142.50
+CX
+PGeico
+LAuto:Insurance
+^
+D01/03/2026
+T-14.00
+U-14.00
+CX
+PLemonade Insurance
+LHousing:Renters Insurance
+^
+D01/03/2026
+T-29.18
+U-29.18
+CX
+PGreat Clips
+LPersonal Care
+^
+D01/05/2026
+T-34.96
+U-34.96
+CX
+PWalgreens
+LHealth:Pharmacy
+^
+D01/05/2026
+T-69.00
+U-69.00
+CX
+PRose City Climbing Gym
+LHealth:Gym
+^
+D01/06/2026
+T-128.05
+U-128.05
+CX
+PPacific Power & Light
+LUtilities:Electric
+^
+D01/09/2026
+T-92.01
+U-92.01
+CX
+PCascade Natural Gas
+LUtilities:Gas
+^
+D01/11/2026
+T-60.00
+U-60.00
+CX
+PATM Withdrawal
+MCash
+LCash
+^
+D01/12/2026
+T-79.99
+U-79.99
+CX
+PComcast Xfinity
+LUtilities:Internet
+^
+D01/15/2026
+T3465.04
+U3465.04
+CX
+PNorthwind Analytics
+MPayroll Jan mid-month
+LSalary
+SSalary
+EPayroll Jan mid-month
+$4807.69
+STaxes:Federal
+$-567.31
+STaxes:State
+$-221.15
+STaxes:Social Security
+$-298.08
+STaxes:Medicare
+$-69.71
+SHealth:Insurance
+EMedical/dental premium
+$-186.40
+^
+D01/16/2026
+T-1200.00
+U-1200.00
+CX
+PTransfer to Savings
+MMonthly auto-save
+L[Savings]
+^
+D01/21/2026
+T-84.17
+U-84.17
+CX
+PVerizon Wireless
+LUtilities:Phone
+^
+D01/25/2026
+T-1669.91
+U-1669.91
+CX
+PVisa Card Payment
+MStatement closing 01/20
+L[Credit Card]
+^
+D01/30/2026
+T3465.04
+U3465.04
+CX
+PNorthwind Analytics
+MPayroll Jan end-month
+LSalary
+SSalary
+EPayroll Jan end-month
+$4807.69
+STaxes:Federal
+$-567.31
+STaxes:State
+$-221.15
+STaxes:Social Security
+$-298.08
+STaxes:Medicare
+$-69.71
+SHealth:Insurance
+EMedical/dental premium
+$-186.40
+^
+D02/01/2026
+T-2150.00
+U-2150.00
+CX
+N1042
+PMaple Court Apartments
+MRent February
+LHousing:Rent
+^
+D02/03/2026
+T-142.50
+U-142.50
+CX
+PGeico
+LAuto:Insurance
+^
+D02/03/2026
+T-14.00
+U-14.00
+CX
+PLemonade Insurance
+LHousing:Renters Insurance
+^
+D02/05/2026
+T-69.00
+U-69.00
+CX
+PRose City Climbing Gym
+LHealth:Gym
+^
+D02/06/2026
+T-117.04
+U-117.04
+CX
+PPacific Power & Light
+LUtilities:Electric
+^
+D02/06/2026
+T-100.00
+U-100.00
+CX
+PATM Withdrawal
+MCash
+LCash
+^
+D02/09/2026
+T-84.33
+U-84.33
+CX
+PCascade Natural Gas
+LUtilities:Gas
+^
+D02/12/2026
+T-79.99
+U-79.99
+CX
+PComcast Xfinity
+LUtilities:Internet
+^
+D02/13/2026
+T3465.04
+U3465.04
+CX
+PNorthwind Analytics
+MPayroll Feb mid-month
+LSalary
+SSalary
+EPayroll Feb mid-month
+$4807.69
+STaxes:Federal
+$-567.31
+STaxes:State
+$-221.15
+STaxes:Social Security
+$-298.08
+STaxes:Medicare
+$-69.71
+SHealth:Insurance
+EMedical/dental premium
+$-186.40
+^
+D02/13/2026
+T-21.54
+U-21.54
+CX
+PPowell's Books
+LEntertainment
+^
+D02/16/2026
+T-1200.00
+U-1200.00
+CX
+PTransfer to Savings
+MMonthly auto-save
+L[Savings]
+^
+D02/18/2026
+T-70.68
+U-70.68
+CX
+PCity Water Utility
+LUtilities:Water
+^
+D02/21/2026
+T-84.17
+U-84.17
+CX
+PVerizon Wireless
+LUtilities:Phone
+^
+D02/25/2026
+T-1840.06
+U-1840.06
+CX
+PVisa Card Payment
+MStatement closing 02/20
+L[Credit Card]
+^
+D02/27/2026
+T3465.04
+U3465.04
+CX
+PNorthwind Analytics
+MPayroll Feb end-month
+LSalary
+SSalary
+EPayroll Feb end-month
+$4807.69
+STaxes:Federal
+$-567.31
+STaxes:State
+$-221.15
+STaxes:Social Security
+$-298.08
+STaxes:Medicare
+$-69.71
+SHealth:Insurance
+EMedical/dental premium
+$-186.40
+^
+D02/28/2026
+T-39.30
+U-39.30
+CX
+PPowell's Books
+LEntertainment
+^
+D03/01/2026
+T-2150.00
+U-2150.00
+CX
+N1043
+PMaple Court Apartments
+MRent March
+LHousing:Rent
+^
+D03/03/2026
+T-142.50
+U-142.50
+CX
+PGeico
+LAuto:Insurance
+^
+D03/03/2026
+T-14.00
+U-14.00
+CX
+PLemonade Insurance
+LHousing:Renters Insurance
+^
+D03/03/2026
+T-80.00
+U-80.00
+CX
+PATM Withdrawal
+MCash
+LCash
+^
+D03/05/2026
+T-69.00
+U-69.00
+CX
+PRose City Climbing Gym
+LHealth:Gym
+^
+D03/06/2026
+T-96.86
+U-96.86
+CX
+PPacific Power & Light
+LUtilities:Electric
+^
+D03/08/2026
+T-100.00
+U-100.00
+CX
+PATM Withdrawal
+MCash
+LCash
+^
+D03/09/2026
+T-66.19
+U-66.19
+CX
+PCascade Natural Gas
+LUtilities:Gas
+^
+D03/12/2026
+T-79.99
+U-79.99
+CX
+PComcast Xfinity
+LUtilities:Internet
+^
+D03/12/2026
+T-36.82
+U-36.82
+CX
+PPowell's Books
+LEntertainment
+^
+D03/13/2026
+T3465.04
+U3465.04
+CX
+PNorthwind Analytics
+MPayroll Mar mid-month
+LSalary
+SSalary
+EPayroll Mar mid-month
+$4807.69
+STaxes:Federal
+$-567.31
+STaxes:State
+$-221.15
+STaxes:Social Security
+$-298.08
+STaxes:Medicare
+$-69.71
+SHealth:Insurance
+EMedical/dental premium
+$-186.40
+^
+D03/13/2026
+T4557.00
+U4557.00
+CX
+PNorthwind Analytics
+M2025 annual bonus
+LBonus
+SBonus
+E2025 annual bonus
+$6000.00
+STaxes:Federal
+$-708.00
+STaxes:State
+$-276.00
+STaxes:Social Security
+$-372.00
+STaxes:Medicare
+$-87.00
+^
+D03/16/2026
+T-1200.00
+U-1200.00
+CX
+PTransfer to Savings
+MMonthly auto-save
+L[Savings]
+^
+D03/16/2026
+T-3000.00
+U-3000.00
+CX
+PTransfer to Savings
+MBonus to savings
+L[Savings]
+^
+D03/21/2026
+T-84.17
+U-84.17
+CX
+PVerizon Wireless
+LUtilities:Phone
+^
+D03/25/2026
+T-1371.18
+U-1371.18
+CX
+PVisa Card Payment
+MStatement closing 03/20
+L[Credit Card]
+^
+D03/27/2026
+T-56.80
+U-56.80
+CX
+PFred Meyer
+LFood:Groceries
+^
+D03/31/2026
+T3465.04
+U3465.04
+CX
+PNorthwind Analytics
+MPayroll Mar end-month
+LSalary
+SSalary
+EPayroll Mar end-month
+$4807.69
+STaxes:Federal
+$-567.31
+STaxes:State
+$-221.15
+STaxes:Social Security
+$-298.08
+STaxes:Medicare
+$-69.71
+SHealth:Insurance
+EMedical/dental premium
+$-186.40
+^
+D04/01/2026
+T-2150.00
+U-2150.00
+CX
+N1044
+PMaple Court Apartments
+MRent April
+LHousing:Rent
+^
+D04/02/2026
+T-94.90
+U-94.90
+CX
+PFred Meyer
+LFood:Groceries
+^
+D04/03/2026
+T-142.50
+U-142.50
+CX
+PGeico
+LAuto:Insurance
+^
+D04/03/2026
+T-14.00
+U-14.00
+CX
+PLemonade Insurance
+LHousing:Renters Insurance
+^
+D04/05/2026
+T-69.00
+U-69.00
+CX
+PRose City Climbing Gym
+LHealth:Gym
+^
+D04/06/2026
+T-78.77
+U-78.77
+CX
+PPacific Power & Light
+LUtilities:Electric
+^
+D04/09/2026
+T-41.90
+U-41.90
+CX
+PCascade Natural Gas
+LUtilities:Gas
+^
+D04/12/2026
+T-79.99
+U-79.99
+CX
+PComcast Xfinity
+LUtilities:Internet
+^
+D04/14/2026
+T-120.00
+U-120.00
+CX
+PATM Withdrawal
+MCash
+LCash
+^
+D04/15/2026
+T3465.04
+U3465.04
+CX
+PNorthwind Analytics
+MPayroll Apr mid-month
+LSalary
+SSalary
+EPayroll Apr mid-month
+$4807.69
+STaxes:Federal
+$-567.31
+STaxes:State
+$-221.15
+STaxes:Social Security
+$-298.08
+STaxes:Medicare
+$-69.71
+SHealth:Insurance
+EMedical/dental premium
+$-186.40
+^
+D04/16/2026
+T-1500.00
+U-1500.00
+CX
+PTransfer to Savings
+MMonthly auto-save
+L[Savings]
+^
+D04/18/2026
+T-81.86
+U-81.86
+CX
+PCity Water Utility
+LUtilities:Water
+^
+D04/21/2026
+T-84.17
+U-84.17
+CX
+PVerizon Wireless
+LUtilities:Phone
+^
+D04/25/2026
+T-1885.18
+U-1885.18
+CX
+PVisa Card Payment
+MStatement closing 04/20
+L[Credit Card]
+^
+D04/28/2026
+T-30.80
+U-30.80
+CX
+PPowell's Books
+LEntertainment
+^
+D04/30/2026
+T3465.04
+U3465.04
+CX
+PNorthwind Analytics
+MPayroll Apr end-month
+LSalary
+SSalary
+EPayroll Apr end-month
+$4807.69
+STaxes:Federal
+$-567.31
+STaxes:State
+$-221.15
+STaxes:Social Security
+$-298.08
+STaxes:Medicare
+$-69.71
+SHealth:Insurance
+EMedical/dental premium
+$-186.40
+^
+D05/01/2026
+T-2150.00
+U-2150.00
+CX
+N1045
+PMaple Court Apartments
+MRent May
+LHousing:Rent
+^
+D05/03/2026
+T-142.50
+U-142.50
+CX
+PGeico
+LAuto:Insurance
+^
+D05/03/2026
+T-14.00
+U-14.00
+CX
+PLemonade Insurance
+LHousing:Renters Insurance
+^
+D05/03/2026
+T-18.62
+U-18.62
+CX
+PWalgreens
+LHealth:Pharmacy
+^
+D05/05/2026
+T-69.00
+U-69.00
+CX
+PRose City Climbing Gym
+LHealth:Gym
+^
+D05/06/2026
+T-84.05
+U-84.05
+CX
+PPacific Power & Light
+LUtilities:Electric
+^
+D05/08/2026
+T-27.28
+U-27.28
+CX
+PPowell's Books
+LEntertainment
+^
+D05/09/2026
+T-29.87
+U-29.87
+CX
+PCascade Natural Gas
+LUtilities:Gas
+^
+D05/12/2026
+T-79.99
+U-79.99
+CX
+PComcast Xfinity
+LUtilities:Internet
+^
+D05/12/2026
+T-80.00
+U-80.00
+CX
+PATM Withdrawal
+MCash
+LCash
+^
+D05/15/2026
+T3465.04
+U3465.04
+CX
+PNorthwind Analytics
+MPayroll May mid-month
+LSalary
+SSalary
+EPayroll May mid-month
+$4807.69
+STaxes:Federal
+$-567.31
+STaxes:State
+$-221.15
+STaxes:Social Security
+$-298.08
+STaxes:Medicare
+$-69.71
+SHealth:Insurance
+EMedical/dental premium
+$-186.40
+^
+D05/15/2026
+T-1500.00
+U-1500.00
+CX
+PTransfer to Savings
+MMonthly auto-save
+L[Savings]
+^
+D05/19/2026
+T-684.22
+U-684.22
+CX
+N1050
+PEastside Auto Repair
+MBrakes + rotors
+LAuto:Maintenance
+^
+D05/21/2026
+T-84.17
+U-84.17
+CX
+PVerizon Wireless
+LUtilities:Phone
+^
+D05/25/2026
+T-1382.74
+U-1382.74
+CX
+PVisa Card Payment
+MStatement closing 05/20
+L[Credit Card]
+^
+D05/29/2026
+T3465.04
+U3465.04
+CX
+PNorthwind Analytics
+MPayroll May end-month
+LSalary
+SSalary
+EPayroll May end-month
+$4807.69
+STaxes:Federal
+$-567.31
+STaxes:State
+$-221.15
+STaxes:Social Security
+$-298.08
+STaxes:Medicare
+$-69.71
+SHealth:Insurance
+EMedical/dental premium
+$-186.40
+^
+D06/01/2026
+T-2150.00
+U-2150.00
+CX
+N1046
+PMaple Court Apartments
+MRent June
+LHousing:Rent
+^
+D06/03/2026
+T-142.50
+U-142.50
+CX
+PGeico
+LAuto:Insurance
+^
+D06/03/2026
+T-14.00
+U-14.00
+CX
+PLemonade Insurance
+LHousing:Renters Insurance
+^
+D06/04/2026
+T-120.00
+U-120.00
+CX
+PATM Withdrawal
+MCash
+LCash
+^
+D06/05/2026
+T-23.59
+U-23.59
+CX
+PPowell's Books
+LEntertainment
+^
+D06/05/2026
+T-69.00
+U-69.00
+CX
+PRose City Climbing Gym
+LHealth:Gym
+^
+D06/06/2026
+T-121.22
+U-121.22
+CX
+PPacific Power & Light
+LUtilities:Electric
+^
+D06/09/2026
+T-22.80
+U-22.80
+CX
+PCascade Natural Gas
+LUtilities:Gas
+^
+D06/12/2026
+T-79.99
+U-79.99
+CX
+PComcast Xfinity
+LUtilities:Internet
+^
+D06/14/2026
+T-22.34
+U-22.34
+CX
+PGreat Clips
+LPersonal Care
+^
+D06/15/2026
+T3465.04
+U3465.04
+CX
+PNorthwind Analytics
+MPayroll Jun mid-month
+LSalary
+SSalary
+EPayroll Jun mid-month
+$4807.69
+STaxes:Federal
+$-567.31
+STaxes:State
+$-221.15
+STaxes:Social Security
+$-298.08
+STaxes:Medicare
+$-69.71
+SHealth:Insurance
+EMedical/dental premium
+$-186.40
+^
+D06/16/2026
+T-1500.00
+U-1500.00
+CX
+PTransfer to Savings
+MMonthly auto-save
+L[Savings]
+^
+D06/18/2026
+T-76.36
+U-76.36
+CX
+PCity Water Utility
+LUtilities:Water
+^
+D06/20/2026
+T-60.00
+U-60.00
+CX
+PATM Withdrawal
+MCash
+LCash
+^
+D06/21/2026
+T-89.17
+U-89.17
+CX
+PVerizon Wireless
+LUtilities:Phone
+^
+D06/24/2026
+T412.86
+U412.86
+CX
+PNorthwind Analytics
+MConference travel reimbursement
+LOther Income
+^
+D06/25/2026
+T-1547.85
+U-1547.85
+CX
+PVisa Card Payment
+MStatement closing 06/20
+L[Credit Card]
+^
+D06/30/2026
+T3465.04
+U3465.04
+CX
+PNorthwind Analytics
+MPayroll Jun end-month
+LSalary
+SSalary
+EPayroll Jun end-month
+$4807.69
+STaxes:Federal
+$-567.31
+STaxes:State
+$-221.15
+STaxes:Social Security
+$-298.08
+STaxes:Medicare
+$-69.71
+SHealth:Insurance
+EMedical/dental premium
+$-186.40
+^
+D07/01/2026
+T-2150.00
+U-2150.00
+CX
+N1047
+PMaple Court Apartments
+MRent July
+LHousing:Rent
+^
+D07/03/2026
+T-142.50
+U-142.50
+CX
+PGeico
+LAuto:Insurance
+^
+D07/03/2026
+T-14.00
+U-14.00
+CX
+PLemonade Insurance
+LHousing:Renters Insurance
+^
+D07/05/2026
+T-69.00
+U-69.00
+CX
+PRose City Climbing Gym
+LHealth:Gym
+^
+D07/06/2026
+T-162.64
+U-162.64
+CX
+PPacific Power & Light
+LUtilities:Electric
+^
+D07/06/2026
+T2000.00
+U2000.00
+CX
+PTransfer from Savings
+MVacation funds
+L[Savings]
+^
+D07/09/2026
+T-19.76
+U-19.76
+CX
+PCascade Natural Gas
+LUtilities:Gas
+^
+D07/12/2026
+T-79.99
+U-79.99
+CX
+PComcast Xfinity
+LUtilities:Internet
+^
+D07/15/2026
+T3465.04
+U3465.04
+CX
+PNorthwind Analytics
+MPayroll Jul mid-month
+LSalary
+SSalary
+EPayroll Jul mid-month
+$4807.69
+STaxes:Federal
+$-567.31
+STaxes:State
+$-221.15
+STaxes:Social Security
+$-298.08
+STaxes:Medicare
+$-69.71
+SHealth:Insurance
+EMedical/dental premium
+$-186.40
+^
+D07/16/2026
+T-1500.00
+U-1500.00
+CX
+PTransfer to Savings
+MMonthly auto-save
+L[Savings]
+^
+D07/16/2026
+T-20.69
+U-20.69
+CX
+PPowell's Books
+LEntertainment
+^
+D07/17/2026
+T-27.02
+U-27.02
+CX
+PGreat Clips
+LPersonal Care
+^
+D07/21/2026
+T-89.17
+U-89.17
+CX
+PVerizon Wireless
+LUtilities:Phone
+^
+D07/25/2026
+T-120.00
+U-120.00
+CX
+PATM Withdrawal
+MCash
+LCash
+^
+D07/25/2026
+T-3014.98
+U-3014.98
+CX
+PVisa Card Payment
+MStatement closing 07/20
+L[Credit Card]
+^
+D07/31/2026
+T3465.04
+U3465.04
+CX
+PNorthwind Analytics
+MPayroll Jul end-month
+LSalary
+SSalary
+EPayroll Jul end-month
+$4807.69
+STaxes:Federal
+$-567.31
+STaxes:State
+$-221.15
+STaxes:Social Security
+$-298.08
+STaxes:Medicare
+$-69.71
+SHealth:Insurance
+EMedical/dental premium
+$-186.40
+^
+D08/01/2026
+T-2150.00
+U-2150.00
+CX
+N1048
+PMaple Court Apartments
+MRent August
+LHousing:Rent
+^
+D08/03/2026
+T-142.50
+U-142.50
+CX
+PGeico
+LAuto:Insurance
+^
+D08/03/2026
+T-14.00
+U-14.00
+CX
+PLemonade Insurance
+LHousing:Renters Insurance
+^
+D08/05/2026
+T-69.00
+U-69.00
+CX
+PRose City Climbing Gym
+LHealth:Gym
+^
+D08/06/2026
+T-171.39
+U-171.39
+CX
+PPacific Power & Light
+LUtilities:Electric
+^
+D08/09/2026
+T-20.06
+U-20.06
+CX
+PCascade Natural Gas
+LUtilities:Gas
+^
+D08/12/2026
+T-79.99
+U-79.99
+CX
+PComcast Xfinity
+LUtilities:Internet
+^
+D08/12/2026
+T-24.16
+U-24.16
+CX
+PGreat Clips
+LPersonal Care
+^
+D08/13/2026
+T-80.00
+U-80.00
+CX
+PATM Withdrawal
+MCash
+LCash
+^
+D08/14/2026
+T3465.04
+U3465.04
+CX
+PNorthwind Analytics
+MPayroll Aug mid-month
+LSalary
+SSalary
+EPayroll Aug mid-month
+$4807.69
+STaxes:Federal
+$-567.31
+STaxes:State
+$-221.15
+STaxes:Social Security
+$-298.08
+STaxes:Medicare
+$-69.71
+SHealth:Insurance
+EMedical/dental premium
+$-186.40
+^
+D08/14/2026
+T-1500.00
+U-1500.00
+CX
+PTransfer to Savings
+MMonthly auto-save
+L[Savings]
+^
+D08/15/2026
+T-27.14
+U-27.14
+CX
+PGreat Clips
+LPersonal Care
+^
+D08/18/2026
+T-68.74
+U-68.74
+CX
+PCity Water Utility
+LUtilities:Water
+^
+D08/21/2026
+T-89.17
+U-89.17
+CX
+PVerizon Wireless
+LUtilities:Phone
+^
+D08/25/2026
+T-1414.73
+U-1414.73
+CX
+PVisa Card Payment
+MStatement closing 08/20
+L[Credit Card]
+^
+D08/31/2026
+T3465.04
+U3465.04
+CX
+PNorthwind Analytics
+MPayroll Aug end-month
+LSalary
+SSalary
+EPayroll Aug end-month
+$4807.69
+STaxes:Federal
+$-567.31
+STaxes:State
+$-221.15
+STaxes:Social Security
+$-298.08
+STaxes:Medicare
+$-69.71
+SHealth:Insurance
+EMedical/dental premium
+$-186.40
+^
+D09/01/2026
+T-2150.00
+U-2150.00
+N1049
+PMaple Court Apartments
+MRent September
+LHousing:Rent
+^
+D09/03/2026
+T-142.50
+U-142.50
+PGeico
+LAuto:Insurance
+^
+D09/03/2026
+T-14.00
+U-14.00
+PLemonade Insurance
+LHousing:Renters Insurance
+^
+D09/04/2026
+T-80.00
+U-80.00
+PATM Withdrawal
+MCash
+LCash
+^
+D09/05/2026
+T-69.00
+U-69.00
+PRose City Climbing Gym
+LHealth:Gym
+^
+D09/06/2026
+T-133.40
+U-133.40
+PPacific Power & Light
+LUtilities:Electric
+^
+D09/08/2026
+T-30.45
+U-30.45
+PWalgreens
+LHealth:Pharmacy
+^
+D09/09/2026
+T-26.91
+U-26.91
+PCascade Natural Gas
+LUtilities:Gas
+^
+D09/12/2026
+T-79.99
+U-79.99
+PComcast Xfinity
+LUtilities:Internet
+^
+D09/15/2026
+T3465.04
+U3465.04
+PNorthwind Analytics
+MPayroll Sep mid-month
+LSalary
+SSalary
+EPayroll Sep mid-month
+$4807.69
+STaxes:Federal
+$-567.31
+STaxes:State
+$-221.15
+STaxes:Social Security
+$-298.08
+STaxes:Medicare
+$-69.71
+SHealth:Insurance
+EMedical/dental premium
+$-186.40
+^
+D09/16/2026
+T-1500.00
+U-1500.00
+PTransfer to Savings
+MMonthly auto-save
+L[Savings]
+^
+D09/17/2026
+T-100.00
+U-100.00
+PATM Withdrawal
+MCash
+LCash
+^
+D09/18/2026
+T-28.32
+U-28.32
+PPowell's Books
+LEntertainment
+^
+D09/21/2026
+T-89.17
+U-89.17
+PVerizon Wireless
+LUtilities:Phone
+^
+D09/25/2026
+T-1961.08
+U-1961.08
+PVisa Card Payment
+MStatement closing 09/20
+L[Credit Card]
+^
+D09/28/2026
+T-150.00
+U-150.00
+N1051
+PAlex Rivera
+MBirthday gift
+LGifts
+^
+D09/30/2026
+T3465.04
+U3465.04
+PNorthwind Analytics
+MPayroll Sep end-month
+LSalary
+SSalary
+EPayroll Sep end-month
+$4807.69
+STaxes:Federal
+$-567.31
+STaxes:State
+$-221.15
+STaxes:Social Security
+$-298.08
+STaxes:Medicare
+$-69.71
+SHealth:Insurance
+EMedical/dental premium
+$-186.40
+^
+!Account
+NSavings
+TBank
+DFirst Community Bank high-yield savings ...8802
+^
+!Type:Bank
+D01/01/2026
+T12500.00
+U12500.00
+CX
+POpening Balance
+L[Savings]
+^
+D01/16/2026
+T1200.00
+U1200.00
+CX
+PTransfer to Savings
+MMonthly auto-save
+L[Checking]
+^
+D01/31/2026
+T39.06
+U39.06
+CX
+PInterest Paid
+MMonthly interest
+LInterest
+^
+D02/16/2026
+T1200.00
+U1200.00
+CX
+PTransfer to Savings
+MMonthly auto-save
+L[Checking]
+^
+D02/28/2026
+T42.93
+U42.93
+CX
+PInterest Paid
+MMonthly interest
+LInterest
+^
+D03/16/2026
+T1200.00
+U1200.00
+CX
+PTransfer to Savings
+MMonthly auto-save
+L[Checking]
+^
+D03/16/2026
+T3000.00
+U3000.00
+CX
+PTransfer to Savings
+MBonus to savings
+L[Checking]
+^
+D03/31/2026
+T46.82
+U46.82
+CX
+PInterest Paid
+MMonthly interest
+LInterest
+^
+D04/16/2026
+T1500.00
+U1500.00
+CX
+PTransfer to Savings
+MMonthly auto-save
+L[Checking]
+^
+D04/30/2026
+T60.09
+U60.09
+CX
+PInterest Paid
+MMonthly interest
+LInterest
+^
+D05/15/2026
+T1500.00
+U1500.00
+CX
+PTransfer to Savings
+MMonthly auto-save
+L[Checking]
+^
+D05/31/2026
+T64.97
+U64.97
+CX
+PInterest Paid
+MMonthly interest
+LInterest
+^
+D06/16/2026
+T1500.00
+U1500.00
+CX
+PTransfer to Savings
+MMonthly auto-save
+L[Checking]
+^
+D06/30/2026
+T69.86
+U69.86
+CX
+PInterest Paid
+MMonthly interest
+LInterest
+^
+D07/06/2026
+T-2000.00
+U-2000.00
+CX
+PTransfer from Savings
+MVacation funds
+L[Checking]
+^
+D07/16/2026
+T1500.00
+U1500.00
+CX
+PTransfer to Savings
+MMonthly auto-save
+L[Checking]
+^
+D07/31/2026
+T74.76
+U74.76
+CX
+PInterest Paid
+MMonthly interest
+LInterest
+^
+D08/14/2026
+T1500.00
+U1500.00
+CX
+PTransfer to Savings
+MMonthly auto-save
+L[Checking]
+^
+D08/31/2026
+T73.43
+U73.43
+CX
+PInterest Paid
+MMonthly interest
+LInterest
+^
+D09/16/2026
+T1500.00
+U1500.00
+PTransfer to Savings
+MMonthly auto-save
+L[Checking]
+^
+D09/30/2026
+T78.35
+U78.35
+PInterest Paid
+MMonthly interest
+LInterest
+^
+!Account
+NCredit Card
+TCCard
+DVisa Rewards card ...3391
+^
+!Type:CCard
+D01/01/2026
+T-612.40
+U-612.40
+CX
+POpening Balance
+L[Credit Card]
+^
+D01/01/2026
+T-70.48
+U-70.48
+CX
+PAmazon
+MGift
+LShopping:Online
+^
+D01/02/2026
+T-117.37
+U-117.37
+CX
+PTrader Joe's
+LFood:Groceries
+^
+D01/04/2026
+T-15.49
+U-15.49
+CX
+PNetflix
+LSubscriptions:Streaming
+^
+D01/07/2026
+T-5.24
+U-5.24
+CX
+PStumptown Coffee
+LFood:Coffee
+^
+D01/07/2026
+T-11.99
+U-11.99
+CX
+PSpotify
+LSubscriptions:Streaming
+^
+D01/09/2026
+T-51.55
+U-51.55
+CX
+PTrader Joe's
+LFood:Groceries
+^
+D01/09/2026
+T-17.65
+U-17.65
+CX
+PChipotle
+LFood:Dining Out
+^
+D01/10/2026
+T-15.19
+U-15.19
+CX
+PLardo
+LFood:Dining Out
+^
+D01/11/2026
+T-42.43
+U-42.43
+CX
+PAmazon
+MCables
+LShopping:Online
+^
+D01/11/2026
+T-2.99
+U-2.99
+CX
+PApple iCloud
+LSubscriptions:Software
+^
+D01/12/2026
+T-26.40
+U-26.40
+CX
+PLardo
+LFood:Dining Out
+^
+D01/13/2026
+T-119.36
+U-119.36
+CX
+PTrader Joe's
+LFood:Groceries
+^
+D01/14/2026
+T-58.24
+U-58.24
+CX
+PNew Seasons Market
+LFood:Groceries
+^
+D01/14/2026
+T-17.00
+U-17.00
+CX
+PNew York Times
+LSubscriptions:News
+^
+D01/14/2026
+T-214.00
+U-214.00
+CX
+PCostco
+MMonthly stock-up
+LFood:Groceries
+SFood:Groceries
+EFood
+$-157.95
+SShopping:Household
+EPaper goods, detergent
+$-56.05
+^
+D01/16/2026
+T-94.89
+U-94.89
+CX
+PTarget
+LShopping:Household
+^
+D01/18/2026
+T-56.99
+U-56.99
+CX
+PPok Pok Noi
+LFood:Dining Out
+^
+D01/19/2026
+T-55.14
+U-55.14
+CX
+PWhole Foods Market
+LFood:Groceries
+^
+D01/19/2026
+T-6.84
+U-6.84
+CX
+PStarbucks
+LFood:Coffee
+^
+D01/20/2026
+T-58.27
+U-58.27
+CX
+PShell
+LAuto:Fuel
+^
+D01/22/2026
+T-22.99
+U-22.99
+CX
+PAdobe Creative Cloud
+LSubscriptions:Software
+^
+D01/23/2026
+T-119.50
+U-119.50
+CX
+PSafeway
+LFood:Groceries
+^
+D01/23/2026
+T-55.35
+U-55.35
+CX
+PUniqlo
+LShopping:Clothing
+^
+D01/24/2026
+T-11.29
+U-11.29
+CX
+PChipotle
+LFood:Dining Out
+^
+D01/25/2026
+T-51.60
+U-51.60
+CX
+PNew Seasons Market
+LFood:Groceries
+^
+D01/25/2026
+T1669.91
+U1669.91
+CX
+PVisa Card Payment
+MStatement closing 01/20
+L[Checking]
+^
+D01/26/2026
+T-10.59
+U-10.59
+CX
+PBurgerville
+LFood:Dining Out
+^
+D01/26/2026
+T-7.68
+U-7.68
+CX
+PCoava Coffee
+LFood:Coffee
+^
+D01/27/2026
+T-19.75
+U-19.75
+CX
+PLardo
+LFood:Dining Out
+^
+D01/27/2026
+T-9.75
+U-9.75
+CX
+PStumptown Coffee
+LFood:Coffee
+^
+D01/28/2026
+T-11.98
+U-11.98
+CX
+PStarbucks
+LFood:Coffee
+^
+D01/28/2026
+T-67.58
+U-67.58
+CX
+PAmazon
+MHousehold supplies
+LShopping:Online
+^
+D01/28/2026
+T-32.23
+U-32.23
+CX
+PUniqlo
+LShopping:Clothing
+^
+D01/29/2026
+T-73.24
+U-73.24
+CX
+PTrader Joe's
+LFood:Groceries
+^
+D01/29/2026
+T-41.76
+U-41.76
+CX
+PCostco Gas
+LAuto:Fuel
+^
+D01/29/2026
+T-74.31
+U-74.31
+CX
+PAmazon
+MHousehold supplies
+LShopping:Online
+^
+D01/30/2026
+T-42.77
+U-42.77
+CX
+PChevron
+LAuto:Fuel
+^
+D01/31/2026
+T-41.12
+U-41.12
+CX
+PCostco Gas
+LAuto:Fuel
+^
+D02/01/2026
+T-81.36
+U-81.36
+CX
+PNew Seasons Market
+LFood:Groceries
+^
+D02/02/2026
+T-39.47
+U-39.47
+CX
+PDoorDash
+LFood:Dining Out
+^
+D02/04/2026
+T-7.12
+U-7.12
+CX
+PCoava Coffee
+LFood:Coffee
+^
+D02/04/2026
+T-65.07
+U-65.07
+CX
+PChevron
+LAuto:Fuel
+^
+D02/04/2026
+T-15.49
+U-15.49
+CX
+PNetflix
+LSubscriptions:Streaming
+^
+D02/06/2026
+T-74.21
+U-74.21
+CX
+PAmazon
+MVitamins
+LShopping:Online
+^
+D02/07/2026
+T-11.00
+U-11.00
+CX
+PChipotle
+LFood:Dining Out
+^
+D02/07/2026
+T-13.15
+U-13.15
+CX
+PStarbucks
+LFood:Coffee
+^
+D02/07/2026
+T-11.99
+U-11.99
+CX
+PSpotify
+LSubscriptions:Streaming
+^
+D02/08/2026
+T-61.27
+U-61.27
+CX
+PTarget
+LShopping:Household
+^
+D02/09/2026
+T-5.03
+U-5.03
+CX
+PStumptown Coffee
+LFood:Coffee
+^
+D02/11/2026
+T-58.75
+U-58.75
+CX
+PTrader Joe's
+LFood:Groceries
+^
+D02/11/2026
+T-2.99
+U-2.99
+CX
+PApple iCloud
+LSubscriptions:Software
+^
+D02/12/2026
+T-76.54
+U-76.54
+CX
+PNew Seasons Market
+LFood:Groceries
+^
+D02/13/2026
+T-41.27
+U-41.27
+CX
+PPok Pok Noi
+LFood:Dining Out
+^
+D02/14/2026
+T-109.89
+U-109.89
+CX
+PUniqlo
+LShopping:Clothing
+^
+D02/14/2026
+T-17.00
+U-17.00
+CX
+PNew York Times
+LSubscriptions:News
+^
+D02/15/2026
+T-59.62
+U-59.62
+CX
+PTrader Joe's
+LFood:Groceries
+^
+D02/16/2026
+T-22.65
+U-22.65
+CX
+PPizza Schmizza
+LFood:Dining Out
+^
+D02/16/2026
+T-55.39
+U-55.39
+CX
+PCostco Gas
+LAuto:Fuel
+^
+D02/16/2026
+T-51.05
+U-51.05
+CX
+PREI
+LShopping:Clothing
+^
+D02/17/2026
+T-40.00
+U-40.00
+CX
+PProvidence Medical Group
+MOffice visit copay
+LHealth:Medical
+^
+D02/18/2026
+T-21.82
+U-21.82
+CX
+PWhole Foods Market
+LFood:Groceries
+^
+D02/19/2026
+T-16.68
+U-16.68
+CX
+PBurgerville
+LFood:Dining Out
+^
+D02/20/2026
+T-92.76
+U-92.76
+CX
+PWhole Foods Market
+LFood:Groceries
+^
+D02/20/2026
+T-10.63
+U-10.63
+CX
+PBurgerville
+LFood:Dining Out
+^
+D02/20/2026
+T-84.37
+U-84.37
+CX
+PAmazon
+MKitchen items
+LShopping:Online
+^
+D02/22/2026
+T-7.17
+U-7.17
+CX
+PCoava Coffee
+LFood:Coffee
+^
+D02/22/2026
+T-22.99
+U-22.99
+CX
+PAdobe Creative Cloud
+LSubscriptions:Software
+^
+D02/23/2026
+T-24.89
+U-24.89
+CX
+PPizza Schmizza
+LFood:Dining Out
+^
+D02/23/2026
+T-46.98
+U-46.98
+CX
+PCostco Gas
+LAuto:Fuel
+^
+D02/23/2026
+T-14.50
+U-14.50
+CX
+PAmazon
+MBooks
+LShopping:Online
+^
+D02/25/2026
+T-53.11
+U-53.11
+CX
+PShell
+LAuto:Fuel
+^
+D02/25/2026
+T1840.06
+U1840.06
+CX
+PVisa Card Payment
+MStatement closing 02/20
+L[Checking]
+^
+D02/26/2026
+T-46.19
+U-46.19
+CX
+PDoorDash
+LFood:Dining Out
+^
+D02/27/2026
+T-35.37
+U-35.37
+CX
+PWhole Foods Market
+LFood:Groceries
+^
+D02/28/2026
+T-38.59
+U-38.59
+CX
+PAmazon
+MGift
+LShopping:Online
+^
+D03/01/2026
+T-5.22
+U-5.22
+CX
+PCoava Coffee
+LFood:Coffee
+^
+D03/01/2026
+T-26.59
+U-26.59
+CX
+PAmazon
+MCables
+LShopping:Online
+^
+D03/03/2026
+T-53.28
+U-53.28
+CX
+PPok Pok Noi
+LFood:Dining Out
+^
+D03/03/2026
+T-81.14
+U-81.14
+CX
+PAmazon
+MVitamins
+LShopping:Online
+^
+D03/04/2026
+T-55.10
+U-55.10
+CX
+PWhole Foods Market
+LFood:Groceries
+^
+D03/04/2026
+T-15.49
+U-15.49
+CX
+PNetflix
+LSubscriptions:Streaming
+^
+D03/07/2026
+T-11.99
+U-11.99
+CX
+PSpotify
+LSubscriptions:Streaming
+^
+D03/10/2026
+T-63.55
+U-63.55
+CX
+PNew Seasons Market
+LFood:Groceries
+^
+D03/11/2026
+T-38.49
+U-38.49
+CX
+PSafeway
+LFood:Groceries
+^
+D03/11/2026
+T-54.93
+U-54.93
+CX
+PChevron
+LAuto:Fuel
+^
+D03/11/2026
+T-2.99
+U-2.99
+CX
+PApple iCloud
+LSubscriptions:Software
+^
+D03/12/2026
+T-88.92
+U-88.92
+CX
+PWhole Foods Market
+LFood:Groceries
+^
+D03/13/2026
+T-28.82
+U-28.82
+CX
+PThai Peacock
+LFood:Dining Out
+^
+D03/14/2026
+T-7.71
+U-7.71
+CX
+PStumptown Coffee
+LFood:Coffee
+^
+D03/14/2026
+T-28.69
+U-28.69
+CX
+PAmazon
+MPhone charger
+LShopping:Online
+^
+D03/14/2026
+T-17.00
+U-17.00
+CX
+PNew York Times
+LSubscriptions:News
+^
+D03/15/2026
+T-27.81
+U-27.81
+CX
+PThai Peacock
+LFood:Dining Out
+^
+D03/16/2026
+T-16.63
+U-16.63
+CX
+PChipotle
+LFood:Dining Out
+^
+D03/16/2026
+T-4.75
+U-4.75
+CX
+PCoava Coffee
+LFood:Coffee
+^
+D03/16/2026
+T-42.50
+U-42.50
+CX
+PAmazon
+MCables
+LShopping:Online
+^
+D03/17/2026
+T-52.57
+U-52.57
+CX
+PChevron
+LAuto:Fuel
+^
+D03/17/2026
+T-179.81
+U-179.81
+CX
+PCostco
+MMonthly stock-up
+LFood:Groceries
+SFood:Groceries
+EFood
+$-119.29
+SShopping:Household
+EPaper goods, detergent
+$-60.52
+^
+D03/18/2026
+T-73.23
+U-73.23
+CX
+PNew Seasons Market
+LFood:Groceries
+^
+D03/19/2026
+T-9.18
+U-9.18
+CX
+PCoava Coffee
+LFood:Coffee
+^
+D03/20/2026
+T-95.00
+U-95.00
+CX
+PAnnual Membership Fee
+LBank Fees
+^
+D03/21/2026
+T-49.68
+U-49.68
+CX
+PCostco Gas
+LAuto:Fuel
+^
+D03/21/2026
+T-35.40
+U-35.40
+CX
+PUniqlo
+LShopping:Clothing
+^
+D03/22/2026
+T-22.99
+U-22.99
+CX
+PAdobe Creative Cloud
+LSubscriptions:Software
+^
+D03/23/2026
+T-95.33
+U-95.33
+CX
+PSafeway
+LFood:Groceries
+^
+D03/24/2026
+T-27.83
+U-27.83
+CX
+PPizza Schmizza
+LFood:Dining Out
+^
+D03/25/2026
+T1371.18
+U1371.18
+CX
+PVisa Card Payment
+MStatement closing 03/20
+L[Checking]
+^
+D03/26/2026
+T-36.81
+U-36.81
+CX
+PAMC Theatres
+LEntertainment
+^
+D03/27/2026
+T-49.04
+U-49.04
+CX
+PTrader Joe's
+LFood:Groceries
+^
+D03/27/2026
+T-40.88
+U-40.88
+CX
+PDoorDash
+LFood:Dining Out
+^
+D03/29/2026
+T-129.07
+U-129.07
+CX
+PSafeway
+LFood:Groceries
+^
+D03/29/2026
+T-33.27
+U-33.27
+CX
+PTarget
+LShopping:Household
+^
+D03/30/2026
+T-122.21
+U-122.21
+CX
+PSafeway
+LFood:Groceries
+^
+D03/31/2026
+T-16.22
+U-16.22
+CX
+PChipotle
+LFood:Dining Out
+^
+D04/01/2026
+T-18.92
+U-18.92
+CX
+PBurgerville
+LFood:Dining Out
+^
+D04/04/2026
+T-15.71
+U-15.71
+CX
+PLardo
+LFood:Dining Out
+^
+D04/04/2026
+T-10.67
+U-10.67
+CX
+PStumptown Coffee
+LFood:Coffee
+^
+D04/04/2026
+T-15.49
+U-15.49
+CX
+PNetflix
+LSubscriptions:Streaming
+^
+D04/07/2026
+T-73.37
+U-73.37
+CX
+PAmazon
+MKitchen items
+LShopping:Online
+^
+D04/07/2026
+T-11.99
+U-11.99
+CX
+PSpotify
+LSubscriptions:Streaming
+^
+D04/08/2026
+T-42.71
+U-42.71
+CX
+PThai Peacock
+LFood:Dining Out
+^
+D04/09/2026
+T-40.52
+U-40.52
+CX
+PTrader Joe's
+LFood:Groceries
+^
+D04/09/2026
+T-8.36
+U-8.36
+CX
+PStumptown Coffee
+LFood:Coffee
+^
+D04/11/2026
+T-2.99
+U-2.99
+CX
+PApple iCloud
+LSubscriptions:Software
+^
+D04/11/2026
+T-138.47
+U-138.47
+CX
+PTarget
+MWeekend run
+LFood:Groceries
+SFood:Groceries
+$-52.18
+SShopping:Clothing
+EKids socks / tees
+$-64.30
+SHealth:Pharmacy
+EAllergy meds
+$-21.99
+^
+D04/12/2026
+T-111.12
+U-111.12
+CX
+PSafeway
+LFood:Groceries
+^
+D04/14/2026
+T-17.00
+U-17.00
+CX
+PNew York Times
+LSubscriptions:News
+^
+D04/15/2026
+T-104.18
+U-104.18
+CX
+PSafeway
+LFood:Groceries
+^
+D04/15/2026
+T-47.79
+U-47.79
+CX
+PCostco Gas
+LAuto:Fuel
+^
+D04/15/2026
+T-50.76
+U-50.76
+CX
+PModa Center Box Office
+LEntertainment
+^
+D04/16/2026
+T-110.04
+U-110.04
+CX
+PSafeway
+LFood:Groceries
+^
+D04/17/2026
+T-50.93
+U-50.93
+CX
+PTrader Joe's
+LFood:Groceries
+^
+D04/17/2026
+T-36.22
+U-36.22
+CX
+PDoorDash
+LFood:Dining Out
+^
+D04/17/2026
+T-83.34
+U-83.34
+CX
+PAmazon
+MPhone charger
+LShopping:Online
+^
+D04/18/2026
+T-78.58
+U-78.58
+CX
+PNew Seasons Market
+LFood:Groceries
+^
+D04/18/2026
+T-5.93
+U-5.93
+CX
+PCoava Coffee
+LFood:Coffee
+^
+D04/19/2026
+T-109.55
+U-109.55
+CX
+PNew Seasons Market
+LFood:Groceries
+^
+D04/19/2026
+T-41.81
+U-41.81
+CX
+PPizza Schmizza
+LFood:Dining Out
+^
+D04/22/2026
+T-46.83
+U-46.83
+CX
+PCostco Gas
+LAuto:Fuel
+^
+D04/22/2026
+T-125.16
+U-125.16
+CX
+PModa Center Box Office
+LEntertainment
+^
+D04/22/2026
+T-22.99
+U-22.99
+CX
+PAdobe Creative Cloud
+LSubscriptions:Software
+^
+D04/23/2026
+T-13.16
+U-13.16
+CX
+PChipotle
+LFood:Dining Out
+^
+D04/23/2026
+T-10.24
+U-10.24
+CX
+PCoava Coffee
+LFood:Coffee
+^
+D04/24/2026
+T-10.48
+U-10.48
+CX
+PStumptown Coffee
+LFood:Coffee
+^
+D04/25/2026
+T-22.95
+U-22.95
+CX
+PLardo
+LFood:Dining Out
+^
+D04/25/2026
+T1885.18
+U1885.18
+CX
+PVisa Card Payment
+MStatement closing 04/20
+L[Checking]
+^
+D04/26/2026
+T-56.53
+U-56.53
+CX
+PChevron
+LAuto:Fuel
+^
+D04/28/2026
+T-55.82
+U-55.82
+CX
+PNew Seasons Market
+LFood:Groceries
+^
+D04/30/2026
+T-26.09
+U-26.09
+CX
+PAMC Theatres
+LEntertainment
+^
+D05/04/2026
+T-75.10
+U-75.10
+CX
+PAndina
+LFood:Dining Out
+^
+D05/04/2026
+T-8.35
+U-8.35
+CX
+PCoava Coffee
+LFood:Coffee
+^
+D05/04/2026
+T-19.32
+U-19.32
+CX
+PUlta Beauty
+LPersonal Care
+^
+D05/04/2026
+T-15.49
+U-15.49
+CX
+PNetflix
+LSubscriptions:Streaming
+^
+D05/05/2026
+T-14.31
+U-14.31
+CX
+PChipotle
+LFood:Dining Out
+^
+D05/07/2026
+T-38.36
+U-38.36
+CX
+PWhole Foods Market
+LFood:Groceries
+^
+D05/07/2026
+T-11.99
+U-11.99
+CX
+PSpotify
+LSubscriptions:Streaming
+^
+D05/07/2026
+T-64.99
+U-64.99
+CX
+P1-800-Flowers
+MMother's Day
+LGifts
+^
+D05/09/2026
+T-91.43
+U-91.43
+CX
+PWhole Foods Market
+LFood:Groceries
+^
+D05/09/2026
+T-14.39
+U-14.39
+CX
+PAmazon
+MPhone charger
+LShopping:Online
+^
+D05/10/2026
+T-89.01
+U-89.01
+CX
+PModa Center Box Office
+LEntertainment
+^
+D05/11/2026
+T-2.99
+U-2.99
+CX
+PApple iCloud
+LSubscriptions:Software
+^
+D05/13/2026
+T-4.79
+U-4.79
+CX
+PStumptown Coffee
+LFood:Coffee
+^
+D05/14/2026
+T-17.00
+U-17.00
+CX
+PNew York Times
+LSubscriptions:News
+^
+D05/14/2026
+T49.99
+U49.99
+CX
+PAmazon
+MRefund - returned headphones
+LShopping:Online
+^
+D05/15/2026
+T-92.41
+U-92.41
+CX
+PWhole Foods Market
+LFood:Groceries
+^
+D05/16/2026
+T-68.75
+U-68.75
+CX
+PAmazon
+MVitamins
+LShopping:Online
+^
+D05/17/2026
+T-51.91
+U-51.91
+CX
+PThai Peacock
+LFood:Dining Out
+^
+D05/18/2026
+T-56.08
+U-56.08
+CX
+PChevron
+LAuto:Fuel
+^
+D05/18/2026
+T-70.92
+U-70.92
+CX
+PAmazon
+MGift
+LShopping:Online
+^
+D05/19/2026
+T-71.46
+U-71.46
+CX
+PWhole Foods Market
+LFood:Groceries
+^
+D05/19/2026
+T-34.70
+U-34.70
+CX
+PPizza Schmizza
+LFood:Dining Out
+^
+D05/19/2026
+T-49.11
+U-49.11
+CX
+PChevron
+LAuto:Fuel
+^
+D05/20/2026
+T-48.53
+U-48.53
+CX
+PDoorDash
+LFood:Dining Out
+^
+D05/20/2026
+T-31.09
+U-31.09
+CX
+PAmazon
+MBooks
+LShopping:Online
+^
+D05/22/2026
+T-5.95
+U-5.95
+CX
+PStumptown Coffee
+LFood:Coffee
+^
+D05/22/2026
+T-22.99
+U-22.99
+CX
+PAdobe Creative Cloud
+LSubscriptions:Software
+^
+D05/24/2026
+T-7.85
+U-7.85
+CX
+PStumptown Coffee
+LFood:Coffee
+^
+D05/24/2026
+T-202.60
+U-202.60
+CX
+PCostco
+MMonthly stock-up
+LFood:Groceries
+SFood:Groceries
+EFood
+$-130.92
+SShopping:Household
+EPaper goods, detergent
+$-71.68
+^
+D05/25/2026
+T-67.93
+U-67.93
+CX
+PWhole Foods Market
+LFood:Groceries
+^
+D05/25/2026
+T-5.26
+U-5.26
+CX
+PStarbucks
+LFood:Coffee
+^
+D05/25/2026
+T1382.74
+U1382.74
+CX
+PVisa Card Payment
+MStatement closing 05/20
+L[Checking]
+^
+D05/27/2026
+T-111.32
+U-111.32
+CX
+PTrader Joe's
+LFood:Groceries
+^
+D05/27/2026
+T-11.85
+U-11.85
+CX
+PChipotle
+LFood:Dining Out
+^
+D05/27/2026
+T-11.96
+U-11.96
+CX
+PStumptown Coffee
+LFood:Coffee
+^
+D05/28/2026
+T-39.76
+U-39.76
+CX
+PShell
+LAuto:Fuel
+^
+D05/31/2026
+T-55.42
+U-55.42
+CX
+PTrader Joe's
+LFood:Groceries
+^
+D06/01/2026
+T-7.03
+U-7.03
+CX
+PStumptown Coffee
+LFood:Coffee
+^
+D06/01/2026
+T-63.52
+U-63.52
+CX
+PChevron
+LAuto:Fuel
+^
+D06/02/2026
+T-40.44
+U-40.44
+CX
+PThai Peacock
+LFood:Dining Out
+^
+D06/02/2026
+T-10.63
+U-10.63
+CX
+PStarbucks
+LFood:Coffee
+^
+D06/04/2026
+T-16.76
+U-16.76
+CX
+PChipotle
+LFood:Dining Out
+^
+D06/04/2026
+T-15.49
+U-15.49
+CX
+PNetflix
+LSubscriptions:Streaming
+^
+D06/05/2026
+T-17.12
+U-17.12
+CX
+PBurgerville
+LFood:Dining Out
+^
+D06/05/2026
+T-75.62
+U-75.62
+CX
+PAmazon
+MCables
+LShopping:Online
+^
+D06/06/2026
+T-133.99
+U-133.99
+CX
+PSafeway
+LFood:Groceries
+^
+D06/07/2026
+T-55.01
+U-55.01
+CX
+PNew Seasons Market
+LFood:Groceries
+^
+D06/07/2026
+T-11.99
+U-11.99
+CX
+PSpotify
+LSubscriptions:Streaming
+^
+D06/08/2026
+T-38.03
+U-38.03
+CX
+PNew Seasons Market
+LFood:Groceries
+^
+D06/11/2026
+T-32.49
+U-32.49
+CX
+PWhole Foods Market
+LFood:Groceries
+^
+D06/11/2026
+T-8.48
+U-8.48
+CX
+PStumptown Coffee
+LFood:Coffee
+^
+D06/11/2026
+T-2.99
+U-2.99
+CX
+PApple iCloud
+LSubscriptions:Software
+^
+D06/12/2026
+T-89.15
+U-89.15
+CX
+PHome Depot
+LShopping:Household
+^
+D06/13/2026
+T-40.18
+U-40.18
+CX
+PWhole Foods Market
+LFood:Groceries
+^
+D06/13/2026
+T-10.52
+U-10.52
+CX
+PCoava Coffee
+LFood:Coffee
+^
+D06/14/2026
+T-17.00
+U-17.00
+CX
+PNew York Times
+LSubscriptions:News
+^
+D06/15/2026
+T-63.37
+U-63.37
+CX
+PChevron
+LAuto:Fuel
+^
+D06/15/2026
+T-71.67
+U-71.67
+CX
+PUniqlo
+LShopping:Clothing
+^
+D06/16/2026
+T-5.39
+U-5.39
+CX
+PStarbucks
+LFood:Coffee
+^
+D06/16/2026
+T-20.93
+U-20.93
+CX
+PAmazon
+MCables
+LShopping:Online
+^
+D06/19/2026
+T-36.20
+U-36.20
+CX
+PThai Peacock
+LFood:Dining Out
+^
+D06/20/2026
+T-120.96
+U-120.96
+CX
+PAndina
+LFood:Dining Out
+^
+D06/21/2026
+T-54.98
+U-54.98
+CX
+PWhole Foods Market
+LFood:Groceries
+^
+D06/22/2026
+T-52.33
+U-52.33
+CX
+PSafeway
+LFood:Groceries
+^
+D06/22/2026
+T-13.23
+U-13.23
+CX
+PChipotle
+LFood:Dining Out
+^
+D06/22/2026
+T-10.08
+U-10.08
+CX
+PCoava Coffee
+LFood:Coffee
+^
+D06/22/2026
+T-22.99
+U-22.99
+CX
+PAdobe Creative Cloud
+LSubscriptions:Software
+^
+D06/24/2026
+T-103.83
+U-103.83
+CX
+PTrader Joe's
+LFood:Groceries
+^
+D06/25/2026
+T1547.85
+U1547.85
+CX
+PVisa Card Payment
+MStatement closing 06/20
+L[Checking]
+^
+D06/26/2026
+T-42.97
+U-42.97
+CX
+PTrader Joe's
+LFood:Groceries
+^
+D06/26/2026
+T-21.45
+U-21.45
+CX
+PBurgerville
+LFood:Dining Out
+^
+D06/28/2026
+T-38.26
+U-38.26
+CX
+PCostco Gas
+LAuto:Fuel
+^
+D06/29/2026
+T-58.27
+U-58.27
+CX
+PShell
+LAuto:Fuel
+^
+D06/29/2026
+T-57.03
+U-57.03
+CX
+PUlta Beauty
+LPersonal Care
+^
+D07/01/2026
+T-95.11
+U-95.11
+CX
+PTrader Joe's
+LFood:Groceries
+^
+D07/01/2026
+T-28.86
+U-28.86
+CX
+PPizza Schmizza
+LFood:Dining Out
+^
+D07/02/2026
+T-11.55
+U-11.55
+CX
+PBurgerville
+LFood:Dining Out
+^
+D07/04/2026
+T-54.08
+U-54.08
+CX
+PChevron
+LAuto:Fuel
+^
+D07/04/2026
+T-15.49
+U-15.49
+CX
+PNetflix
+LSubscriptions:Streaming
+^
+D07/05/2026
+T-5.31
+U-5.31
+CX
+PCoava Coffee
+LFood:Coffee
+^
+D07/05/2026
+T-44.85
+U-44.85
+CX
+PShell
+LAuto:Fuel
+^
+D07/05/2026
+T-82.86
+U-82.86
+CX
+PTarget
+LShopping:Household
+^
+D07/06/2026
+T-80.68
+U-80.68
+CX
+PTrader Joe's
+LFood:Groceries
+^
+D07/06/2026
+T-22.47
+U-22.47
+CX
+PAmazon
+MHousehold supplies
+LShopping:Online
+^
+D07/07/2026
+T-62.61
+U-62.61
+CX
+PNew Seasons Market
+LFood:Groceries
+^
+D07/07/2026
+T-15.69
+U-15.69
+CX
+PChipotle
+LFood:Dining Out
+^
+D07/07/2026
+T-11.99
+U-11.99
+CX
+PSpotify
+LSubscriptions:Streaming
+^
+D07/08/2026
+T-612.40
+U-612.40
+CX
+PAlaska Airlines
+MPDX-SFO round trip x2
+LTravel
+^
+D07/09/2026
+T-24.83
+U-24.83
+CX
+PAmazon
+MHousehold supplies
+LShopping:Online
+^
+D07/09/2026
+T-40.00
+U-40.00
+CX
+PProvidence Medical Group
+MOffice visit copay
+LHealth:Medical
+^
+D07/10/2026
+T-38.00
+U-38.00
+CX
+PPizza Schmizza
+LFood:Dining Out
+^
+D07/11/2026
+T-26.25
+U-26.25
+CX
+PPizza Schmizza
+LFood:Dining Out
+^
+D07/11/2026
+T-2.99
+U-2.99
+CX
+PApple iCloud
+LSubscriptions:Software
+^
+D07/13/2026
+T-34.72
+U-34.72
+CX
+PSafeway
+LFood:Groceries
+^
+D07/13/2026
+T-11.33
+U-11.33
+CX
+PStarbucks
+LFood:Coffee
+^
+D07/14/2026
+T-48.32
+U-48.32
+CX
+PSafeway
+LFood:Groceries
+^
+D07/14/2026
+T-17.00
+U-17.00
+CX
+PNew York Times
+LSubscriptions:News
+^
+D07/15/2026
+T-8.70
+U-8.70
+CX
+PCoava Coffee
+LFood:Coffee
+^
+D07/15/2026
+T-118.37
+U-118.37
+CX
+PHome Depot
+LShopping:Household
+^
+D07/16/2026
+T-123.56
+U-123.56
+CX
+PModa Center Box Office
+LEntertainment
+^
+D07/17/2026
+T-748.20
+U-748.20
+CX
+PHotel Zephyr
+M3 nights
+LTravel
+^
+D07/18/2026
+T-114.60
+U-114.60
+CX
+PHome Depot
+LShopping:Household
+^
+D07/19/2026
+T-38.74
+U-38.74
+CX
+PLyft
+LTravel
+^
+D07/22/2026
+T-47.44
+U-47.44
+CX
+PDoorDash
+LFood:Dining Out
+^
+D07/22/2026
+T-8.71
+U-8.71
+CX
+PStumptown Coffee
+LFood:Coffee
+^
+D07/22/2026
+T-61.32
+U-61.32
+CX
+PChevron
+LAuto:Fuel
+^
+D07/22/2026
+T-22.99
+U-22.99
+CX
+PAdobe Creative Cloud
+LSubscriptions:Software
+^
+D07/22/2026
+T-232.67
+U-232.67
+CX
+PCostco
+MMonthly stock-up
+LFood:Groceries
+SFood:Groceries
+EFood
+$-165.98
+SShopping:Household
+EPaper goods, detergent
+$-66.69
+^
+D07/23/2026
+T-78.35
+U-78.35
+CX
+PSafeway
+LFood:Groceries
+^
+D07/23/2026
+T-7.60
+U-7.60
+CX
+PCoava Coffee
+LFood:Coffee
+^
+D07/24/2026
+T-58.29
+U-58.29
+CX
+PPok Pok Noi
+LFood:Dining Out
+^
+D07/25/2026
+T-86.97
+U-86.97
+CX
+PAndina
+LFood:Dining Out
+^
+D07/25/2026
+T3014.98
+U3014.98
+CX
+PVisa Card Payment
+MStatement closing 07/20
+L[Checking]
+^
+D07/26/2026
+T-21.57
+U-21.57
+CX
+PBurgerville
+LFood:Dining Out
+^
+D07/30/2026
+T-25.68
+U-25.68
+CX
+PSafeway
+LFood:Groceries
+^
+D07/31/2026
+T-48.28
+U-48.28
+CX
+PNew Seasons Market
+LFood:Groceries
+^
+D08/01/2026
+T-80.12
+U-80.12
+CX
+PSafeway
+LFood:Groceries
+^
+D08/01/2026
+T-39.02
+U-39.02
+CX
+PCostco Gas
+LAuto:Fuel
+^
+D08/03/2026
+T-11.16
+U-11.16
+CX
+PStumptown Coffee
+LFood:Coffee
+^
+D08/04/2026
+T-15.49
+U-15.49
+CX
+PNetflix
+LSubscriptions:Streaming
+^
+D08/05/2026
+T-72.34
+U-72.34
+CX
+PWhole Foods Market
+LFood:Groceries
+^
+D08/05/2026
+T-45.01
+U-45.01
+CX
+PThai Peacock
+LFood:Dining Out
+^
+D08/07/2026
+T-49.41
+U-49.41
+CX
+PPok Pok Noi
+LFood:Dining Out
+^
+D08/07/2026
+T-11.99
+U-11.99
+CX
+PSpotify
+LSubscriptions:Streaming
+^
+D08/08/2026
+T-78.52
+U-78.52
+CX
+PNew Seasons Market
+LFood:Groceries
+^
+D08/08/2026
+T-34.55
+U-34.55
+CX
+PPok Pok Noi
+LFood:Dining Out
+^
+D08/11/2026
+T-2.99
+U-2.99
+CX
+PApple iCloud
+LSubscriptions:Software
+^
+D08/12/2026
+T-38.90
+U-38.90
+CX
+PPizza Schmizza
+LFood:Dining Out
+^
+D08/12/2026
+T-5.55
+U-5.55
+CX
+PCoava Coffee
+LFood:Coffee
+^
+D08/13/2026
+T-45.28
+U-45.28
+CX
+PDoorDash
+LFood:Dining Out
+^
+D08/14/2026
+T-17.00
+U-17.00
+CX
+PNew York Times
+LSubscriptions:News
+^
+D08/15/2026
+T-24.38
+U-24.38
+CX
+PTarget
+LShopping:Household
+^
+D08/17/2026
+T-12.65
+U-12.65
+CX
+PChipotle
+LFood:Dining Out
+^
+D08/19/2026
+T-63.97
+U-63.97
+CX
+PNew Seasons Market
+LFood:Groceries
+^
+D08/20/2026
+T-11.49
+U-11.49
+CX
+PStarbucks
+LFood:Coffee
+^
+D08/20/2026
+T-55.04
+U-55.04
+CX
+PChevron
+LAuto:Fuel
+^
+D08/21/2026
+T-56.88
+U-56.88
+CX
+PSafeway
+LFood:Groceries
+^
+D08/21/2026
+T-138.08
+U-138.08
+CX
+PAndina
+LFood:Dining Out
+^
+D08/21/2026
+T-9.05
+U-9.05
+CX
+PStumptown Coffee
+LFood:Coffee
+^
+D08/22/2026
+T-60.65
+U-60.65
+CX
+PNew Seasons Market
+LFood:Groceries
+^
+D08/22/2026
+T-83.29
+U-83.29
+CX
+PAmazon
+MBooks
+LShopping:Online
+^
+D08/22/2026
+T-16.61
+U-16.61
+CX
+PAMC Theatres
+LEntertainment
+^
+D08/22/2026
+T-22.99
+U-22.99
+CX
+PAdobe Creative Cloud
+LSubscriptions:Software
+^
+D08/23/2026
+T-10.98
+U-10.98
+CX
+PCoava Coffee
+LFood:Coffee
+^
+D08/23/2026
+T-76.43
+U-76.43
+CX
+PAmazon
+MBooks
+LShopping:Online
+^
+D08/24/2026
+T-137.14
+U-137.14
+CX
+PModa Center Box Office
+LEntertainment
+^
+D08/25/2026
+T1414.73
+U1414.73
+CX
+PVisa Card Payment
+MStatement closing 08/20
+L[Checking]
+^
+D08/26/2026
+T-39.88
+U-39.88
+CX
+PCostco Gas
+LAuto:Fuel
+^
+D08/26/2026
+T-41.53
+U-41.53
+CX
+PAmazon
+MGift
+LShopping:Online
+^
+D08/26/2026
+T-75.00
+U-75.00
+CX
+PPacific Dental
+MDental cleaning copay
+LHealth:Medical
+^
+D08/27/2026
+T-36.62
+U-36.62
+CX
+PNew Seasons Market
+LFood:Groceries
+^
+D08/27/2026
+T-15.98
+U-15.98
+CX
+PSmartPark
+LAuto:Parking
+^
+D08/28/2026
+T-95.11
+U-95.11
+CX
+PTrader Joe's
+LFood:Groceries
+^
+D09/01/2026
+T-11.12
+U-11.12
+PStarbucks
+LFood:Coffee
+^
+D09/02/2026
+T-7.40
+U-7.40
+PStumptown Coffee
+LFood:Coffee
+^
+D09/04/2026
+T-15.49
+U-15.49
+PNetflix
+LSubscriptions:Streaming
+^
+D09/06/2026
+T-109.02
+U-109.02
+PTrader Joe's
+LFood:Groceries
+^
+D09/07/2026
+T-11.99
+U-11.99
+PSpotify
+LSubscriptions:Streaming
+^
+D09/08/2026
+T-75.93
+U-75.93
+PNew Seasons Market
+LFood:Groceries
+^
+D09/08/2026
+T-166.23
+U-166.23
+PREI
+LShopping:Clothing
+^
+D09/09/2026
+T-103.39
+U-103.39
+PNew Seasons Market
+LFood:Groceries
+^
+D09/09/2026
+T-58.52
+U-58.52
+PUniqlo
+LShopping:Clothing
+^
+D09/11/2026
+T-41.67
+U-41.67
+PDoorDash
+LFood:Dining Out
+^
+D09/11/2026
+T-2.99
+U-2.99
+PApple iCloud
+LSubscriptions:Software
+^
+D09/13/2026
+T-41.43
+U-41.43
+PSafeway
+LFood:Groceries
+^
+D09/14/2026
+T-17.00
+U-17.00
+PNew York Times
+LSubscriptions:News
+^
+D09/16/2026
+T-31.16
+U-31.16
+PDoorDash
+LFood:Dining Out
+^
+D09/17/2026
+T-91.40
+U-91.40
+PSafeway
+LFood:Groceries
+^
+D09/17/2026
+T-17.89
+U-17.89
+PBurgerville
+LFood:Dining Out
+^
+D09/17/2026
+T-189.34
+U-189.34
+PCostco
+MMonthly stock-up
+LFood:Groceries
+SFood:Groceries
+EFood
+$-123.34
+SShopping:Household
+EPaper goods, detergent
+$-66.00
+^
+D09/18/2026
+T-43.19
+U-43.19
+PCostco Gas
+LAuto:Fuel
+^
+D09/19/2026
+T-9.70
+U-9.70
+PStumptown Coffee
+LFood:Coffee
+^
+D09/22/2026
+T-58.18
+U-58.18
+PChevron
+LAuto:Fuel
+^
+D09/22/2026
+T-22.99
+U-22.99
+PAdobe Creative Cloud
+LSubscriptions:Software
+^
+D09/23/2026
+T-29.43
+U-29.43
+PThai Peacock
+LFood:Dining Out
+^
+D09/23/2026
+T-10.08
+U-10.08
+PCoava Coffee
+LFood:Coffee
+^
+D09/24/2026
+T-20.89
+U-20.89
+PWhole Foods Market
+LFood:Groceries
+^
+D09/24/2026
+T-43.16
+U-43.16
+PPok Pok Noi
+LFood:Dining Out
+^
+D09/24/2026
+T-7.06
+U-7.06
+PCoava Coffee
+LFood:Coffee
+^
+D09/25/2026
+T-119.28
+U-119.28
+PAndina
+LFood:Dining Out
+^
+D09/25/2026
+T-66.93
+U-66.93
+PModa Center Box Office
+LEntertainment
+^
+D09/25/2026
+T1961.08
+U1961.08
+PVisa Card Payment
+MStatement closing 09/20
+L[Checking]
+^
+D09/26/2026
+T-59.58
+U-59.58
+PNew Seasons Market
+LFood:Groceries
+^
+D09/26/2026
+T-153.21
+U-153.21
+PREI
+LShopping:Clothing
+^
+D09/27/2026
+T-116.97
+U-116.97
+PSafeway
+LFood:Groceries
+^
+D09/27/2026
+T-51.64
+U-51.64
+PChevron
+LAuto:Fuel
+^
+D09/28/2026
+T-78.14
+U-78.14
+PAmazon
+MHousehold supplies
+LShopping:Online
+^
+D09/29/2026
+T-60.75
+U-60.75
+PPok Pok Noi
+LFood:Dining Out
+^
+D09/29/2026
+T-7.73
+U-7.73
+PStumptown Coffee
+LFood:Coffee
+^
+D09/30/2026
+T-94.11
+U-94.11
+PAndina
+LFood:Dining Out
+^
+D09/30/2026
+T-48.54
+U-48.54
+PShell
+LAuto:Fuel
+^
+D09/30/2026
+T-30.49
+U-30.49
+PAmazon
+MHousehold supplies
+LShopping:Online
+^

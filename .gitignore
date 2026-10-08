@@ -1,0 +1,15 @@
+build/
+build-*/
+vcpkg_installed/
+out/
+deps.log
+*.user
+.vs/
+*.tfdb
+*.tfdb-wal
+*.tfdb-shm
+__pycache__/
+translog.*.log
+*.LCK
+*.LNK
+*.gnucash.*.gnucash

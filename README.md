@@ -1,0 +1,188 @@
+# Track Finance
+
+A native personal finance tracker (C++20, wxWidgets 3.3, SQLite). The aim is to beat GnuCash 5.17 on
+accounting depth, reports and desktop workflow, and Actual Budget on budgeting and transaction-entry UX,
+in blind side-by-side screenshots.
+
+## Layout
+
+```
+src/core/            ledger_core: UI-independent static library (no wx)
+  Money.h            integer-cents money type (never double)
+  Date.h             yyyymmdd date + month keys (yyyymm)
+  Db.h               RAII sqlite3 wrapper (Db, Stmt, DbTxn)
+  Types.h            Account / Transaction / Split, sign convention, ClearState
+  Ledger.h           SQLite storage, account tree, register rows, balances, rollups, payees
+  Budget.h           envelope math: assigned / activity / available with rollover, To Budget
+  QifImport.h        multi-account QIF, transfers paired, splits, category creation
+  OfxImport.h        OFX 1.x/2.x parse -> plan (Match / New / Duplicate by FITID) -> apply
+  Reconcile.h        reconcile session (opening, cleared, difference, finish)
+  Commands.h         undo/redo: fine-grained commands + whole-DB snapshot command
+  Fixture.h          budget CSV import + reference fixture builder
+src/app/             track-finance.exe (wxWidgets)
+  App.cpp            wWinMain: headless CLI modes, then wxApp
+  Cli.*              argument parsing, --fixture, --bench-import
+  MainFrame.*        shell: menu, sidebar, page book, status bar, navigation
+  NavSidebar.*       left navigation + account list with balances
+  Theme.*            ALL colors, fonts, spacing, money/date formatting helpers
+  Widgets.*          shared custom controls: FlatButton, HeaderBar, SegmentedControl
+  ViewBase.h         view contract (Reload / Navigate / ApplyState / Title)
+  AppContext.h       what views get: ledger, command stack, navigate(), setStatus()
+  Screenshot.*       --shot harness
+  views/AccountsView.*   chart of accounts tree
+  views/RegisterView.*   register + inline entry row
+  views/BudgetView.*     envelope budget month
+  views/ReportsView.*    charts (spending, income vs expense, net worth) via wxGraphicsContext
+  views/ImportView.*     import flow (OFX preview/match, QIF)
+  views/ReconcileView.*  reconcile screen
+tests/               Catch2 tests for ledger_core
+tools/               env.bat, build.bat, test.bat, deps.bat, shoot_all.py/.bat
+data/                shared sample dataset (see data/statement_sep.txt)
+```
+
+Each view is self-contained in its own `.h/.cpp`, so separate builders can own separate views. Views
+only talk to the rest of the app through `AppContext` (`ctx_.ledger`, `ctx_.run(command)`,
+`ctx_.navigate(...)`). Views must never call each other.
+
+### Accounting model
+
+* Double entry. Every transaction has at least two splits that sum to zero. `Ledger::addTransaction`
+  throws if they do not.
+* Sign convention (GnuCash style): a positive split amount is a debit. Assets and expenses increase
+  with debits; liabilities, income and equity increase with credits. Raw balance = sum of splits.
+  `displayBalance(type, raw)` flips the sign for liability, income and equity accounts.
+  The register and sidebar show card balances raw (negative = owed), as the bank does.
+* Account tree: the roots `Assets`, `Liabilities`, `Income`, `Expenses` and `Equity` are created
+  with every new book. `AccountKind` (Bank, CreditCard, Cash, ...) is a UI hint within a type.
+* Split state: `n` uncleared, `c` cleared (bank-confirmed, e.g. matched by OFX), `y` reconciled.
+* Budget categories are the leaf Expense accounts. Budget rows are keyed (category, yyyymm).
+  Rollover: positive available carries forward. Overspending resets to 0 and reduces next month's
+  To Budget, unless the category has `carryNegative` set.
+* Every UI mutation goes through `CommandStack` and so can be undone. Bulk operations (imports,
+  reconcile finish) use `makeSnapshot`, which snapshots the whole database before and after.
+
+## Building
+
+The prerequisites are MSVC 14.5x, the CMake and Ninja that ship with Visual Studio, and vcpkg at
+`C:\vcpkg`. Deps are wxwidgets 3.3.1, sqlite3 and catch2, triplet x64-windows. They are prebuilt
+**once** into `C:\dev\git\track-finance\vcpkg_installed` by `tools\deps.bat`.
+
+```bat
+tools\build.bat                 :: configure (first time) + build everything -> build\
+tools\test.bat                  :: build + run ledger_tests
+build\track-finance.exe         :: run (opens %APPDATA%\TrackFinance\default.tfdb)
+build\track-finance.exe --db my.tfdb
+```
+
+`build.bat` passes `-DTF_VCPKG_INSTALLED=<dir>`. CMake turns this into `VCPKG_INSTALLED_DIR=<dir>`
+and `VCPKG_MANIFEST_INSTALL=OFF`, so vcpkg **never** builds anything during configure. It only
+consumes the prebuilt tree.
+
+### Building in a git worktree (parallel builders)
+
+Worktrees live under `C:\dev\git\tf-wt\<piece>` and **must** reuse the main checkout's prebuilt deps.
+`build.bat` does this by default, because `TF_VCPKG_INSTALLED` defaults to
+`C:/dev/git/track-finance/vcpkg_installed`.
+
+```bat
+git -C C:\dev\git\track-finance worktree add C:\dev\git\tf-wt\register -b piece/register
+C:\dev\git\tf-wt\register\tools\build.bat
+C:\dev\git\tf-wt\register\tools\test.bat
+python C:\dev\git\tf-wt\register\tools\shoot_all.py C:\dev\git\tf-wt\register\out\shots
+```
+
+Overrides: set the env var `TF_VCPKG_INSTALLED` to use a different prebuilt tree, or `TF_BUILD_DIR`
+to use a different build directory (default `build`). With plain CMake, use
+`cmake -S . -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake -DTF_VCPKG_INSTALLED=C:/dev/git/track-finance/vcpkg_installed`.
+Each worktree's `build\` is self-contained, and vcpkg's applocal step copies the DLLs next to the exe.
+
+## Command line
+
+```
+track-finance.exe [--db <file>]
+track-finance.exe --db <file> --shot <view> --out <png> [--size 1440x900] [--state <name>] [--data-dir <dir>]
+track-finance.exe --fixture <db> [--data-dir <dir>]
+track-finance.exe --bench-import <qif> --db <new.db>
+```
+
+* `--fixture` builds the reference book from `data/sample.qif` and `data/budget_2026.csv`.
+  The data dir is resolved from `--data-dir`, then the env var `TF_DATA_DIR`, then by walking up
+  from the exe until a folder containing `data/sample.qif` is found.
+* `--bench-import` prints one line, e.g.
+  `import_seconds=0.0593 records=511 transactions=491 transfers_paired=20 ...`. The time covers
+  creating the book, importing the file and checkpointing it to disk.
+* `--shot` loads the book **into memory** (the file is never modified) and fixes "today" to
+  2026-09-30. It opens the view at exactly the requested Win32 client size, so a 1440x900 shot is
+  1440x900 including the status bar and excluding the OS title bar and menu. It waits about 600 ms
+  for layout and paint, captures with `PrintWindow(PW_CLIENTONLY|PW_RENDERFULLCONTENT)`, writes a PNG
+  and exits 0. A bad view exits 2 and a capture failure exits 1.
+
+| `--shot` view       | What it shows                                                  | `--state` options |
+|---------------------|----------------------------------------------------------------|-------------------|
+| `accounts`          | account tree with reconciled and total balances                |                   |
+| `register`          | Checking register, newest first, entry row empty               | `top`, `bottom`, `entry` |
+| `register_entry`    | Checking register with a half-typed new transaction            |                   |
+| `budget`            | September 2026 envelope budget                                 | `edit`, `yyyymm` |
+| `reports_spending`  | spending by category (donut + ranked bars)                     |                   |
+| `reports_income`    | income vs expense by month                                     |                   |
+| `reports_networth`  | net worth line                                                 |                   |
+| `import`            | preview of `data/checking_sep.ofx` (16 matched, 1 new)         | `empty`, `done` |
+| `reconcile`         | Checking reconcile after the Sep OFX import (balanced, #1051 outstanding) | `unbalanced` |
+
+Capture every view:
+
+```bat
+python tools\shoot_all.py out\shots          :: or tools\shoot_all.bat out\shots
+```
+
+To add a state, implement it in your view's `ApplyState()`. To add a new shot name, add it to
+`shot::resolve()` in `src/app/Screenshot.cpp`.
+
+## Import and reconcile: click count
+
+The path is: OFX statement, then matched against the register, then reconciled to the statement balance.
+
+| Step | Action | Clicks |
+|------|--------|--------|
+| 1 | Sidebar **Import** (or Ctrl+I, which skips step 2) | 1 |
+| 2 | **Choose file...** | 1 |
+| 3 | Pick the `.ofx` in the file dialog (double-click) | 2 |
+| 4 | **Import 17**. The account is auto-mapped by ACCTID or by the account description's last 4 digits; duplicates are skipped by FITID; register items are matched by amount, date ±5 days and check number | 1 |
+| 5 | **Reconcile now**. The statement date and ending balance are prefilled from LEDGERBAL, and bank-matched items are pre-checked, so the difference is already 0.00 | 1 |
+| 6 | **Finish reconcile** | 1 |
+
+That is **7 clicks** from anywhere in the app. Ctrl+I saves one, and dropping the file onto the Import
+view instead of steps 1-3 leaves **3 clicks**. GnuCash needs the import assistant (about 8 pages) plus
+the reconcile dialogs, and Actual has no statement-balance reconcile prefill.
+
+## Tests
+
+`tools\test.bat` runs these Catch2 suites (13 cases, 169 assertions):
+
+* QIF import of `data/sample.qif`
+  * 511 records, 20 transfers paired, 491 transactions.
+  * Ending balances: Checking 14,671.28, Savings 26,650.27, Card -1,079.16.
+  * Checking low point is 1,418.68 on Jan 12.
+  * The reconciled balance through Aug 31 equals the statement opening balance, 14,296.02.
+* OFX
+  * Parsing gives 17 items and ledger balance 14,824.28.
+  * Matching gives 16 Match and 1 New (the ATM fee rebate is categorized as Expenses:Bank Fees).
+  * Re-importing the same file gives 17 duplicates.
+* Reconcile
+  * After the OFX import the session is balanced immediately and check #1051 stays outstanding.
+  * A manual reconcile works.
+  * An out-of-balance finish throws.
+* Budget: rollover, overspending absorbed into To Budget, carry-negative categories, refunds, fixture values.
+* Undo/redo: transaction add, budget assign, and the snapshot undo of a whole QIF import.
+
+## Conventions for builders
+
+* Colors, fonts and spacing come only from `Theme.h`. Add tokens there rather than literal colors in views.
+* Use `theme::money()` and `theme::date()` for display. Money stays `tf::Money` (int64 cents) end to end.
+* Use `theme::u8()` and `theme::s8()` for UTF-8 conversion between core strings and wxString. Keep source
+  files ASCII: write `wxString(L"\x2022")`, not literal Unicode.
+* Mutations go through `ctx_.run(tf::make...)`, which makes them undoable and refreshes the UI. Do
+  not write to the ledger directly from views.
+* Views redraw from `Reload()`. The shell calls `EnsureFresh()` whenever `ledger->revision()` changes.
+* Screenshot determinism: no blinking or animation when `ctx_.screenshotMode` is set, use `ctx_.today`
+  rather than the clock, and keep focus away from text fields unless the state is about entry.

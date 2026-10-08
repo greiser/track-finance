@@ -1,0 +1,85 @@
+#include "Money.h"
+
+#include <cctype>
+
+namespace tf {
+
+std::optional<Money> Money::parse(std::string_view s) {
+    // trim
+    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.remove_prefix(1);
+    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.remove_suffix(1);
+    if (s.empty()) return std::nullopt;
+    bool neg = false;
+    if (s.front() == '(' && s.back() == ')') {
+        neg = true;
+        s = s.substr(1, s.size() - 2);
+    }
+    if (!s.empty() && (s.front() == '-' || s.front() == '+')) {
+        neg = neg != (s.front() == '-');
+        s.remove_prefix(1);
+    }
+    if (!s.empty() && s.front() == '$') s.remove_prefix(1);
+    if (!s.empty() && s.front() == '-') {  // "$-5.00"
+        neg = !neg;
+        s.remove_prefix(1);
+    }
+    int64_t whole = 0;
+    int64_t frac = 0;
+    int fracDigits = 0;
+    bool seenDot = false, anyDigit = false;
+    int roundDigit = -1;
+    for (char c : s) {
+        if (c == ',' && !seenDot) continue;
+        if (c == '.' && !seenDot) { seenDot = true; continue; }
+        if (!std::isdigit(static_cast<unsigned char>(c))) return std::nullopt;
+        anyDigit = true;
+        int d = c - '0';
+        if (!seenDot) {
+            whole = whole * 10 + d;
+            if (whole > 90'000'000'000'000'000LL / 100) return std::nullopt;
+        } else if (fracDigits < 2) {
+            frac = frac * 10 + d;
+            ++fracDigits;
+        } else if (roundDigit < 0) {
+            roundDigit = d;
+        }
+    }
+    if (!anyDigit) return std::nullopt;
+    while (fracDigits < 2) { frac *= 10; ++fracDigits; }
+    int64_t c = whole * 100 + frac;
+    if (roundDigit >= 5) ++c;
+    return Money(neg ? -c : c);
+}
+
+std::string Money::toPlain() const {
+    int64_t a = cents < 0 ? -cents : cents;
+    std::string out = std::to_string(a / 100);
+    int64_t f = a % 100;
+    out += '.';
+    out += static_cast<char>('0' + f / 10);
+    out += static_cast<char>('0' + f % 10);
+    return cents < 0 ? "-" + out : out;
+}
+
+std::string Money::format(bool withSymbol) const {
+    int64_t a = cents < 0 ? -cents : cents;
+    std::string whole = std::to_string(a / 100);
+    std::string grouped;
+    int n = static_cast<int>(whole.size());
+    for (int i = 0; i < n; ++i) {
+        grouped += whole[i];
+        int rem = n - i - 1;
+        if (rem > 0 && rem % 3 == 0) grouped += ',';
+    }
+    int64_t f = a % 100;
+    grouped += '.';
+    grouped += static_cast<char>('0' + f / 10);
+    grouped += static_cast<char>('0' + f % 10);
+    std::string out;
+    if (cents < 0) out += '-';
+    if (withSymbol) out += '$';
+    out += grouped;
+    return out;
+}
+
+}  // namespace tf

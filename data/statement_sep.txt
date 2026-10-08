@@ -1,0 +1,14 @@
+First Community Bank - Checking ...4417 - Statement Summary
+Statement period:        2026-09-01 to 2026-09-30
+Opening balance:         14296.02
+Deposits/credits:        3 items, 6933.08
+Withdrawals/debits:      14 items, -6404.82
+Closing balance:         14824.28
+Number of items:         17
+
+Reconcile notes (not printed on a real statement):
+  Register (QIF) balance at 2026-09-30: 14671.28
+  Bank-only item to add: 2026-09-30 ATM FEE REBATE +3.00 (Expenses:Bank Fees)
+  Register items outstanding at statement end:
+    2026-09-28  1051 Alex Rivera                     -150.00
+  Check: register 14671.28 + bank-only 3.00 - outstanding -150.00 = 14824.28

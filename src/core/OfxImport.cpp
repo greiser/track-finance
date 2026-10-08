@@ -1,0 +1,386 @@
+#include "OfxImport.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cstring>
+#include <fstream>
+#include <set>
+#include <sstream>
+#include <unordered_map>
+
+namespace tf {
+
+namespace {
+
+std::string trim(const std::string& s) {
+    size_t a = 0, b = s.size();
+    while (a < b && std::isspace(static_cast<unsigned char>(s[a]))) ++a;
+    while (b > a && std::isspace(static_cast<unsigned char>(s[b - 1]))) --b;
+    return s.substr(a, b - a);
+}
+
+std::string upper(std::string s) {
+    for (auto& c : s) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    return s;
+}
+
+std::string lower(std::string s) {
+    for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+Date ofxDate(const std::string& v) {
+    if (v.size() < 8) return Date();
+    int ymd = 0;
+    for (int i = 0; i < 8; ++i) {
+        if (!std::isdigit(static_cast<unsigned char>(v[i]))) return Date();
+        ymd = ymd * 10 + (v[i] - '0');
+    }
+    return Date(ymd);
+}
+
+std::string decodeEntities(std::string s) {
+    static const std::pair<const char*, const char*> ents[] = {{"&amp;", "&"}, {"&lt;", "<"}, {"&gt;", ">"}, {"&quot;", "\""}, {"&apos;", "'"}};
+    for (auto& [e, r] : ents) {
+        size_t pos = 0;
+        while ((pos = s.find(e, pos)) != std::string::npos) {
+            s.replace(pos, std::strlen(e), r);
+            pos += std::strlen(r);
+        }
+    }
+    return s;
+}
+
+const std::set<std::string>& noiseWords() {
+    static const std::set<std::string> w = {"DEBIT", "CREDIT", "POS", "ACH", "PPD", "WEB", "PMT", "PMTS", "PAYMENT", "PAYMENTS",
+                                            "AUTOPAY", "ONLINE", "CARD", "CHECK", "PURCHASE", "WITHDRAWAL", "DEPOSIT", "TRANSFER",
+                                            "THE", "AND", "INC", "LLC", "CO", "COM", "WWW", "ATM", "TO", "FROM", "SAV", "CHK", "NE",
+                                            "NW", "SE", "SW", "ST", "AVE", "BLVD", "XFER", "RECURRING", "DES", "ID", "INDN", "CO ID"};
+    return w;
+}
+
+std::vector<std::string> tokens(const std::string& s) {
+    std::vector<std::string> out;
+    std::string cur;
+    auto push = [&] {
+        if (cur.size() >= 3 && !noiseWords().count(cur)) out.push_back(cur);
+        cur.clear();
+    };
+    for (char c : s) {
+        if (std::isalpha(static_cast<unsigned char>(c))) cur += static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        else push();
+    }
+    push();
+    return out;
+}
+
+// token a ~ b when equal or one is a prefix of the other with >=4 chars shared (FEE~FEES, NATURAL~NAT handled loosely)
+bool tokenLike(const std::string& a, const std::string& b) {
+    if (a == b) return true;
+    size_t n = std::min(a.size(), b.size());
+    if (n < 3) return false;
+    return a.compare(0, n, b, 0, n) == 0;
+}
+
+int tokenScore(const std::vector<std::string>& a, const std::vector<std::string>& b) {
+    int score = 0;
+    for (auto& x : a)
+        for (auto& y : b)
+            if (tokenLike(x, y)) { ++score; break; }
+    return score;
+}
+
+}  // namespace
+
+std::string cleanBankPayee(const std::string& raw) {
+    std::string s = trim(raw);
+    // strip leading noise prefixes
+    for (const char* p : {"DEBIT ", "POS ", "ACH ", "CHECKCARD ", "PURCHASE "}) {
+        if (upper(s).rfind(p, 0) == 0) s = s.substr(std::strlen(p));
+    }
+    // cut at '#' or long digit runs / phone numbers
+    std::string out;
+    std::istringstream in(s);
+    std::string w;
+    while (in >> w) {
+        bool digits = std::any_of(w.begin(), w.end(), [](char c) { return std::isdigit(static_cast<unsigned char>(c)); });
+        if (w[0] == '#' || digits) break;
+        auto uw = upper(w);
+        if (uw == "PPD" || uw == "ACH" || uw == "AUTOPAY" || uw == "WEB" || uw == "PMT" || uw == "PAYMENTS") break;
+        out += (out.empty() ? "" : " ");
+        // Title case
+        std::string t = lower(w);
+        t[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(t[0])));
+        out += t;
+    }
+    return out.empty() ? trim(raw) : out;
+}
+
+std::vector<OfxStatement> parseOfxText(const std::string& text) {
+    std::vector<OfxStatement> out;
+    size_t pos = text.find("<OFX>");
+    if (pos == std::string::npos) pos = text.find("<ofx>");
+    if (pos == std::string::npos) throw std::runtime_error("not an OFX file (no <OFX> element)");
+    OfxStatement* st = nullptr;
+    OfxTxn* tx = nullptr;
+    std::vector<std::string> path;
+    OfxTxn curTxn;
+    bool inTxn = false;
+    while (pos < text.size()) {
+        size_t lt = text.find('<', pos);
+        if (lt == std::string::npos) break;
+        size_t gt = text.find('>', lt);
+        if (gt == std::string::npos) break;
+        std::string tag = upper(trim(text.substr(lt + 1, gt - lt - 1)));
+        pos = gt + 1;
+        if (tag.empty() || tag[0] == '?' || tag[0] == '!') continue;
+        if (tag[0] == '/') {
+            std::string name = tag.substr(1);
+            if (name == "STMTTRN" && inTxn && st) {
+                st->txns.push_back(curTxn);
+                inTxn = false;
+            }
+            // pop up to and including name
+            auto it = std::find(path.rbegin(), path.rend(), name);
+            if (it != path.rend()) path.erase(std::next(it).base(), path.end());
+            continue;
+        }
+        size_t next = text.find('<', pos);
+        std::string value = trim(text.substr(pos, (next == std::string::npos ? text.size() : next) - pos));
+        if (value.empty()) {
+            // aggregate open
+            path.push_back(tag);
+            if (tag == "STMTRS" || tag == "CCSTMTRS") {
+                out.emplace_back();
+                st = &out.back();
+                st->creditCard = (tag == "CCSTMTRS");
+            } else if (tag == "STMTTRN") {
+                curTxn = OfxTxn();
+                inTxn = true;
+            }
+            continue;
+        }
+        // leaf element; skip optional XML close tag
+        value = decodeEntities(value);
+        pos = next == std::string::npos ? text.size() : next;
+        std::string close = "</" + tag + ">";
+        if (text.compare(pos, close.size(), close) == 0 || upper(text.substr(pos, close.size())) == close) pos += close.size();
+        if (!st) continue;
+        std::string parent = path.empty() ? "" : path.back();
+        if (inTxn) {
+            if (tag == "TRNTYPE") curTxn.type = value;
+            else if (tag == "DTPOSTED") curTxn.posted = ofxDate(value);
+            else if (tag == "DTUSER") curTxn.user = ofxDate(value);
+            else if (tag == "TRNAMT") curTxn.amount = Money::parse(value).value_or(Money());
+            else if (tag == "FITID") curTxn.fitid = value;
+            else if (tag == "CHECKNUM") curTxn.checkNum = value;
+            else if (tag == "NAME") curTxn.name = value;
+            else if (tag == "PAYEE" && curTxn.name.empty()) curTxn.name = value;
+            else if (tag == "MEMO") curTxn.memo = value;
+        } else if (parent == "BANKACCTFROM" || parent == "CCACCTFROM") {
+            if (tag == "BANKID") st->bankId = value;
+            else if (tag == "ACCTID") st->acctId = value;
+            else if (tag == "ACCTTYPE") st->acctType = value;
+        } else if (parent == "LEDGERBAL") {
+            if (tag == "BALAMT") st->ledgerBalance = Money::parse(value);
+            else if (tag == "DTASOF") st->ledgerBalanceDate = ofxDate(value);
+        } else if (parent == "BANKTRANLIST") {
+            if (tag == "DTSTART") st->start = ofxDate(value);
+            else if (tag == "DTEND") st->end = ofxDate(value);
+        } else if (tag == "CURDEF") {
+            st->currency = value;
+        }
+    }
+    (void)tx;
+    if (out.empty()) throw std::runtime_error("OFX file contains no bank or credit card statement");
+    for (auto& s : out)
+        if (s.creditCard && s.acctType.empty()) s.acctType = "CREDITCARD";
+    return out;
+}
+
+std::vector<OfxStatement> parseOfxFile(const std::string& path) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) throw std::runtime_error("cannot open " + path);
+    std::stringstream ss;
+    ss << f.rdbuf();
+    return parseOfxText(ss.str());
+}
+
+std::optional<Id> findAccountForStatement(const Ledger& ledger, const OfxStatement& st) {
+    if (st.acctId.empty()) return std::nullopt;
+    for (auto& a : ledger.accounts())
+        if (a.ofxAcctId == st.acctId) return a.id;
+    // last-4 match against account description ("...4417"), a common convention
+    if (st.acctId.size() >= 4) {
+        auto last4 = st.acctId.substr(st.acctId.size() - 4);
+        std::optional<Id> found;
+        int hits = 0;
+        for (auto& a : ledger.accounts())
+            if ((a.type == AccountType::Asset || a.type == AccountType::Liability) && a.description.find(last4) != std::string::npos) {
+                found = a.id;
+                ++hits;
+            }
+        if (hits == 1) return found;
+    }
+    return std::nullopt;
+}
+
+OfxPlan planOfxImport(const Ledger& ledger, Id accountId, const OfxStatement& st, const OfxImportOptions& opt) {
+    OfxPlan plan;
+    plan.accountId = accountId;
+    plan.stmt = st;
+    auto& db = const_cast<Ledger&>(ledger).db();
+
+    struct Cand {
+        Id splitId, txnId;
+        Money amount;
+        Date date;
+        std::string num;
+        bool used = false;
+    };
+    std::vector<Cand> cands;
+    Date lo = Date(99991231), hi = Date(0);
+    for (auto& t : st.txns) {
+        for (Date d : {t.posted, t.user})
+            if (d.valid()) { lo = std::min(lo, d); hi = std::max(hi, d); }
+    }
+    if (hi.valid()) {
+        auto q = db.prepare(
+            "SELECT s.id,s.txn_id,s.amount,t.date,t.num FROM splits s JOIN transactions t ON t.id=s.txn_id "
+            "WHERE s.account_id=? AND s.fitid='' AND t.date BETWEEN ? AND ? ORDER BY t.date,t.id");
+        q.bindAll(accountId, lo.addDays(-opt.matchWindowDays).ymd, hi.addDays(opt.matchWindowDays).ymd);
+        while (q.step()) cands.push_back({q.i64(0), q.i64(1), Money(q.i64(2)), Date(q.i32(3)), q.str(4)});
+    }
+
+    // payee/category history for New items
+    struct PayeeHist {
+        std::string name;
+        std::vector<std::string> toks;
+    };
+    std::vector<PayeeHist> hist;
+    for (auto& p : ledger.payees()) hist.push_back({p, tokens(p)});
+
+    for (auto& t : st.txns) {
+        OfxPlanItem it;
+        it.src = t;
+        if (!t.fitid.empty()) {
+            if (auto sid = ledger.findSplitByFitid(accountId, t.fitid)) {
+                it.action = OfxAction::Duplicate;
+                it.matchedSplitId = *sid;
+                it.include = false;
+                plan.items.push_back(it);
+                continue;
+            }
+        }
+        // match
+        int best = -1, bestScore = 1 << 30;
+        for (size_t i = 0; i < cands.size(); ++i) {
+            auto& c = cands[i];
+            if (c.used || c.amount != t.amount) continue;
+            int dist = 1 << 20;
+            for (Date d : {t.posted, t.user})
+                if (d.valid()) dist = std::min(dist, std::abs(d.toDays() - c.date.toDays()));
+            if (dist > opt.matchWindowDays) continue;
+            bool bothNums = !t.checkNum.empty() && !c.num.empty();
+            if (bothNums && t.checkNum != c.num) continue;
+            int score = (bothNums ? 0 : 100) + dist;
+            if (score < bestScore) { bestScore = score; best = static_cast<int>(i); }
+        }
+        if (best >= 0) {
+            cands[best].used = true;
+            it.action = OfxAction::Match;
+            it.matchedSplitId = cands[best].splitId;
+            it.matchedTxnId = cands[best].txnId;
+            plan.items.push_back(it);
+            continue;
+        }
+        // new: propose payee + category
+        it.action = OfxAction::New;
+        auto toks = tokens(t.name + " " + t.memo);
+        int bestP = 0;
+        const PayeeHist* bp = nullptr;
+        for (auto& h : hist) {
+            int s = tokenScore(toks, h.toks);
+            // single-word payees ("Geico") match on one token; longer names need two
+            int need = std::min<int>(2, static_cast<int>(h.toks.size()));
+            if (s >= std::max(1, need) && s > bestP) { bestP = s; bp = &h; }
+        }
+        if (bp) {
+            it.payee = bp->name;
+            if (auto c = ledger.lastCounterAccountForPayee(bp->name, accountId)) it.counterAccountId = *c;
+        } else {
+            it.payee = cleanBankPayee(t.name);
+        }
+        if (it.counterAccountId == kNoId) {
+            // category name token match ("ATM FEE REBATE" -> Expenses:Bank Fees)
+            int bestC = 0;
+            for (auto& a : ledger.accounts()) {
+                if ((a.type != AccountType::Expense && a.type != AccountType::Income) || a.placeholder) continue;
+                int s = tokenScore(toks, tokens(a.name));
+                if (s > bestC) { bestC = s; it.counterAccountId = a.id; }
+            }
+        }
+        plan.items.push_back(it);
+    }
+    return plan;
+}
+
+OfxApplyResult applyOfxImport(Ledger& ledger, const OfxPlan& plan) {
+    OfxApplyResult r;
+    DbTxn tx(ledger.db());
+    for (auto& it : plan.items) {
+        switch (it.action) {
+            case OfxAction::Duplicate:
+                ++r.duplicates;
+                break;
+            case OfxAction::Match: {
+                if (!it.include) break;
+                ledger.setSplitFitid(it.matchedSplitId, it.src.fitid);
+                auto q = ledger.db().prepare("UPDATE splits SET state='c' WHERE id=? AND state='n'");
+                q.bind(1, it.matchedSplitId);
+                q.run();
+                ++r.matched;
+                break;
+            }
+            case OfxAction::New: {
+                if (!it.include) break;
+                Transaction t;
+                t.date = it.src.user.valid() ? it.src.user : it.src.posted;
+                t.num = it.src.checkNum;
+                t.payee = it.payee.empty() ? cleanBankPayee(it.src.name) : it.payee;
+                t.memo = it.src.memo;
+                Split a;
+                a.accountId = plan.accountId;
+                a.amount = it.src.amount;
+                a.state = ClearState::Cleared;
+                a.fitid = it.src.fitid;
+                Split c;
+                c.accountId = it.counterAccountId != kNoId ? it.counterAccountId
+                                                           : ledger.ensureAccount("Expenses:Uncategorized", AccountType::Expense);
+                c.amount = -it.src.amount;
+                t.splits = {a, c};
+                ledger.addTransaction(t);
+                ++r.added;
+                break;
+            }
+        }
+    }
+    if (!plan.stmt.acctId.empty()) {
+        if (auto a = ledger.account(plan.accountId); a && a->ofxAcctId != plan.stmt.acctId) {
+            Account copy = *a;
+            copy.ofxAcctId = plan.stmt.acctId;
+            ledger.updateAccount(copy);
+        }
+    }
+    if (plan.stmt.ledgerBalance) {
+        // remembered for the reconcile flow ("statement ending balance" prefill)
+        ledger.setMeta("ofx_last_balance:" + std::to_string(plan.accountId),
+                       std::to_string(plan.stmt.ledgerBalanceDate.valid() ? plan.stmt.ledgerBalanceDate.ymd : plan.stmt.end.ymd) + " " +
+                           plan.stmt.ledgerBalance->toPlain());
+    }
+    tx.commit();
+    ledger.touch();
+    return r;
+}
+
+}  // namespace tf
