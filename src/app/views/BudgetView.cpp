@@ -1,7 +1,11 @@
 #include "views/BudgetView.h"
 
+#include <algorithm>
+#include <functional>
+#include <set>
+
 #include <wx/dcbuffer.h>
-#include <wx/scrolwin.h>
+#include <wx/graphics.h>
 #include <wx/sizer.h>
 #include <wx/textctrl.h>
 
@@ -11,38 +15,120 @@ using theme::colors;
 using theme::Font;
 
 namespace {
-constexpr int kSummaryH = 92;
-constexpr int kHeadH = 36;
-constexpr int kGroupH = 34;
-constexpr int kLineH = 32;
+constexpr int kTopH = theme::kHeaderHeight;  // header band
+constexpr int kOuter = 20;                   // page padding
+constexpr int kRailW = 292;                  // right rail width
+constexpr int kRailGap = 16;
+constexpr int kHeadH = 52;                   // table header (label + column total)
+constexpr int kGroupH = 30;
+constexpr int kLineH = 26;
+constexpr int kColW = 112;                   // numeric column pitch
+constexpr int kBarW = 112;
+
+const wchar_t* kMonthShort[] = {L"Jan", L"Feb", L"Mar", L"Apr", L"May", L"Jun",
+                                L"Jul", L"Aug", L"Sep", L"Oct", L"Nov", L"Dec"};
+const wchar_t* kMonthLong[] = {L"January", L"February", L"March",     L"April",   L"May",      L"June",
+                               L"July",    L"August",   L"September", L"October", L"November", L"December"};
+
+wxString monthName(int key) { return kMonthLong[(key % 100) - 1]; }
+
+// Budget entry: "250", "1,200.50", "100+40-15" (arithmetic), "+25" / "-25" (adjust the current value).
+std::optional<tf::Money> evalEntry(const wxString& raw, tf::Money current) {
+    wxString s = raw;
+    s.Trim().Trim(false);
+    if (s.empty()) return tf::Money();
+    bool relative = s[0] == '+' || s[0] == '-';
+    tf::Money total = relative ? current : tf::Money();
+    size_t i = 0;
+    int sign = 1;
+    if (relative) { sign = s[0] == '-' ? -1 : 1; i = 1; }
+    wxString term;
+    auto flush = [&]() -> bool {
+        term.Trim().Trim(false);
+        if (term.empty()) return false;
+        auto m = tf::Money::parse(theme::s8(term));
+        if (!m) return false;
+        total += sign > 0 ? *m : -*m;
+        term.clear();
+        return true;
+    };
+    for (; i < s.size(); ++i) {
+        wxUniChar ch = s[i];
+        if ((ch == '+' || ch == '-') && !term.Strip(wxString::both).empty()) {
+            if (!flush()) return std::nullopt;
+            sign = ch == '-' ? -1 : 1;
+        } else {
+            term += ch;
+        }
+    }
+    if (!flush()) return std::nullopt;
+    return total;
+}
+
+void fillTriangle(wxDC& dc, wxPoint a, wxPoint b, wxPoint c, const wxColour& col) {
+    std::unique_ptr<wxGraphicsContext> gc(wxGraphicsContext::CreateFromUnknownDC(dc));
+    if (!gc) return;
+    gc->SetAntialiasMode(wxANTIALIAS_DEFAULT);
+    gc->SetPen(*wxTRANSPARENT_PEN);
+    gc->SetBrush(wxBrush(col));
+    auto p = gc->CreatePath();
+    p.MoveToPoint(a.x, a.y);
+    p.AddLineToPoint(b.x, b.y);
+    p.AddLineToPoint(c.x, c.y);
+    p.CloseSubpath();
+    gc->FillPath(p);
+}
+
 }  // namespace
 
-class BudgetCanvas : public wxScrolled<wxWindow> {
+class BudgetCanvas : public wxWindow {
 public:
     BudgetCanvas(wxWindow* parent, BudgetView* view, AppContext& ctx)
-        : wxScrolled<wxWindow>(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxVSCROLL), view_(view), ctx_(ctx) {
+        : wxWindow(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxBORDER_NONE | wxWANTS_CHARS), view_(view), ctx_(ctx) {
         SetBackgroundStyle(wxBG_STYLE_PAINT);
-        SetScrollRate(0, 16);
-        editor_ = new wxTextCtrl(this, wxID_ANY, "", wxDefaultPosition, wxDefaultSize, wxTE_RIGHT | wxTE_PROCESS_ENTER | wxBORDER_NONE);
+        SetBackgroundColour(colors().appBg);
+        editor_ = new wxTextCtrl(this, wxID_ANY, "", wxDefaultPosition, wxDefaultSize,
+                                 wxTE_RIGHT | wxTE_PROCESS_ENTER | wxBORDER_NONE);
         editor_->SetFont(theme::font(Font::Numeric));
+        editor_->SetBackgroundColour(colors().surface);
+        editor_->SetToolTip("Type an amount, arithmetic such as 120+35, or +25 / -25 to adjust.\n"
+                            "Enter or Tab: save and go to the next category. Esc: cancel.");
         editor_->Hide();
         editor_->Bind(wxEVT_TEXT_ENTER, [this](wxCommandEvent&) { CommitEdit(+1); });
         editor_->Bind(wxEVT_CHAR_HOOK, [this](wxKeyEvent& e) {
-            if (e.GetKeyCode() == WXK_ESCAPE) { editor_->Hide(); editCat_ = tf::kNoId; Refresh(); }
-            else if (e.GetKeyCode() == WXK_TAB) CommitEdit(e.ShiftDown() ? -1 : +1);
-            else e.Skip();
+            switch (e.GetKeyCode()) {
+                case WXK_ESCAPE: CancelEdit(); break;
+                case WXK_TAB: CommitEdit(e.ShiftDown() ? -1 : +1); break;
+                case WXK_UP: CommitEdit(-1); break;
+                case WXK_DOWN: CommitEdit(+1); break;
+                default: e.Skip();
+            }
         });
         Bind(wxEVT_PAINT, &BudgetCanvas::OnPaint, this);
-        Bind(wxEVT_SIZE, [this](wxSizeEvent& e) { Refresh(); PlaceEditor(); e.Skip(); });
-        Bind(wxEVT_MOTION, [this](wxMouseEvent& e) {
-            int h = HitRow(e.GetPosition());
-            if (h != hover_) { hover_ = h; Refresh(); }
+        Bind(wxEVT_SIZE, [this](wxSizeEvent& e) { ClampScroll(); PlaceEditor(); Refresh(); e.Skip(); });
+        Bind(wxEVT_MOTION, &BudgetCanvas::OnMotion, this);
+        Bind(wxEVT_LEAVE_WINDOW, [this](wxMouseEvent&) {
+            if (!dragThumb_) SetHover(-1);
         });
-        Bind(wxEVT_LEAVE_WINDOW, [this](wxMouseEvent&) { hover_ = -1; Refresh(); });
-        Bind(wxEVT_LEFT_DOWN, [this](wxMouseEvent& e) {
-            int h = HitRow(e.GetPosition());
-            if (h < 0 || rows_[h].group) return;
-            BeginEdit(h);
+        Bind(wxEVT_LEFT_DOWN, &BudgetCanvas::OnLeftDown, this);
+        Bind(wxEVT_LEFT_UP, [this](wxMouseEvent&) {
+            if (dragThumb_) { dragThumb_ = false; if (HasCapture()) ReleaseMouse(); }
+        });
+        Bind(wxEVT_MOUSE_CAPTURE_LOST, [this](wxMouseCaptureLostEvent&) { dragThumb_ = false; });
+        Bind(wxEVT_MOUSEWHEEL, [this](wxMouseEvent& e) {
+            int lines = -e.GetWheelRotation() / std::max(1, e.GetWheelDelta()) * e.GetLinesPerAction();
+            ScrollBy(lines * kLineH);
+        });
+        Bind(wxEVT_KEY_DOWN, [this](wxKeyEvent& e) {
+            switch (e.GetKeyCode()) {
+                case WXK_PAGEUP: view_->SetMonth(tf::monthKeyAdd(view_->Month(), -1)); break;
+                case WXK_PAGEDOWN: view_->SetMonth(tf::monthKeyAdd(view_->Month(), 1)); break;
+                case WXK_HOME: view_->SetMonth(view_->TodayMonth()); break;
+                case WXK_UP: ScrollBy(-kLineH); break;
+                case WXK_DOWN: ScrollBy(kLineH); break;
+                case WXK_RETURN: BeginEditFirst(); break;
+                default: e.Skip();
+            }
         });
     }
 
@@ -50,17 +136,32 @@ public:
         rows_.clear();
         auto& d = view_->Data();
         for (auto& g : d.groups) {
-            rows_.push_back({true, g.groupId, theme::u8(g.name), g.assigned, g.activity, g.available});
+            Row gr;
+            gr.group = true;
+            gr.id = g.groupId;
+            gr.name = theme::u8(g.name);
+            gr.count = static_cast<int>(g.lines.size());
+            gr.assigned = g.assigned;
+            gr.activity = g.activity;
+            gr.available = g.available;
+            for (auto& l : g.lines) gr.carry += l.carryIn;
+            rows_.push_back(gr);
+            if (collapsed_.count(g.groupId)) continue;
             for (auto& l : g.lines) {
                 auto a = ctx_.ledger->account(l.categoryId);
-                rows_.push_back({false, l.categoryId, a ? theme::u8(a->name) : wxString("?"), l.assigned, l.activity, l.available});
+                Row r;
+                r.id = l.categoryId;
+                r.group = false;
+                r.name = a ? theme::u8(a->name) : wxString("?");
+                r.carry = l.carryIn;
+                r.assigned = l.assigned;
+                r.activity = l.activity;
+                r.available = l.available;
+                rows_.push_back(r);
             }
         }
-        SetVirtualSize(-1, TableTop() + kHeadH + TableHeight() + theme::kPadLarge);
-        if (editCat_ != tf::kNoId) {
-            int idx = IndexOf(editCat_);
-            if (idx < 0) { editor_->Hide(); editCat_ = tf::kNoId; }
-        }
+        if (editCat_ != tf::kNoId && IndexOf(editCat_) < 0) CancelEdit();
+        ClampScroll();
         PlaceEditor();
         Refresh();
     }
@@ -70,257 +171,810 @@ public:
             if (!rows_[i].group) { BeginEdit(static_cast<int>(i)); return; }
     }
 
+    void ResetScroll() { scroll_ = 0; }
+
 private:
     struct Row {
-        bool group;
-        tf::Id id;
+        bool group = false;
+        tf::Id id = tf::kNoId;
         wxString name;
-        tf::Money assigned, activity, available;
+        int count = 0;
+        tf::Money carry, assigned, activity, available;
     };
 
-    int TableTop() const { return theme::kPadLarge + kSummaryH + theme::kPadLarge; }
-    int TableHeight() const {
+    enum class Hit { None, Prev, Next, Month, Today, Group, Cell, Row, Cover, CoverAll, CopyLast, Average, Thumb };
+    struct HitBox {
+        wxRect r;
+        Hit kind;
+        int64_t arg;  // month key, account id, row index
+    };
+
+    // ---------------------------------------------------------------- geometry
+
+    wxRect TableRect() const {
+        auto sz = GetClientSize();
+        int railW = RailVisible() ? kRailW + kRailGap : 0;
+        return wxRect(kOuter, kTopH + kOuter, std::max(560, sz.x - 2 * kOuter - railW), std::max(120, sz.y - kTopH - 2 * kOuter));
+    }
+    bool RailVisible() const { return GetClientSize().x >= 1000; }
+    wxRect RailRect() const {
+        auto t = TableRect();
+        return wxRect(t.GetRight() + 1 + kRailGap, t.y, kRailW, t.height);
+    }
+    wxRect BodyRect() const {
+        auto t = TableRect();
+        return wxRect(t.x + 1, t.y + kHeadH, t.width - 2, t.height - kHeadH - 1);
+    }
+    struct Cols {
+        int name, bar, carry, assigned, activity, available;  // right edges for numbers, left for name/bar
+    };
+    Cols Columns() const {
+        auto t = TableRect();
+        Cols c;
+        c.available = t.GetRight() - 22;
+        c.activity = c.available - kColW;
+        c.assigned = c.activity - kColW;
+        c.carry = c.assigned - kColW;
+        c.bar = c.carry - kColW + 8 - kBarW;
+        c.name = t.x + 20;
+        return c;
+    }
+    int RowH(const Row& r) const { return r.group ? kGroupH : kLineH; }
+    int ContentH() const {
         int h = 0;
-        for (auto& r : rows_) h += r.group ? kGroupH : kLineH;
+        for (auto& r : rows_) h += RowH(r);
         return h;
     }
-    int RowY(int idx) const {
-        int y = TableTop() + kHeadH;
-        for (int i = 0; i < idx; ++i) y += rows_[i].group ? kGroupH : kLineH;
+    int RowTop(int idx) const {  // unscrolled, relative to body top
+        int y = 0;
+        for (int i = 0; i < idx; ++i) y += RowH(rows_[i]);
         return y;
+    }
+    int MaxScroll() const { return std::max(0, ContentH() - BodyRect().height); }
+    void ClampScroll() { scroll_ = std::clamp(scroll_, 0, MaxScroll()); }
+    void ScrollBy(int dy) {
+        int before = scroll_;
+        scroll_ += dy;
+        ClampScroll();
+        if (scroll_ != before) { PlaceEditor(); Refresh(); }
+    }
+    void EnsureVisible(int idx) {
+        auto b = BodyRect();
+        int top = RowTop(idx), h = RowH(rows_[idx]);
+        if (top < scroll_) scroll_ = top - (idx > 0 && rows_[idx - 1].group ? kGroupH : 0);
+        else if (top + h > scroll_ + b.height) scroll_ = top + h - b.height + 8;
+        ClampScroll();
     }
     int IndexOf(tf::Id cat) const {
         for (size_t i = 0; i < rows_.size(); ++i)
             if (!rows_[i].group && rows_[i].id == cat) return static_cast<int>(i);
         return -1;
     }
-    int HitRow(const wxPoint& p) const {
-        auto u = CalcUnscrolledPosition(p);
-        int y = TableTop() + kHeadH;
-        for (size_t i = 0; i < rows_.size(); ++i) {
-            int h = rows_[i].group ? kGroupH : kLineH;
-            if (u.y >= y && u.y < y + h) return static_cast<int>(i);
-            y += h;
-        }
-        return -1;
+    wxRect CellRect(int idx) const {  // budgeted input box, in client coordinates
+        auto b = BodyRect();
+        auto c = Columns();
+        int y = b.y + RowTop(idx) - scroll_;
+        return wxRect(c.assigned - 96, y + 3, 106, kLineH - 6);
     }
 
-    struct Cols {
-        int left, right, name, assigned, activity, available;
-    };
-    Cols Columns() const {
-        Cols c;
-        int w = GetClientSize().x;
-        c.left = theme::kPadLarge;
-        c.right = std::max(w - theme::kPadLarge, 760);
-        c.available = c.right - 16;
-        c.activity = c.available - 170;
-        c.assigned = c.activity - 170;
-        c.name = c.left + 16;
-        return c;
-    }
+    // ---------------------------------------------------------------- editing
 
     void BeginEdit(int idx) {
         editCat_ = rows_[idx].id;
-        editor_->ChangeValue(rows_[idx].assigned.isZero() ? wxString() : theme::money(rows_[idx].assigned));
+        EnsureVisible(idx);
+        editor_->ChangeValue(rows_[idx].assigned.isZero() ? wxString() : wxString::FromUTF8(rows_[idx].assigned.toPlain()));
         PlaceEditor();
         editor_->Show();
         editor_->SetFocus();
         editor_->SelectAll();
         Refresh();
     }
-
+    void CancelEdit() {
+        editCat_ = tf::kNoId;
+        editor_->Hide();
+        SetFocus();
+        Refresh();
+    }
     void PlaceEditor() {
         if (editCat_ == tf::kNoId) return;
         int idx = IndexOf(editCat_);
         if (idx < 0) return;
-        auto c = Columns();
-        int y = RowY(idx);
-        auto p = CalcScrolledPosition(wxPoint(c.assigned - 120, y + 6));
-        editor_->SetSize(p.x, p.y + 2, 112, kLineH - 16);
+        auto r = CellRect(idx);
+        auto b = BodyRect();
+        if (r.y < b.y || r.GetBottom() > b.GetBottom()) { editor_->Move(-1000, -1000); return; }
+        int eh = editor_->GetBestSize().y;
+        editor_->SetSize(r.x + 6, r.y + (r.height - eh) / 2, r.width - 16, eh);
     }
-
     void CommitEdit(int move) {
         if (editCat_ == tf::kNoId) return;
-        auto v = editor_->GetValue().Trim().Trim(false);
-        auto m = v.empty() ? std::optional<tf::Money>(tf::Money()) : tf::Money::parse(theme::s8(v));
         tf::Id cat = editCat_;
         int idx = IndexOf(cat);
-        if (m) view_->CommitAssigned(cat, *m);  // triggers Rebuild
-        // move to next/prev category for fast entry
+        if (idx < 0) { CancelEdit(); return; }
+        auto m = evalEntry(editor_->GetValue(), rows_[idx].assigned);
+        if (!m) {
+            ctx_.setStatus("Could not read \"" + editor_->GetValue() + "\" as an amount");
+            editor_->SelectAll();
+            return;
+        }
+        view_->CommitAssigned(cat, *m);  // reloads -> Rebuild
         idx = IndexOf(cat);
         int n = static_cast<int>(rows_.size());
         int j = idx + move;
         while (j >= 0 && j < n && rows_[j].group) j += move;
-        if (j >= 0 && j < n) BeginEdit(j);
-        else { editor_->Hide(); editCat_ = tf::kNoId; Refresh(); }
+        if (idx >= 0 && j >= 0 && j < n) BeginEdit(j);
+        else CancelEdit();
     }
 
-    void Pill(wxDC& dc, tf::Money m, int right, int cy, bool bold) {
-        auto& c = colors();
-        wxString s = theme::money(m);
-        dc.SetFont(theme::font(bold ? Font::NumericBold : Font::NumericBold));
-        auto sz = dc.GetTextExtent(s);
-        wxColour bg, fg;
-        if (m.cents > 0) { bg = c.positiveSoft; fg = c.positive; }
-        else if (m.cents < 0) { bg = c.negativeSoft; fg = c.negative; }
-        else { bg = c.surfaceAlt; fg = c.textFaint; }
-        wxRect r(right - sz.x - 20, cy - 12, sz.x + 20, 24);
-        theme::fillRoundRect(dc, r, 12, bg);
-        dc.SetTextForeground(fg);
-        dc.DrawText(s, r.x + 10, cy - sz.y / 2);
-    }
+    // ---------------------------------------------------------------- mouse
 
-    void SummaryCard(wxDC& dc, const wxRect& r, const wxString& label, tf::Money m, const wxColour& accent, bool hero) {
+    int HitIndex(const wxPoint& p) const {
+        for (int i = static_cast<int>(hits_.size()) - 1; i >= 0; --i)
+            if (hits_[i].r.Contains(p)) return i;
+        return -1;
+    }
+    void SetHover(int h) {
+        Hit k = h >= 0 ? hits_[h].kind : Hit::None;
+        int64_t a = h >= 0 ? hits_[h].arg : 0;
+        if (k == hoverKind_ && a == hoverArg_) return;
+        hoverKind_ = k;
+        hoverArg_ = a;
+        bool hand = k != Hit::None && k != Hit::Row && k != Hit::Thumb;
+        SetCursor(hand ? wxCursor(wxCURSOR_HAND) : wxNullCursor);
+        UpdateTooltip(h);
+        Refresh();
+    }
+    void UpdateTooltip(int h) {
+        wxString tip;
+        if (h >= 0) {
+            auto& hb = hits_[h];
+            if (hb.kind == Hit::Row || hb.kind == Hit::Cell) {
+                auto& r = rows_[static_cast<size_t>(hb.arg)];
+                tip = r.name + "\n" + "Carried in " + theme::money(r.carry) + "\n" + "+ Budgeted " + theme::money(r.assigned) + "\n" +
+                      (r.activity.cents <= 0 ? wxString(L"\x2212 Spent ") + theme::money(-r.activity)
+                                             : wxString("+ Refunds ") + theme::money(r.activity)) +
+                      "\n= Available " + theme::money(r.available);
+                if (r.available.cents < 0) tip += "\n\nOverspending is covered from next month's To Budget.";
+            } else if (hb.kind == Hit::Cover) {
+                tip = "Budget the overspent amount from To Budget";
+            } else if (hb.kind == Hit::CopyLast) {
+                tip = "Set every category's budget to last month's amount (undo with Ctrl+Z)";
+            } else if (hb.kind == Hit::Average) {
+                tip = "Set every category's budget to its average spending over the last 3 months (undo with Ctrl+Z)";
+            } else if (hb.kind == Hit::Group) {
+                tip = "Collapse or expand";
+            }
+        }
+        if (tip != tip_) {
+            tip_ = tip;
+            if (tip.empty()) UnsetToolTip();
+            else SetToolTip(tip);
+        }
+    }
+    void OnMotion(wxMouseEvent& e) {
+        if (dragThumb_) {
+            auto b = BodyRect();
+            int track = b.height - thumbH_;
+            if (track > 0) {
+                scroll_ = dragScroll0_ + (e.GetY() - dragY0_) * MaxScroll() / track;
+                ClampScroll();
+                PlaceEditor();
+                Refresh();
+            }
+            return;
+        }
+        SetHover(HitIndex(e.GetPosition()));
+    }
+    void OnLeftDown(wxMouseEvent& e) {
+        int h = HitIndex(e.GetPosition());
+        if (h < 0) { if (editCat_ != tf::kNoId) CommitEdit(0); else SetFocus(); return; }
+        HitBox hb = hits_[h];
+        switch (hb.kind) {
+            case Hit::Prev: view_->SetMonth(tf::monthKeyAdd(view_->Month(), -1)); break;
+            case Hit::Next: view_->SetMonth(tf::monthKeyAdd(view_->Month(), 1)); break;
+            case Hit::Month: view_->SetMonth(static_cast<int>(hb.arg)); break;
+            case Hit::Today: view_->SetMonth(view_->TodayMonth()); break;
+            case Hit::Group:
+                if (collapsed_.count(hb.arg)) collapsed_.erase(hb.arg);
+                else collapsed_.insert(hb.arg);
+                Rebuild();
+                break;
+            case Hit::Cell:
+            case Hit::Row: {
+                int idx = static_cast<int>(hb.arg);
+                if (idx >= 0 && idx < static_cast<int>(rows_.size()) && !rows_[idx].group) {
+                    if (editCat_ != tf::kNoId && editCat_ != rows_[idx].id) {
+                        tf::Id target = rows_[idx].id;
+                        CommitEdit(0);
+                        int j = IndexOf(target);
+                        if (j >= 0) BeginEdit(j);
+                    } else {
+                        BeginEdit(idx);
+                    }
+                }
+                break;
+            }
+            case Hit::Cover: view_->CoverOverspending(hb.arg); break;
+            case Hit::CoverAll: view_->CoverAll(); break;
+            case Hit::CopyLast: view_->FillFromLastMonth(); break;
+            case Hit::Average: view_->FillFromAverage(); break;
+            case Hit::Thumb:
+                dragThumb_ = true;
+                dragY0_ = e.GetY();
+                dragScroll0_ = scroll_;
+                CaptureMouse();
+                break;
+            case Hit::None: break;
+        }
+    }
+    bool IsHover(Hit k, int64_t arg) const { return hoverKind_ == k && hoverArg_ == arg; }
+    void AddHit(const wxRect& r, Hit k, int64_t arg = 0) { hits_.push_back({r, k, arg}); }
+
+    // ---------------------------------------------------------------- painting helpers
+
+    static int TextH(wxDC& dc) { return dc.GetCharHeight(); }
+    void Card(wxDC& dc, const wxRect& r) {
         auto& c = colors();
-        theme::fillRoundRect(dc, r, theme::kRadius + 2, hero ? accent : c.surface, hero ? wxNullColour : c.border);
+        theme::fillRoundRect(dc, r, theme::kRadius + 2, c.surface, c.border);
+    }
+    void Label(wxDC& dc, const wxString& s, int x, int y, const wxColour& col) {
         dc.SetFont(theme::font(Font::SmallBold));
-        dc.SetTextForeground(hero ? theme::blend(*wxWHITE, accent, 0.25) : c.textMuted);
-        dc.DrawText(label.Upper(), r.x + 18, r.y + 16);
-        dc.SetFont(theme::font(Font::Big));
-        dc.SetTextForeground(hero ? *wxWHITE : c.text);
-        dc.DrawText(theme::money(m, true), r.x + 18, r.y + 38);
+        dc.SetTextForeground(col);
+        dc.DrawText(s, x, y);
     }
+    void LabelRight(wxDC& dc, const wxString& s, int right, int y, const wxColour& col) {
+        dc.SetFont(theme::font(Font::SmallBold));
+        dc.SetTextForeground(col);
+        theme::drawTextRight(dc, s, right, y);
+    }
+    // Money with a true minus sign (U+2212), tabular digits.
+    static wxString Amount(tf::Money m) {
+        wxString s = theme::money(m.abs());
+        return m.cents < 0 ? wxString(L"\x2212") + s : s;
+    }
+    static wxString AmountSym(tf::Money m) {
+        wxString s = theme::money(m.abs(), true);
+        return m.cents < 0 ? wxString(L"\x2212") + s : s;
+    }
+    void LinkButton(wxDC& dc, const wxString& s, int right, int cy, Hit k, int64_t arg, bool bold = true) {
+        auto& c = colors();
+        dc.SetFont(theme::font(bold ? Font::SmallBold : Font::Small));
+        auto sz = dc.GetTextExtent(s);
+        wxRect r(right - sz.x - 16, cy - 11, sz.x + 16, 22);
+        bool hov = IsHover(k, arg);
+        if (hov) theme::fillRoundRect(dc, r, 4, c.accentSoft);
+        dc.SetTextForeground(c.accent);
+        dc.DrawText(s, r.x + 8, cy - sz.y / 2);
+        AddHit(r, k, arg);
+    }
+
+    // ---------------------------------------------------------------- paint
 
     void OnPaint(wxPaintEvent&) {
         wxAutoBufferedPaintDC dc(this);
-        DoPrepareDC(dc);
         auto& c = colors();
         dc.SetBackground(wxBrush(c.appBg));
         dc.Clear();
-        auto& d = view_->Data();
-        auto cols = Columns();
+        hits_.clear();
+        PaintHeader(dc);
+        PaintTable(dc);
+        if (RailVisible()) PaintRail(dc);
+    }
 
-        // summary strip
-        int top = theme::kPadLarge;
-        int gap = 16;
-        int cw = (cols.right - cols.left - 3 * gap) / 4;
-        tf::Money spent = -d.activity;
-        SummaryCard(dc, wxRect(cols.left, top, cw, kSummaryH), "Income this month", d.income, c.positive, false);
-        SummaryCard(dc, wxRect(cols.left + (cw + gap), top, cw, kSummaryH), "Assigned", d.assigned, c.accent, false);
-        SummaryCard(dc, wxRect(cols.left + 2 * (cw + gap), top, cw, kSummaryH), "Spent", spent, c.accent, false);
-        wxColour heroCol = d.toBudget.cents < 0 ? c.negative : (d.toBudget.isZero() ? c.textMuted : c.positive);
-        SummaryCard(dc, wxRect(cols.left + 3 * (cw + gap), top, cw, kSummaryH), d.toBudget.cents < 0 ? "Overbudgeted" : "To budget",
-                    d.toBudget, heroCol, true);
-        if (!d.overspentPrev.isZero()) {
-            dc.SetFont(theme::font(Font::Small));
-            dc.SetTextForeground(theme::blend(*wxWHITE, heroCol, 0.2));
-            theme::drawTextRight(dc, theme::money(d.overspentPrev) + " overspent last month",
-                                 cols.left + 3 * (cw + gap) + cw - 18, top + 17);
+    void PaintHeader(wxDC& dc) {
+        auto& c = colors();
+        auto& d = view_->Data();
+        int W = GetClientSize().x;
+        dc.SetPen(*wxTRANSPARENT_PEN);
+        dc.SetBrush(wxBrush(c.headerBg));
+        dc.DrawRectangle(0, 0, W, kTopH);
+        dc.SetPen(wxPen(c.border));
+        dc.DrawLine(0, kTopH - 1, W, kTopH - 1);
+
+        int month = view_->Month();
+        int x = 24;
+        dc.SetFont(theme::font(Font::Title));
+        dc.SetTextForeground(c.text);
+        wxString title = monthName(month) + " " + wxString::Format("%d", month / 100);
+        dc.DrawText(title, x, 10);
+        // subtitle: category count + overspent status
+        int cats = 0, over = 0;
+        for (auto& g : d.groups)
+            for (auto& l : g.lines) {
+                ++cats;
+                if (l.available.cents < 0) ++over;
+            }
+        dc.SetFont(theme::font(Font::Small));
+        dc.SetTextForeground(c.textMuted);
+        wxString sub = wxString::Format(L"Budget  \x00B7  %d categories in %d groups", cats, static_cast<int>(d.groups.size()));
+        dc.DrawText(sub, x + 1, 38);
+        int sx = x + 1 + dc.GetTextExtent(sub).x;
+        if (over > 0) {
+            wxString o = wxString::Format(L"  \x00B7  %d overspent", over);
+            dc.SetTextForeground(c.negative);
+            dc.DrawText(o, sx, 38);
+        } else {
+            dc.SetTextForeground(c.positive);
+            dc.DrawText(wxString(L"  \x00B7  nothing overspent"), sx, 38);
         }
 
-        // table card
-        int tt = TableTop();
-        wxRect card(cols.left, tt, cols.right - cols.left, kHeadH + TableHeight());
-        theme::fillRoundRect(dc, card, theme::kRadius + 2, c.surface, c.border);
+        // month strip, right aligned: [This month]  <  2026  Jan ... Dec  >
+        const int pillW = 40, pillH = 28, cy = kTopH / 2;
+        int right = W - 24;
+        int nextX = right - 28;
+        int stripRight = nextX - 4;
+        int stripX = stripRight - 12 * pillW;
+        dc.SetFont(theme::font(Font::SmallBold));
+        wxString yr = wxString::Format("%d", month / 100);
+        int yrW = dc.GetTextExtent(yr).x;
+        int yearX = stripX - 10 - yrW;
+        int prevX = yearX - 10 - 28;
+
+        auto chevron = [&](int bx, bool left, Hit k) {
+            wxRect r(bx, cy - 14, 28, 28);
+            bool hov = IsHover(k, 0);
+            theme::fillRoundRect(dc, r, theme::kRadius, hov ? c.surfaceAlt : c.surface, c.borderStrong);
+            int mx = r.x + 14, my = cy;
+            if (left) fillTriangle(dc, wxPoint(mx + 2, my - 5), wxPoint(mx + 2, my + 5), wxPoint(mx - 3, my), c.text);
+            else fillTriangle(dc, wxPoint(mx - 2, my - 5), wxPoint(mx - 2, my + 5), wxPoint(mx + 3, my), c.text);
+            AddHit(r, k);
+        };
+        chevron(prevX, true, Hit::Prev);
+        chevron(nextX, false, Hit::Next);
         dc.SetFont(theme::font(Font::SmallBold));
         dc.SetTextForeground(c.textMuted);
-        dc.DrawText("CATEGORY", cols.name, tt + 11);
-        theme::drawTextRight(dc, "ASSIGNED", cols.assigned, tt + 11);
-        theme::drawTextRight(dc, "ACTIVITY", cols.activity, tt + 11);
-        theme::drawTextRight(dc, "AVAILABLE", cols.available, tt + 11);
-        dc.SetPen(wxPen(c.border));
-        dc.DrawLine(card.x, tt + kHeadH - 1, card.GetRight(), tt + kHeadH - 1);
+        dc.DrawText(yr, yearX, cy - TextH(dc) / 2);
 
-        int y = tt + kHeadH;
+        int year = month / 100;
+        int todayKey = view_->TodayMonth();
+        int first = view_->FirstMonth();
+        // subtle track behind the strip
+        theme::fillRoundRect(dc, wxRect(stripX - 3, cy - pillH / 2 - 3, 12 * pillW + 6, pillH + 6), theme::kRadius + 2, c.surfaceAlt, c.border);
+        for (int m = 1; m <= 12; ++m) {
+            int key = year * 100 + m;
+            wxRect r(stripX + (m - 1) * pillW, cy - pillH / 2, pillW, pillH);
+            bool sel = key == month;
+            bool hov = IsHover(Hit::Month, key);
+            if (sel) theme::fillRoundRect(dc, r, theme::kRadius, c.accent);
+            else if (hov) theme::fillRoundRect(dc, r, theme::kRadius, c.border);
+            dc.SetFont(theme::font(sel ? Font::SmallBold : Font::Small));
+            wxColour fg = sel ? c.accentText : (first != 0 && key < first) ? c.textFaint : (key > todayKey ? c.textMuted : c.text);
+            dc.SetTextForeground(fg);
+            wxString s = kMonthShort[m - 1];
+            auto sz = dc.GetTextExtent(s);
+            dc.DrawText(s, r.x + (r.width - sz.x) / 2, r.y + (r.height - sz.y) / 2 - (key == todayKey ? 2 : 0));
+            if (key == todayKey) {
+                wxColour dot = sel ? c.accentText : c.accent;
+                theme::fillRoundRect(dc, wxRect(r.x + r.width / 2 - 2, r.GetBottom() - 6, 4, 4), 2, dot);
+            }
+            AddHit(r, Hit::Month, key);
+        }
+        if (month != todayKey) {
+            dc.SetFont(theme::font(Font::SmallBold));
+            wxString s = "This month";
+            int w = dc.GetTextExtent(s).x + 20;
+            wxRect r(prevX - 10 - w, cy - 14, w, 28);
+            bool hov = IsHover(Hit::Today, 0);
+            theme::fillRoundRect(dc, r, theme::kRadius, hov ? c.accentSoft : c.surface, c.borderStrong);
+            dc.SetTextForeground(c.accent);
+            dc.DrawText(s, r.x + 10, cy - TextH(dc) / 2);
+            AddHit(r, Hit::Today);
+        }
+    }
+
+    void Bar(wxDC& dc, int x, int cy, int w, tf::Money funded, tf::Money spent, bool group) {
+        auto& c = colors();
+        int h = group ? 6 : 5;
+        wxRect track(x, cy - h / 2, w, h);
+        theme::fillRoundRect(dc, track, h / 2, theme::blend(c.border, c.surface, 0.25));
+        if (spent.cents <= 0 && funded.cents <= 0) return;
+        if (funded.cents <= 0) {  // spent with nothing funded: all over
+            theme::fillRoundRect(dc, track, h / 2, c.negative);
+            return;
+        }
+        double f = static_cast<double>(std::max<int64_t>(0, spent.cents)) / static_cast<double>(funded.cents);
+        wxColour col = f > 1.0005 ? c.negative : theme::blend(c.accent, c.surface, group ? 0.15 : 0.35);
+        int fw = static_cast<int>(std::min(1.0, f) * w + 0.5);
+        if (fw > 0) theme::fillRoundRect(dc, wxRect(x, track.y, std::max(fw, h), h), h / 2, col);
+    }
+
+    void PaintTable(wxDC& dc) {
+        auto& c = colors();
+        auto& d = view_->Data();
+        auto t = TableRect();
+        auto b = BodyRect();
+        auto cols = Columns();
+        Card(dc, t);
+
+        // ---- sticky header with column totals
+        int ly = t.y + 9, vy = t.y + 26;
+        Label(dc, "CATEGORY", cols.name, ly, c.textMuted);
+        dc.SetFont(theme::font(Font::Small));
+        dc.SetTextForeground(c.textFaint);
+        dc.DrawText(collapsed_.empty() ? wxString("Click a budgeted amount to edit") : wxString::Format("%d groups collapsed", static_cast<int>(collapsed_.size())),
+                    cols.name, vy + 1);
+        Label(dc, "USED", cols.bar, ly, c.textMuted);
+        tf::Money carryTot;
+        for (auto& g : d.groups)
+            for (auto& l : g.lines) carryTot += l.carryIn;
+        struct H { const char* label; int right; tf::Money v; };
+        H heads[] = {{"CARRIED IN", cols.carry, carryTot}, {"BUDGETED", cols.assigned, d.assigned},
+                     {"SPENT", cols.activity, -d.activity}, {"AVAILABLE", cols.available, d.available}};
+        for (auto& h : heads) {
+            LabelRight(dc, h.label, h.right, ly, c.textMuted);
+            dc.SetFont(theme::font(Font::NumericBold));
+            dc.SetTextForeground(h.v.cents < 0 ? c.negative : c.text);
+            theme::drawTextRight(dc, Amount(h.v), h.right, vy);
+        }
+        // funded vs spent bar for the whole month
+        Bar(dc, cols.bar, vy + 9, kBarW, carryTot + d.assigned, -d.activity, true);
+        dc.SetPen(wxPen(c.border));
+        dc.DrawLine(t.x + 1, b.y - 1, t.GetRight(), b.y - 1);
+
+        // ---- body (clipped, scrolled)
+        dc.SetClippingRegion(b);
+        int y = b.y - scroll_;
         for (size_t i = 0; i < rows_.size(); ++i) {
             auto& r = rows_[i];
-            int h = r.group ? kGroupH : kLineH;
-            wxRect rr(card.x + 1, y, card.width - 2, h);
+            int h = RowH(r);
+            if (y + h < b.y) { y += h; continue; }
+            if (y > b.GetBottom()) break;
+            wxRect rr(b.x, y, b.width, h);
+            int idx = static_cast<int>(i);
+            bool editing = !r.group && r.id == editCat_;
+            bool hov = (!r.group && (IsHover(Hit::Row, idx) || IsHover(Hit::Cell, idx))) || (r.group && IsHover(Hit::Group, r.id));
             dc.SetPen(*wxTRANSPARENT_PEN);
             if (r.group) {
-                dc.SetBrush(wxBrush(c.surfaceAlt));
+                dc.SetBrush(wxBrush(hov ? theme::blend(c.surfaceAlt, c.border, 0.35) : c.surfaceAlt));
                 dc.DrawRectangle(rr);
-            } else if (r.id == editCat_) {
+            } else if (editing) {
                 dc.SetBrush(wxBrush(c.rowSelected));
                 dc.DrawRectangle(rr);
-            } else if (static_cast<int>(i) == hover_) {
+            } else if (hov) {
                 dc.SetBrush(wxBrush(c.rowHover));
                 dc.DrawRectangle(rr);
             }
             if (i > 0) {
-                dc.SetPen(wxPen(r.group ? c.border : theme::blend(c.border, c.surface, 0.4)));
-                dc.DrawLine(card.x + 1, y, card.GetRight() - 1, y);
+                dc.SetPen(wxPen(r.group ? c.border : theme::blend(c.border, c.surface, 0.45)));
+                int lx = r.group ? b.x : cols.name + 18;
+                dc.DrawLine(lx, y, b.GetRight(), y);
             }
-            int ty = y + (h - 18) / 2;
+            if (r.group) {
+                dc.SetPen(wxPen(c.border));
+                dc.DrawLine(b.x, y + h - 1, b.GetRight(), y + h - 1);
+            }
             int cy = y + h / 2;
             if (r.group) {
+                bool open = !collapsed_.count(r.id);
+                int ax = cols.name + 4;
+                wxColour ac = c.textMuted;
+                if (open) fillTriangle(dc, wxPoint(ax - 4, cy - 2), wxPoint(ax + 4, cy - 2), wxPoint(ax, cy + 3), ac);
+                else fillTriangle(dc, wxPoint(ax - 2, cy - 4), wxPoint(ax - 2, cy + 4), wxPoint(ax + 3, cy), ac);
                 dc.SetFont(theme::font(Font::BodyBold));
                 dc.SetTextForeground(c.text);
-                dc.DrawText(r.name, cols.name, ty);
+                dc.DrawText(r.name, cols.name + 18, cy - TextH(dc) / 2);
+                int nw = dc.GetTextExtent(r.name).x;
+                dc.SetFont(theme::font(Font::Small));
+                dc.SetTextForeground(c.textFaint);
+                dc.DrawText(wxString::Format("%d", r.count), cols.name + 18 + nw + 7, cy - TextH(dc) / 2 + 1);
+                Bar(dc, cols.bar, cy, kBarW, r.carry + r.assigned, -r.activity, true);
                 dc.SetFont(theme::font(Font::NumericBold));
-                dc.SetTextForeground(c.textMuted);
-                theme::drawTextRight(dc, theme::money(r.assigned), cols.assigned, ty);
-                theme::drawTextRight(dc, theme::money(r.activity), cols.activity, ty);
+                int ty = cy - TextH(dc) / 2;
+                dc.SetTextForeground(r.carry.isZero() ? c.textFaint : c.textMuted);
+                theme::drawTextRight(dc, Amount(r.carry), cols.carry, ty);
+                dc.SetTextForeground(c.text);
+                theme::drawTextRight(dc, Amount(r.assigned), cols.assigned, ty);
+                theme::drawTextRight(dc, Amount(-r.activity), cols.activity, ty);
                 dc.SetTextForeground(r.available.cents < 0 ? c.negative : c.text);
-                theme::drawTextRight(dc, theme::money(r.available), cols.available - 10, ty);
+                theme::drawTextRight(dc, Amount(r.available), cols.available, ty);
+                AddHit(wxRect(rr.x, std::max(rr.y, b.y), rr.width, h), Hit::Group, r.id);
             } else {
+                AddHit(wxRect(rr.x, std::max(rr.y, b.y), rr.width, std::min(rr.GetBottom(), b.GetBottom()) - std::max(rr.y, b.y) + 1), Hit::Row, idx);
                 dc.SetFont(theme::font(Font::Body));
                 dc.SetTextForeground(c.text);
-                dc.DrawText(r.name, cols.name + 18, ty);
+                theme::drawTextEllipsized(dc, r.name, cols.name + 18, cy - TextH(dc) / 2, cols.bar - cols.name - 34);
+                Bar(dc, cols.bar, cy, kBarW, r.carry + r.assigned, -r.activity, false);
                 dc.SetFont(theme::font(Font::Numeric));
-                if (r.id != editCat_) {
-                    // assigned looks like an editable field on hover
-                    if (static_cast<int>(i) == hover_)
-                        theme::fillRoundRect(dc, wxRect(cols.assigned - 124, y + 4, 128, h - 8), 4, c.surface, c.borderStrong);
-                    dc.SetTextForeground(r.assigned.isZero() ? c.textFaint : c.text);
-                    theme::drawTextRight(dc, theme::money(r.assigned), cols.assigned, ty);
+                int ty = cy - TextH(dc) / 2;
+                dc.SetTextForeground(r.carry.isZero() ? c.textFaint : c.textMuted);
+                theme::drawTextRight(dc, Amount(r.carry), cols.carry, ty);
+                // budgeted: an input affordance
+                wxRect cell = CellRect(idx);
+                if (editing) {
+                    theme::fillRoundRect(dc, cell, 4, c.surface, c.accent);
                 } else {
-                    theme::fillRoundRect(dc, wxRect(cols.assigned - 124, y + 4, 128, h - 8), 4, c.surface, c.accent);
+                    if (IsHover(Hit::Cell, idx) || IsHover(Hit::Row, idx))
+                        theme::fillRoundRect(dc, cell, 4, c.surface, IsHover(Hit::Cell, idx) ? c.accent : c.borderStrong);
+                    dc.SetFont(theme::font(Font::Numeric));
+                    dc.SetTextForeground(r.assigned.isZero() ? c.textFaint : c.text);
+                    theme::drawTextRight(dc, Amount(r.assigned), cols.assigned, ty);
                 }
-                dc.SetTextForeground(r.activity.isZero() ? c.textFaint : c.textMuted);
-                theme::drawTextRight(dc, theme::money(r.activity), cols.activity, ty);
-                Pill(dc, r.available, cols.available, cy, false);
+                AddHit(cell, Hit::Cell, idx);
+                dc.SetFont(theme::font(Font::Numeric));
+                tf::Money spent = -r.activity;
+                dc.SetTextForeground(spent.isZero() ? c.textFaint : (spent.cents < 0 ? c.positive : c.text));
+                theme::drawTextRight(dc, Amount(spent), cols.activity, ty);
+                // available: overspent gets a red pill; positive is green text; zero is faint
+                wxString av = Amount(r.available);
+                if (r.available.cents < 0) {
+                    dc.SetFont(theme::font(Font::NumericBold));
+                    auto sz = dc.GetTextExtent(av);
+                    wxRect pill(cols.available - sz.x - 9, cy - 10, sz.x + 18, 20);
+                    theme::fillRoundRect(dc, pill, 10, c.negativeSoft);
+                    dc.SetTextForeground(c.negative);
+                    dc.DrawText(av, pill.x + 9, cy - sz.y / 2);
+                } else {
+                    dc.SetFont(theme::font(r.available.isZero() ? Font::Numeric : Font::NumericBold));
+                    dc.SetTextForeground(r.available.isZero() ? c.textFaint : c.positive);
+                    theme::drawTextRight(dc, av, cols.available, ty);
+                }
             }
             y += h;
+        }
+        dc.DestroyClippingRegion();
+
+        // ---- scrollbar thumb
+        int ch = ContentH();
+        if (ch > b.height) {
+            thumbH_ = std::max(36, b.height * b.height / ch);
+            int ty = b.y + (b.height - thumbH_) * scroll_ / std::max(1, MaxScroll());
+            wxRect thumb(t.GetRight() - 9, ty + 2, 5, thumbH_ - 4);
+            bool hov = dragThumb_ || IsHover(Hit::Thumb, 0);
+            theme::fillRoundRect(dc, thumb, 2, hov ? c.textFaint : c.borderStrong);
+            AddHit(wxRect(thumb.x - 4, thumb.y, thumb.width + 8, thumb.height), Hit::Thumb);
+        } else {
+            thumbH_ = 0;
+        }
+    }
+
+    void PaintRail(wxDC& dc) {
+        auto& c = colors();
+        auto& d = view_->Data();
+        auto rail = RailRect();
+        int x = rail.x, w = rail.width;
+        int pad = 18;
+        int month = view_->Month();
+        int prevKey = tf::monthKeyAdd(month, -1);
+        wxString mName = monthName(month), pName = monthName(prevKey);
+
+        // ---- To Budget card
+        tf::Money carried = d.toBudget - d.income + d.assigned + d.overspentPrev;
+        int y = rail.y;
+        int cardH = 206;
+        Card(dc, wxRect(x, y, w, cardH));
+        bool over = d.toBudget.cents < 0;
+        Label(dc, over ? "OVERBUDGETED" : "TO BUDGET", x + pad, y + 16, c.textMuted);
+        dc.SetFont(theme::fontOf(24, wxFONTWEIGHT_SEMIBOLD));
+        dc.SetTextForeground(over ? c.negative : (d.toBudget.isZero() ? c.text : c.positive));
+        dc.DrawText(AmountSym(d.toBudget), x + pad - 1, y + 32);
+        dc.SetFont(theme::font(Font::Small));
+        dc.SetTextForeground(c.textMuted);
+        dc.DrawText(over ? wxString("Budgeted more than you have. Lower some budgets.")
+                         : (d.toBudget.isZero() ? wxString("Every dollar has a job.") : wxString("Ready to assign to categories")),
+                    x + pad, y + 76);
+        dc.SetPen(wxPen(c.border));
+        dc.DrawLine(x + pad, y + 102, x + w - pad, y + 102);
+        struct L { wxString label; tf::Money v; };
+        L lines[] = {{"From earlier months", carried},
+                     {"Income in " + mName, d.income},
+                     {"Overspent in " + pName, -d.overspentPrev},
+                     {"Budgeted in " + mName, -d.assigned}};
+        int ly = y + 112;
+        for (auto& l : lines) {
+            dc.SetFont(theme::font(Font::Body));
+            dc.SetTextForeground(c.textMuted);
+            dc.DrawText(l.label, x + pad, ly);
+            dc.SetFont(theme::font(Font::Numeric));
+            dc.SetTextForeground(l.v.isZero() ? c.textFaint : (l.v.cents < 0 ? c.text : c.text));
+            wxString s = l.v.cents > 0 ? "+" + Amount(l.v) : Amount(l.v);
+            theme::drawTextRight(dc, s, x + w - pad, ly);
+            ly += 22;
+        }
+        y += cardH + 12;
+
+        // ---- month at a glance
+        tf::Money spent = -d.activity;
+        tf::Money funded = d.available + spent;  // carried in + budgeted
+        cardH = 150;
+        Card(dc, wxRect(x, y, w, cardH));
+        Label(dc, mName.Upper() + " SPENDING", x + pad, y + 16, c.textMuted);
+        if (funded.cents > 0) {
+            int pct = static_cast<int>((spent.cents * 100 + funded.cents / 2) / funded.cents);
+            LabelRight(dc, wxString::Format("%d%% of funds", pct), x + w - pad, y + 16, pct > 100 ? c.negative : c.textMuted);
+        }
+        dc.SetFont(theme::fontOf(15, wxFONTWEIGHT_SEMIBOLD));
+        dc.SetTextForeground(c.text);
+        wxString sp = Amount(spent);
+        dc.DrawText(sp, x + pad, y + 36);
+        int spw = dc.GetTextExtent(sp).x;
+        int sph = dc.GetCharHeight();
+        dc.SetFont(theme::font(Font::Small));
+        dc.SetTextForeground(c.textMuted);
+        dc.DrawText("of " + Amount(funded) + " available to spend", x + pad + spw + 6, y + 36 + sph - TextH(dc) - 3);
+        // bar
+        {
+            wxRect track(x + pad, y + 68, w - 2 * pad, 8);
+            theme::fillRoundRect(dc, track, 4, theme::blend(c.border, c.surface, 0.25));
+            if (funded.cents > 0) {
+                double f = std::min(1.0, std::max(0.0, spent.toDouble() / funded.toDouble()));
+                int fw = std::max(8, static_cast<int>(f * track.width));
+                theme::fillRoundRect(dc, wxRect(track.x, track.y, fw, 8), 4, f >= 1.0 ? c.negative : theme::blend(c.accent, c.surface, 0.15));
+            }
+        }
+        L glance[] = {{"Income", d.income}, {"Net cash flow", d.income - spent}, {"Left in categories", d.available}};
+        ly = y + 86;
+        for (auto& l : glance) {
+            dc.SetFont(theme::font(Font::Body));
+            dc.SetTextForeground(c.textMuted);
+            dc.DrawText(l.label, x + pad, ly);
+            dc.SetFont(theme::font(Font::Numeric));
+            dc.SetTextForeground(l.v.cents < 0 ? c.negative : c.text);
+            wxString s = (&l == &glance[1] && l.v.cents > 0) ? "+" + Amount(l.v) : Amount(l.v);
+            theme::drawTextRight(dc, s, x + w - pad, ly);
+            ly += 20;
+        }
+        y += cardH + 12;
+
+        // ---- overspent
+        std::vector<std::pair<tf::Id, tf::Money>> overs;
+        for (auto& g : d.groups)
+            for (auto& l : g.lines)
+                if (l.available.cents < 0) overs.push_back({l.categoryId, l.available});
+        std::sort(overs.begin(), overs.end(), [](auto& a, auto& b) { return a.second < b.second; });
+        const int quickH = 118;
+        int room = rail.GetBottom() - y - quickH - 12;
+        int maxRows = std::max(1, (room - 50) / 28);
+        int shown = std::min<int>(static_cast<int>(overs.size()), maxRows);
+        cardH = overs.empty() ? 76 : 46 + shown * 28 + (static_cast<int>(overs.size()) > shown ? 22 : 0) + 8;
+        Card(dc, wxRect(x, y, w, cardH));
+        if (overs.empty()) {
+            Label(dc, "OVERSPENT", x + pad, y + 16, c.textMuted);
+            dc.SetFont(theme::font(Font::Body));
+            dc.SetTextForeground(c.positive);
+            dc.DrawText("No category is overspent.", x + pad, y + 42);
+        } else {
+            tf::Money tot;
+            for (auto& o : overs) tot += o.second;
+            Label(dc, wxString::Format(L"OVERSPENT  \x00B7  %d", static_cast<int>(overs.size())), x + pad, y + 16, c.negative);
+            LinkButton(dc, "Cover all " + Amount(-tot), x + w - pad + 8, y + 22, Hit::CoverAll, 0);
+            int ry = y + 46;
+            for (int i = 0; i < shown; ++i) {
+                auto& o = overs[i];
+                auto a = ctx_.ledger->account(o.first);
+                wxString name = a ? theme::u8(a->name) : wxString("?");
+                wxString grp;
+                if (a) if (auto p = ctx_.ledger->account(a->parentId); p && p->parentId != tf::kNoId) grp = theme::u8(p->name);
+                int cy = ry + 14;
+                if (i > 0) {
+                    dc.SetPen(wxPen(theme::blend(c.border, c.surface, 0.45)));
+                    dc.DrawLine(x + pad, ry, x + w - pad, ry);
+                }
+                dc.SetFont(theme::font(Font::Body));
+                dc.SetTextForeground(c.text);
+                wxString label = name;
+                dc.DrawText(label, x + pad, cy - TextH(dc) / 2);
+                int nx = x + pad + dc.GetTextExtent(label).x;
+                if (!grp.empty()) {
+                    dc.SetFont(theme::font(Font::Small));
+                    dc.SetTextForeground(c.textFaint);
+                    dc.DrawText(grp, nx + 6, cy - TextH(dc) / 2 + 1);
+                }
+                LinkButton(dc, "Cover", x + w - pad + 8, cy, Hit::Cover, o.first);
+                dc.SetFont(theme::font(Font::NumericBold));
+                dc.SetTextForeground(c.negative);
+                theme::drawTextRight(dc, Amount(o.second), x + w - pad - 52, cy - TextH(dc) / 2);
+                ry += 28;
+            }
+            if (static_cast<int>(overs.size()) > shown) {
+                dc.SetFont(theme::font(Font::Small));
+                dc.SetTextForeground(c.textMuted);
+                dc.DrawText(wxString::Format("+ %d more", static_cast<int>(overs.size()) - shown), x + pad, ry + 4);
+            }
+        }
+        y += cardH + 12;
+
+        // ---- quick budget
+        cardH = quickH;
+        Card(dc, wxRect(x, y, w, cardH));
+        Label(dc, "QUICK BUDGET", x + pad, y + 16, c.textMuted);
+        dc.SetFont(theme::font(Font::Small));
+        dc.SetTextForeground(c.textFaint);
+        theme::drawTextRight(dc, "sets every category", x + w - pad, y + 16);
+        struct Q { wxString label; tf::Money total; Hit k; bool enabled; };
+        Q qs[] = {{"Copy " + pName + " budget", view_->PrevAssignedTotal(), Hit::CopyLast, !view_->PrevAssigned().empty()},
+                  {"Average spending, 3 months", view_->AvgSpent3Total(), Hit::Average, !view_->AvgSpent3().empty()}};
+        int qy = y + 40;
+        for (auto& q : qs) {
+            wxRect r(x + pad - 8, qy, w - 2 * pad + 16, 32);
+            bool hov = q.enabled && IsHover(q.k, 0);
+            theme::fillRoundRect(dc, r, theme::kRadius, hov ? c.accentSoft : c.surface, hov ? c.accentSoft : c.border);
+            dc.SetFont(theme::font(Font::BodyBold));
+            dc.SetTextForeground(q.enabled ? c.accent : c.textFaint);
+            dc.DrawText(q.label, r.x + 10, r.y + (r.height - TextH(dc)) / 2);
+            dc.SetFont(theme::font(Font::Numeric));
+            dc.SetTextForeground(q.enabled ? c.textMuted : c.textFaint);
+            theme::drawTextRight(dc, Amount(q.total), r.GetRight() - 10, r.y + (r.height - TextH(dc)) / 2);
+            if (q.enabled) AddHit(r, q.k);
+            qy += 38;
+        }
+        // keyboard hints, pinned to the bottom of the rail when there is room
+        int hy = rail.GetBottom() - 36;
+        if (hy > y + cardH + 12) {
+            dc.SetFont(theme::font(Font::Small));
+            dc.SetTextForeground(c.textFaint);
+            dc.DrawText(L"Enter / Tab  next category  \x00B7  Esc  cancel", x + 4, hy);
+            dc.DrawText(L"PgUp / PgDn  change month  \x00B7  Ctrl+Z  undo", x + 4, hy + 18);
         }
     }
 
     BudgetView* view_;
     AppContext& ctx_;
     std::vector<Row> rows_;
+    std::set<int64_t> collapsed_;
+    std::vector<HitBox> hits_;
     wxTextCtrl* editor_;
     tf::Id editCat_ = tf::kNoId;
-    int hover_ = -1;
+    Hit hoverKind_ = Hit::None;
+    int64_t hoverArg_ = 0;
+    wxString tip_;
+    int scroll_ = 0;
+    int thumbH_ = 0;
+    bool dragThumb_ = false;
+    int dragY0_ = 0, dragScroll0_ = 0;
 };
+
+// ==================================================================== BudgetView
 
 BudgetView::BudgetView(wxWindow* parent, AppContext& ctx) : ViewBase(parent, ctx) {
     auto* s = new wxBoxSizer(wxVERTICAL);
-    header_ = new HeaderBar(this, "Budget");
-    auto* prev = new FlatButton(header_, wxString(L"\x2039"), ButtonStyle::Secondary);
-    monthLabel_ = new FlatButton(header_, "September 2026", ButtonStyle::Ghost);
-    auto* next = new FlatButton(header_, wxString(L"\x203A"), ButtonStyle::Secondary);
-    prev->onClick = [this] { SetMonth(tf::monthKeyAdd(month_, -1)); };
-    next->onClick = [this] { SetMonth(tf::monthKeyAdd(month_, 1)); };
-    monthLabel_->onClick = [this] {
-        tf::Date t = ctx_.screenshotMode ? ctx_.today : tf::Date::today();
-        SetMonth(t.monthKey());
-    };
-    header_->Right()->Add(prev, 0, wxALIGN_CENTER_VERTICAL);
-    header_->Right()->Add(monthLabel_, 0, wxALIGN_CENTER_VERTICAL | wxLEFT | wxRIGHT, 4);
-    header_->Right()->Add(next, 0, wxALIGN_CENTER_VERTICAL);
-    s->Add(header_, 0, wxEXPAND);
     canvas_ = new BudgetCanvas(this, this, ctx);
     s->Add(canvas_, 1, wxEXPAND);
     SetSizer(s);
 }
 
+int BudgetView::TodayMonth() const { return (ctx_.screenshotMode ? ctx_.today : tf::Date::today()).monthKey(); }
+
 void BudgetView::SetMonth(int monthKey) {
+    if (monthKey != month_) canvas_->ResetScroll();
     month_ = monthKey;
     Reload();
 }
 
 void BudgetView::Reload() {
-    if (month_ == 0) month_ = (ctx_.screenshotMode ? ctx_.today : tf::Date::today()).monthKey();
+    if (month_ == 0) month_ = TodayMonth();
     tf::BudgetEngine eng(*ctx_.ledger);
+    firstMonth_ = eng.firstMonth();
     data_ = eng.month(month_);
-    monthLabel_->SetLabelText(theme::u8(tf::monthKeyLabel(month_, true)));
-    header_->Layout();
-    int cats = 0;
-    for (auto& g : data_.groups) cats += static_cast<int>(g.lines.size());
-    header_->SetSubtitle(wxString::Format("%d categories", cats) + wxString(L"  \x00B7  ") +
-                         (data_.toBudget.cents < 0 ? "Over-assigned by " + theme::money(-data_.toBudget, true)
-                                                   : theme::money(data_.toBudget, true) + " left to assign"));
+
+    // quick-budget sources
+    int prev = tf::monthKeyAdd(month_, -1);
+    prevAssigned_.clear();
+    avgSpent3_.clear();
+    prevAssignedTotal_ = tf::Money();
+    avgSpent3Total_ = tf::Money();
+    if (firstMonth_ != 0 && prev >= firstMonth_) {
+        auto pm = eng.month(prev);
+        std::unordered_map<tf::Id, tf::Money> spent;
+        int n = 0;
+        for (int k = 1; k <= 3; ++k) {
+            int key = tf::monthKeyAdd(month_, -k);
+            if (key < firstMonth_) break;
+            auto m = k == 1 ? pm : eng.month(key);
+            ++n;
+            for (auto& g : m.groups)
+                for (auto& l : g.lines) spent[l.categoryId] += -l.activity;
+        }
+        for (auto& g : pm.groups)
+            for (auto& l : g.lines) {
+                prevAssigned_[l.categoryId] = l.assigned;
+                prevAssignedTotal_ += l.assigned;
+            }
+        for (auto& [id, v] : spent) {
+            tf::Money avg(std::max<int64_t>(0, (v.cents + n / 2) / std::max(1, n)));
+            avg = tf::Money((avg.cents + 50) / 100 * 100);  // whole dollars
+            avgSpent3_[id] = avg;
+            avgSpent3Total_ += avg;
+        }
+    }
     canvas_->Rebuild();
 }
 
@@ -342,4 +996,57 @@ void BudgetView::CommitAssigned(tf::Id categoryId, tf::Money amount) {
     tf::Money before = ctx_.ledger->budgetAssigned(categoryId, month_);
     if (before == amount) return;
     ctx_.run(tf::makeSetBudget(categoryId, month_, before, amount));
+}
+
+void BudgetView::CoverOverspending(tf::Id categoryId) {
+    auto l = data_.line(categoryId);
+    if (!l || l->available.cents >= 0) return;
+    CommitAssigned(categoryId, l->assigned - l->available);
+}
+
+void BudgetView::SetMany(const std::string& label, const std::vector<std::pair<tf::Id, tf::Money>>& values) {
+    std::vector<std::pair<tf::Id, tf::Money>> changes;
+    for (auto& [id, v] : values)
+        if (ctx_.ledger->budgetAssigned(id, month_) != v) changes.push_back({id, v});
+    if (changes.empty()) {
+        ctx_.setStatus("Nothing to change");
+        return;
+    }
+    if (changes.size() == 1) {
+        CommitAssigned(changes[0].first, changes[0].second);
+        return;
+    }
+    int month = month_;
+    ctx_.run(tf::makeSnapshot(label, [changes, month](tf::Ledger& l) {
+        for (auto& [id, v] : changes) l.setBudgetAssigned(id, month, v);
+    }));
+    ctx_.setStatus(wxString::Format("%s: %d categories updated (Ctrl+Z to undo)", theme::u8(label), static_cast<int>(changes.size())));
+}
+
+void BudgetView::CoverAll() {
+    std::vector<std::pair<tf::Id, tf::Money>> v;
+    for (auto& g : data_.groups)
+        for (auto& l : g.lines)
+            if (l.available.cents < 0) v.push_back({l.categoryId, l.assigned - l.available});
+    SetMany("Cover overspending", v);
+}
+
+void BudgetView::FillFromLastMonth() {
+    std::vector<std::pair<tf::Id, tf::Money>> v;
+    for (auto& g : data_.groups)
+        for (auto& l : g.lines) {
+            auto it = prevAssigned_.find(l.categoryId);
+            v.push_back({l.categoryId, it == prevAssigned_.end() ? tf::Money() : it->second});
+        }
+    SetMany("Copy last month's budget", v);
+}
+
+void BudgetView::FillFromAverage() {
+    std::vector<std::pair<tf::Id, tf::Money>> v;
+    for (auto& g : data_.groups)
+        for (auto& l : g.lines) {
+            auto it = avgSpent3_.find(l.categoryId);
+            v.push_back({l.categoryId, it == avgSpent3_.end() ? tf::Money() : it->second});
+        }
+    SetMany("Budget 3-month average", v);
 }
