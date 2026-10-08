@@ -95,6 +95,7 @@ public:
                             "Enter or Tab: save and go to the next category. Esc: cancel.");
         editor_->Hide();
         editor_->Bind(wxEVT_TEXT_ENTER, [this](wxCommandEvent&) { CommitEdit(+1); });
+        editor_->Bind(wxEVT_TEXT, [this](wxCommandEvent&) { UpdatePreview(); });
         editor_->Bind(wxEVT_CHAR_HOOK, [this](wxKeyEvent& e) {
             switch (e.GetKeyCode()) {
                 case WXK_ESCAPE: CancelEdit(); break;
@@ -151,6 +152,7 @@ public:
                 auto a = ctx_.ledger->account(l.categoryId);
                 Row r;
                 r.id = l.categoryId;
+                r.groupId = g.groupId;
                 r.group = false;
                 r.name = a ? theme::u8(a->name) : wxString("?");
                 r.carry = l.carryIn;
@@ -172,6 +174,11 @@ public:
     }
 
     void ResetScroll() { scroll_ = 0; }
+    void TypeInEditor(const wxString& s) {
+        if (editCat_ == tf::kNoId) return;
+        editor_->SetValue(s);  // fires wxEVT_TEXT -> preview
+        editor_->SetInsertionPointEnd();
+    }
 
 private:
     struct Row {
@@ -179,6 +186,7 @@ private:
         tf::Id id = tf::kNoId;
         wxString name;
         int count = 0;
+        tf::Id groupId = tf::kNoId;
         tf::Money carry, assigned, activity, available;
     };
 
@@ -259,8 +267,31 @@ private:
 
     // ---------------------------------------------------------------- editing
 
+    // Live preview of the amount being typed: every total that depends on it shows the new value.
+    void UpdatePreview() {
+        tf::Money before = delta_;
+        bool badBefore = badEntry_;
+        delta_ = tf::Money();
+        badEntry_ = false;
+        int idx = editCat_ == tf::kNoId ? -1 : IndexOf(editCat_);
+        if (idx >= 0) {
+            auto m = evalEntry(editor_->GetValue(), rows_[idx].assigned);
+            if (m) delta_ = *m - rows_[idx].assigned;
+            else badEntry_ = true;
+        }
+        if (delta_ != before || badEntry_ != badBefore) Refresh();
+    }
+    tf::Money DeltaFor(const Row& r) const {
+        if (editCat_ == tf::kNoId || delta_.isZero()) return tf::Money();
+        if (r.group) return r.id == editGroup_ ? delta_ : tf::Money();
+        return r.id == editCat_ ? delta_ : tf::Money();
+    }
+
     void BeginEdit(int idx) {
         editCat_ = rows_[idx].id;
+        editGroup_ = rows_[idx].groupId;
+        delta_ = tf::Money();
+        badEntry_ = false;
         EnsureVisible(idx);
         editor_->ChangeValue(rows_[idx].assigned.isZero() ? wxString() : wxString::FromUTF8(rows_[idx].assigned.toPlain()));
         PlaceEditor();
@@ -271,6 +302,8 @@ private:
     }
     void CancelEdit() {
         editCat_ = tf::kNoId;
+        delta_ = tf::Money();
+        badEntry_ = false;
         editor_->Hide();
         SetFocus();
         Refresh();
@@ -596,17 +629,18 @@ private:
         tf::Money carryTot;
         for (auto& g : d.groups)
             for (auto& l : g.lines) carryTot += l.carryIn;
-        struct H { const char* label; int right; tf::Money v; };
-        H heads[] = {{"CARRIED IN", cols.carry, carryTot}, {"BUDGETED", cols.assigned, d.assigned},
-                     {"SPENT", cols.activity, -d.activity}, {"AVAILABLE", cols.available, d.available}};
+        tf::Money dt = editCat_ != tf::kNoId ? delta_ : tf::Money();
+        struct H { const char* label; int right; tf::Money v; bool changed; };
+        H heads[] = {{"CARRIED IN", cols.carry, carryTot, false}, {"BUDGETED", cols.assigned, d.assigned + dt, !dt.isZero()},
+                     {"SPENT", cols.activity, -d.activity, false}, {"AVAILABLE", cols.available, d.available + dt, !dt.isZero()}};
         for (auto& h : heads) {
             LabelRight(dc, h.label, h.right, ly, c.textMuted);
             dc.SetFont(theme::font(Font::NumericBold));
-            dc.SetTextForeground(h.v.cents < 0 ? c.negative : c.text);
+            dc.SetTextForeground(h.changed ? c.accent : (h.v.cents < 0 ? c.negative : c.text));
             theme::drawTextRight(dc, Amount(h.v), h.right, vy);
         }
         // funded vs spent bar for the whole month
-        Bar(dc, cols.bar, vy + 9, kBarW, carryTot + d.assigned, -d.activity, true);
+        Bar(dc, cols.bar, vy + 9, kBarW, carryTot + d.assigned + dt, -d.activity, true);
         dc.SetPen(wxPen(c.border));
         dc.DrawLine(t.x + 1, b.y - 1, t.GetRight(), b.y - 1);
 
@@ -656,23 +690,27 @@ private:
                 dc.SetFont(theme::font(Font::Small));
                 dc.SetTextForeground(c.textFaint);
                 dc.DrawText(wxString::Format("%d", r.count), cols.name + 18 + nw + 7, cy - TextH(dc) / 2 + 1);
-                Bar(dc, cols.bar, cy, kBarW, r.carry + r.assigned, -r.activity, true);
+                tf::Money gd = DeltaFor(r);
+                Bar(dc, cols.bar, cy, kBarW, r.carry + r.assigned + gd, -r.activity, true);
                 dc.SetFont(theme::font(Font::NumericBold));
                 int ty = cy - TextH(dc) / 2;
                 dc.SetTextForeground(r.carry.isZero() ? c.textFaint : c.textMuted);
                 theme::drawTextRight(dc, Amount(r.carry), cols.carry, ty);
+                dc.SetTextForeground(gd.isZero() ? c.text : c.accent);
+                theme::drawTextRight(dc, Amount(r.assigned + gd), cols.assigned, ty);
                 dc.SetTextForeground(c.text);
-                theme::drawTextRight(dc, Amount(r.assigned), cols.assigned, ty);
                 theme::drawTextRight(dc, Amount(-r.activity), cols.activity, ty);
-                dc.SetTextForeground(r.available.cents < 0 ? c.negative : c.text);
-                theme::drawTextRight(dc, Amount(r.available), cols.available, ty);
+                tf::Money gav = r.available + gd;
+                dc.SetTextForeground(!gd.isZero() ? c.accent : (gav.cents < 0 ? c.negative : c.text));
+                theme::drawTextRight(dc, Amount(gav), cols.available, ty);
                 AddHit(wxRect(rr.x, std::max(rr.y, b.y), rr.width, h), Hit::Group, r.id);
             } else {
                 AddHit(wxRect(rr.x, std::max(rr.y, b.y), rr.width, std::min(rr.GetBottom(), b.GetBottom()) - std::max(rr.y, b.y) + 1), Hit::Row, idx);
                 dc.SetFont(theme::font(Font::Body));
                 dc.SetTextForeground(c.text);
                 theme::drawTextEllipsized(dc, r.name, cols.name + 18, cy - TextH(dc) / 2, cols.bar - cols.name - 34);
-                Bar(dc, cols.bar, cy, kBarW, r.carry + r.assigned, -r.activity, false);
+                tf::Money ld = DeltaFor(r);
+                Bar(dc, cols.bar, cy, kBarW, r.carry + r.assigned + ld, -r.activity, false);
                 dc.SetFont(theme::font(Font::Numeric));
                 int ty = cy - TextH(dc) / 2;
                 dc.SetTextForeground(r.carry.isZero() ? c.textFaint : c.textMuted);
@@ -680,7 +718,9 @@ private:
                 // budgeted: an input affordance
                 wxRect cell = CellRect(idx);
                 if (editing) {
-                    theme::fillRoundRect(dc, cell, 4, c.surface, c.accent);
+                    theme::fillRoundRect(dc, wxRect(cell.x - 2, cell.y - 2, cell.width + 4, cell.height + 4), 6,
+                                         theme::blend(badEntry_ ? c.negative : c.accent, c.surface, 0.8));
+                    theme::fillRoundRect(dc, cell, 4, c.surface, badEntry_ ? c.negative : c.accent);
                 } else {
                     if (IsHover(Hit::Cell, idx) || IsHover(Hit::Row, idx))
                         theme::fillRoundRect(dc, cell, 4, c.surface, IsHover(Hit::Cell, idx) ? c.accent : c.borderStrong);
@@ -693,9 +733,18 @@ private:
                 tf::Money spent = -r.activity;
                 dc.SetTextForeground(spent.isZero() ? c.textFaint : (spent.cents < 0 ? c.positive : c.text));
                 theme::drawTextRight(dc, Amount(spent), cols.activity, ty);
-                // available: overspent gets a red pill; positive is green text; zero is faint
-                wxString av = Amount(r.available);
-                if (r.available.cents < 0) {
+                // available: overspent gets a red pill; positive is green text; zero is faint.
+                // While typing a new budget, the previewed balance shows in the accent colour.
+                tf::Money avail = r.available + ld;
+                wxString av = Amount(avail);
+                if (!ld.isZero()) {
+                    dc.SetFont(theme::font(Font::NumericBold));
+                    auto sz = dc.GetTextExtent(av);
+                    wxRect pill(cols.available - sz.x - 9, cy - 10, sz.x + 18, 20);
+                    theme::fillRoundRect(dc, pill, 10, c.accentSoft);
+                    dc.SetTextForeground(avail.cents < 0 ? c.negative : c.accent);
+                    dc.DrawText(av, pill.x + 9, cy - sz.y / 2);
+                } else if (avail.cents < 0) {
                     dc.SetFont(theme::font(Font::NumericBold));
                     auto sz = dc.GetTextExtent(av);
                     wxRect pill(cols.available - sz.x - 9, cy - 10, sz.x + 18, 20);
@@ -726,134 +775,115 @@ private:
         }
     }
 
+    // One label/value line in a rail card. `sub` is a faint qualifier after the label.
+    void RailLine(wxDC& dc, int x, int w, int y, const wxString& label, const wxString& sub, const wxString& value,
+                  const wxColour& valueCol, bool bold = false) {
+        auto& c = colors();
+        const int pad = 18;
+        dc.SetFont(theme::font(bold ? Font::BodyBold : Font::Body));
+        dc.SetTextForeground(bold ? c.text : c.textMuted);
+        dc.DrawText(label, x + pad, y);
+        if (!sub.empty()) {
+            int lw = dc.GetTextExtent(label).x;
+            dc.SetFont(theme::font(Font::Small));
+            dc.SetTextForeground(c.textFaint);
+            dc.DrawText(sub, x + pad + lw + 6, y + 1);
+        }
+        dc.SetFont(theme::font(bold ? Font::NumericBold : Font::Numeric));
+        dc.SetTextForeground(valueCol);
+        theme::drawTextRight(dc, value, x + w - pad, y);
+    }
+    static wxString Signed(tf::Money m) { return m.cents > 0 ? "+" + Amount(m) : Amount(m); }
+    wxString GroupOf(tf::Id id) const {
+        auto a = ctx_.ledger->account(id);
+        if (!a) return wxString();
+        auto p = ctx_.ledger->account(a->parentId);
+        return (p && p->parentId != tf::kNoId) ? theme::u8(p->name) : wxString();
+    }
+    wxString NameOf(tf::Id id) const {
+        auto a = ctx_.ledger->account(id);
+        return a ? theme::u8(a->name) : wxString("?");
+    }
+
     void PaintRail(wxDC& dc) {
         auto& c = colors();
         auto& d = view_->Data();
         auto rail = RailRect();
         int x = rail.x, w = rail.width;
-        int pad = 18;
+        const int pad = 18, gap = 12, lh = 20;
         int month = view_->Month();
         int prevKey = tf::monthKeyAdd(month, -1);
         wxString mName = monthName(month), pName = monthName(prevKey);
+        wxString mShort = kMonthShort[(month % 100) - 1];
+        tf::Money dt = editCat_ != tf::kNoId ? delta_ : tf::Money();
+        int bottom = rail.GetBottom();
+        auto divider = [&](int yy) {
+            dc.SetPen(wxPen(theme::blend(c.border, c.surface, 0.2)));
+            dc.DrawLine(x + pad, yy, x + w - pad, yy);
+        };
 
-        // ---- To Budget card
-        tf::Money carried = d.toBudget - d.income + d.assigned + d.overspentPrev;
+        // ---- To Budget (hero) with its derivation; previews the amount being typed
+        tf::Money tb = d.toBudget - dt;
         int y = rail.y;
-        int cardH = 206;
+        int cardH = 108 + 4 * 22 + 6;
         Card(dc, wxRect(x, y, w, cardH));
-        bool over = d.toBudget.cents < 0;
-        Label(dc, over ? "OVERBUDGETED" : "TO BUDGET", x + pad, y + 16, c.textMuted);
+        bool over = tb.cents < 0;
+        Label(dc, over ? "OVERBUDGETED" : "TO BUDGET", x + pad, y + 16, over ? c.negative : c.textMuted);
+        if (!dt.isZero()) {
+            dc.SetFont(theme::font(Font::Small));
+            dc.SetTextForeground(c.textFaint);
+            theme::drawTextRight(dc, "was " + Amount(d.toBudget), x + w - pad, y + 16);
+        }
         dc.SetFont(theme::fontOf(24, wxFONTWEIGHT_SEMIBOLD));
-        dc.SetTextForeground(over ? c.negative : (d.toBudget.isZero() ? c.text : c.positive));
-        dc.DrawText(AmountSym(d.toBudget), x + pad - 1, y + 32);
+        dc.SetTextForeground(over ? c.negative : (tb.isZero() ? c.text : c.positive));
+        dc.DrawText(AmountSym(tb), x + pad - 1, y + 32);
         dc.SetFont(theme::font(Font::Small));
-        dc.SetTextForeground(c.textMuted);
-        dc.DrawText(over ? wxString("Budgeted more than you have. Lower some budgets.")
-                         : (d.toBudget.isZero() ? wxString("Every dollar has a job.") : wxString("Ready to assign to categories")),
-                    x + pad, y + 76);
-        dc.SetPen(wxPen(c.border));
-        dc.DrawLine(x + pad, y + 102, x + w - pad, y + 102);
-        struct L { wxString label; tf::Money v; };
-        L lines[] = {{"From earlier months", carried},
-                     {"Income in " + mName, d.income},
-                     {"Overspent in " + pName, -d.overspentPrev},
-                     {"Budgeted in " + mName, -d.assigned}};
-        int ly = y + 112;
+        dc.SetTextForeground(!dt.isZero() ? c.accent : c.textMuted);
+        wxString sub = !dt.isZero()  ? wxString(L"After this change  \x00B7  Enter saves, Esc cancels")
+                       : over        ? wxString("Budgeted more than you have. Lower some budgets.")
+                       : tb.isZero() ? wxString("Every dollar has a job.")
+                                     : wxString("Cash not yet assigned to a category");
+        dc.DrawText(sub, x + pad, y + 76);
+        divider(y + 100);
+        bool plainPay = d.startingBalances.isZero() && d.offBudget.isZero() && !d.grossIncome.isZero();
+        struct L { wxString label; tf::Money v; bool changed; };
+        L lines[] = {{"Left over from " + pName, d.carriedIn, false},
+                     {(plainPay ? "Take-home pay in " : "Funds added in ") + mName, d.income, false},
+                     {"Overspent in " + pName, -d.overspentPrev, false},
+                     {"Budgeted in " + mName, -(d.assigned + dt), !dt.isZero()}};
+        int ly = y + 110;
         for (auto& l : lines) {
-            dc.SetFont(theme::font(Font::Body));
-            dc.SetTextForeground(c.textMuted);
-            dc.DrawText(l.label, x + pad, ly);
-            dc.SetFont(theme::font(Font::Numeric));
-            dc.SetTextForeground(l.v.isZero() ? c.textFaint : (l.v.cents < 0 ? c.text : c.text));
-            wxString s = l.v.cents > 0 ? "+" + Amount(l.v) : Amount(l.v);
-            theme::drawTextRight(dc, s, x + w - pad, ly);
+            RailLine(dc, x, w, ly, l.label, wxString(), Signed(l.v), l.changed ? c.accent : (l.v.isZero() ? c.textFaint : c.text));
             ly += 22;
         }
-        y += cardH + 12;
+        y += cardH + gap;
 
-        // ---- month at a glance
-        tf::Money spent = -d.activity;
-        tf::Money funded = d.available + spent;  // carried in + budgeted
-        cardH = 150;
-        Card(dc, wxRect(x, y, w, cardH));
-        Label(dc, mName.Upper() + " SPENDING", x + pad, y + 16, c.textMuted);
-        if (funded.cents > 0) {
-            int pct = static_cast<int>((spent.cents * 100 + funded.cents / 2) / funded.cents);
-            LabelRight(dc, wxString::Format("%d%% of funds", pct), x + w - pad, y + 16, pct > 100 ? c.negative : c.textMuted);
-        }
-        dc.SetFont(theme::fontOf(15, wxFONTWEIGHT_SEMIBOLD));
-        dc.SetTextForeground(c.text);
-        wxString sp = Amount(spent);
-        dc.DrawText(sp, x + pad, y + 36);
-        int spw = dc.GetTextExtent(sp).x;
-        int sph = dc.GetCharHeight();
-        dc.SetFont(theme::font(Font::Small));
-        dc.SetTextForeground(c.textMuted);
-        dc.DrawText("of " + Amount(funded) + " available to spend", x + pad + spw + 6, y + 36 + sph - TextH(dc) - 3);
-        // bar
-        {
-            wxRect track(x + pad, y + 68, w - 2 * pad, 8);
-            theme::fillRoundRect(dc, track, 4, theme::blend(c.border, c.surface, 0.25));
-            if (funded.cents > 0) {
-                double f = std::min(1.0, std::max(0.0, spent.toDouble() / funded.toDouble()));
-                int fw = std::max(8, static_cast<int>(f * track.width));
-                theme::fillRoundRect(dc, wxRect(track.x, track.y, fw, 8), 4, f >= 1.0 ? c.negative : theme::blend(c.accent, c.surface, 0.15));
-            }
-        }
-        L glance[] = {{"Income", d.income}, {"Net cash flow", d.income - spent}, {"Left in categories", d.available}};
-        ly = y + 86;
-        for (auto& l : glance) {
-            dc.SetFont(theme::font(Font::Body));
-            dc.SetTextForeground(c.textMuted);
-            dc.DrawText(l.label, x + pad, ly);
-            dc.SetFont(theme::font(Font::Numeric));
-            dc.SetTextForeground(l.v.cents < 0 ? c.negative : c.text);
-            wxString s = (&l == &glance[1] && l.v.cents > 0) ? "+" + Amount(l.v) : Amount(l.v);
-            theme::drawTextRight(dc, s, x + w - pad, ly);
-            ly += 20;
-        }
-        y += cardH + 12;
-
-        // ---- overspent
+        // ---- overspent categories, with one-click Cover from To Budget
         std::vector<std::pair<tf::Id, tf::Money>> overs;
         for (auto& g : d.groups)
             for (auto& l : g.lines)
                 if (l.available.cents < 0) overs.push_back({l.categoryId, l.available});
         std::sort(overs.begin(), overs.end(), [](auto& a, auto& b) { return a.second < b.second; });
-        const int quickH = 118;
-        int room = rail.GetBottom() - y - quickH - 12;
-        int maxRows = std::max(1, (room - 50) / 28);
-        int shown = std::min<int>(static_cast<int>(overs.size()), maxRows);
-        cardH = overs.empty() ? 76 : 46 + shown * 28 + (static_cast<int>(overs.size()) > shown ? 22 : 0) + 8;
-        Card(dc, wxRect(x, y, w, cardH));
-        if (overs.empty()) {
-            Label(dc, "OVERSPENT", x + pad, y + 16, c.textMuted);
-            dc.SetFont(theme::font(Font::Body));
-            dc.SetTextForeground(c.positive);
-            dc.DrawText("No category is overspent.", x + pad, y + 42);
-        } else {
+        if (!overs.empty()) {
+            int shown = std::min<int>(static_cast<int>(overs.size()), 3);
+            bool more = static_cast<int>(overs.size()) > shown;
+            cardH = 46 + shown * 28 + (more ? 22 : 0) + 6;
+            Card(dc, wxRect(x, y, w, cardH));
             tf::Money tot;
             for (auto& o : overs) tot += o.second;
             Label(dc, wxString::Format(L"OVERSPENT  \x00B7  %d", static_cast<int>(overs.size())), x + pad, y + 16, c.negative);
             LinkButton(dc, "Cover all " + Amount(-tot), x + w - pad + 8, y + 22, Hit::CoverAll, 0);
-            int ry = y + 46;
+            int ry = y + 44;
             for (int i = 0; i < shown; ++i) {
                 auto& o = overs[i];
-                auto a = ctx_.ledger->account(o.first);
-                wxString name = a ? theme::u8(a->name) : wxString("?");
-                wxString grp;
-                if (a) if (auto p = ctx_.ledger->account(a->parentId); p && p->parentId != tf::kNoId) grp = theme::u8(p->name);
                 int cy = ry + 14;
-                if (i > 0) {
-                    dc.SetPen(wxPen(theme::blend(c.border, c.surface, 0.45)));
-                    dc.DrawLine(x + pad, ry, x + w - pad, ry);
-                }
+                if (i > 0) divider(ry);
+                wxString name = NameOf(o.first), grp = GroupOf(o.first);
                 dc.SetFont(theme::font(Font::Body));
                 dc.SetTextForeground(c.text);
-                wxString label = name;
-                dc.DrawText(label, x + pad, cy - TextH(dc) / 2);
-                int nx = x + pad + dc.GetTextExtent(label).x;
+                dc.DrawText(name, x + pad, cy - TextH(dc) / 2);
                 if (!grp.empty()) {
+                    int nx = x + pad + dc.GetTextExtent(name).x;
                     dc.SetFont(theme::font(Font::Small));
                     dc.SetTextForeground(c.textFaint);
                     dc.DrawText(grp, nx + 6, cy - TextH(dc) / 2 + 1);
@@ -864,41 +894,130 @@ private:
                 theme::drawTextRight(dc, Amount(o.second), x + w - pad - 52, cy - TextH(dc) / 2);
                 ry += 28;
             }
-            if (static_cast<int>(overs.size()) > shown) {
+            if (more) {
                 dc.SetFont(theme::font(Font::Small));
                 dc.SetTextForeground(c.textMuted);
-                dc.DrawText(wxString::Format("+ %d more", static_cast<int>(overs.size()) - shown), x + pad, ry + 4);
+                dc.DrawText(wxString::Format("+ %d more in the table", static_cast<int>(overs.size()) - shown), x + pad, ry + 4);
+            }
+            y += cardH + gap;
+        }
+
+        // ---- the month's income: gross pay -> withholding -> what reached the budget accounts
+        {
+            int n = static_cast<int>(d.incomeBy.size() + d.withheldBy.size()) + (d.startingBalances.isZero() ? 0 : 1) +
+                    (d.offBudget.isZero() ? 0 : 1);
+            int withHead = d.withheldBy.empty() ? 0 : 22;
+            cardH = n == 0 ? 72 : 40 + n * lh + withHead + 10 + 28;
+            if (y + cardH <= bottom) {
+                Card(dc, wxRect(x, y, w, cardH));
+                Label(dc, mName.Upper() + " INCOME", x + pad, y + 16, c.textMuted);
+                dc.SetFont(theme::font(Font::Small));
+                dc.SetTextForeground(c.textFaint);
+                if (!d.withheldBy.empty()) theme::drawTextRight(dc, wxString(L"gross \x2192 take-home"), x + w - pad, y + 16);
+                int ry = y + 40;
+                if (n == 0) {
+                    dc.SetFont(theme::font(Font::Body));
+                    dc.SetTextForeground(c.textMuted);
+                    dc.DrawText("No income this month.", x + pad, ry);
+                } else {
+                    for (auto& i : d.incomeBy) {
+                        RailLine(dc, x, w, ry, NameOf(i.categoryId), wxString(), Signed(i.amount), c.text);
+                        ry += lh;
+                    }
+                    if (!d.startingBalances.isZero()) {
+                        RailLine(dc, x, w, ry, "Opening balances", wxString(), Signed(d.startingBalances), c.text);
+                        ry += lh;
+                    }
+                    if (!d.offBudget.isZero()) {
+                        RailLine(dc, x, w, ry, "Off-budget transfers", wxString(), Signed(d.offBudget), c.text);
+                        ry += lh;
+                    }
+                    if (!d.withheldBy.empty()) {
+                        ry += 5;
+                        dc.SetFont(theme::font(Font::SmallBold));
+                        dc.SetTextForeground(c.textFaint);
+                        dc.DrawText("WITHHELD FROM PAY", x + pad, ry);
+                        ry += withHead - 5;
+                        for (auto& wl : d.withheldBy) {
+                            RailLine(dc, x, w, ry, NameOf(wl.categoryId), GroupOf(wl.categoryId), Signed(-wl.amount), c.textMuted);
+                            ry += lh;
+                        }
+                    }
+                    ry += 5;
+                    divider(ry);
+                    ry += 7;
+                    RailLine(dc, x, w, ry, plainPay ? "Take-home pay" : "Added to budget", wxString(), Signed(d.income),
+                             d.income.cents < 0 ? c.negative : c.positive, true);
+                }
+                y += cardH + gap;
             }
         }
-        y += cardH + 12;
+
+        // ---- cash check: the budget accounts hold exactly what the categories and To Budget say
+        {
+            auto& cash = view_->CashAccounts();
+            tf::Money sum;
+            for (auto& a : cash) sum += a.balance;
+            bool ok = sum == d.budgetCash && d.budgetCash == d.toBudget + d.available;
+            int n = static_cast<int>(cash.size());
+            cardH = 40 + n * lh + 9 + 3 * lh + 10;
+            if (y + cardH <= bottom) {
+                Card(dc, wxRect(x, y, w, cardH));
+                Label(dc, "CASH CHECK", x + pad, y + 16, c.textMuted);
+                dc.SetFont(theme::font(Font::SmallBold));
+                dc.SetTextForeground(ok ? c.positive : c.negative);
+                theme::drawTextRight(dc, ok ? wxString(L"\x2713  balances") : "off by " + Amount(sum - d.toBudget - d.available),
+                                     x + w - pad, y + 16);
+                int ry = y + 40;
+                for (auto& a : cash) {
+                    RailLine(dc, x, w, ry, a.name, wxString(), Amount(a.balance), a.balance.cents < 0 ? c.negative : c.text);
+                    ry += lh;
+                }
+                ry += 3;
+                divider(ry);
+                ry += 6;
+                tf::Date end = tf::Date(month * 100 + 1).lastOfMonth();
+                RailLine(dc, x, w, ry, "Budget accounts", wxString::Format("%s %d", mShort, end.day()), Amount(sum), c.text, true);
+                ry += lh;
+                tf::Money inCats = d.available + dt, toB = d.toBudget - dt;  // follow the live preview
+                RailLine(dc, x, w, ry, wxString(L"\x2212 In categories"), wxString(), Amount(inCats), dt.isZero() ? c.textMuted : c.accent);
+                ry += lh;
+                RailLine(dc, x, w, ry, "= To Budget", wxString(), Amount(toB),
+                         !dt.isZero() ? c.accent : (toB.cents < 0 ? c.negative : c.positive), true);
+                y += cardH + gap;
+            }
+        }
 
         // ---- quick budget
-        cardH = quickH;
-        Card(dc, wxRect(x, y, w, cardH));
-        Label(dc, "QUICK BUDGET", x + pad, y + 16, c.textMuted);
-        dc.SetFont(theme::font(Font::Small));
-        dc.SetTextForeground(c.textFaint);
-        theme::drawTextRight(dc, "sets every category", x + w - pad, y + 16);
-        struct Q { wxString label; tf::Money total; Hit k; bool enabled; };
-        Q qs[] = {{"Copy " + pName + " budget", view_->PrevAssignedTotal(), Hit::CopyLast, !view_->PrevAssigned().empty()},
-                  {"Average spending, 3 months", view_->AvgSpent3Total(), Hit::Average, !view_->AvgSpent3().empty()}};
-        int qy = y + 40;
-        for (auto& q : qs) {
-            wxRect r(x + pad - 8, qy, w - 2 * pad + 16, 32);
-            bool hov = q.enabled && IsHover(q.k, 0);
-            theme::fillRoundRect(dc, r, theme::kRadius, hov ? c.accentSoft : c.surface, hov ? c.accentSoft : c.border);
-            dc.SetFont(theme::font(Font::BodyBold));
-            dc.SetTextForeground(q.enabled ? c.accent : c.textFaint);
-            dc.DrawText(q.label, r.x + 10, r.y + (r.height - TextH(dc)) / 2);
-            dc.SetFont(theme::font(Font::Numeric));
-            dc.SetTextForeground(q.enabled ? c.textMuted : c.textFaint);
-            theme::drawTextRight(dc, Amount(q.total), r.GetRight() - 10, r.y + (r.height - TextH(dc)) / 2);
-            if (q.enabled) AddHit(r, q.k);
-            qy += 38;
+        cardH = 38 + 2 * 36;
+        if (y + cardH <= bottom) {
+            Card(dc, wxRect(x, y, w, cardH));
+            Label(dc, "QUICK BUDGET", x + pad, y + 16, c.textMuted);
+            dc.SetFont(theme::font(Font::Small));
+            dc.SetTextForeground(c.textFaint);
+            theme::drawTextRight(dc, "sets every category", x + w - pad, y + 16);
+            struct Q { wxString label; tf::Money total; Hit k; bool enabled; };
+            Q qs[] = {{"Copy " + pName + " budget", view_->PrevAssignedTotal(), Hit::CopyLast, !view_->PrevAssigned().empty()},
+                      {"Average spent, last 3 months", view_->AvgSpent3Total(), Hit::Average, !view_->AvgSpent3().empty()}};
+            int qy = y + 38;
+            for (auto& q : qs) {
+                wxRect r(x + pad - 8, qy, w - 2 * pad + 16, 30);
+                bool hov = q.enabled && IsHover(q.k, 0);
+                theme::fillRoundRect(dc, r, theme::kRadius, hov ? c.accentSoft : c.surface, hov ? c.accentSoft : c.border);
+                dc.SetFont(theme::font(Font::BodyBold));
+                dc.SetTextForeground(q.enabled ? c.accent : c.textFaint);
+                dc.DrawText(q.label, r.x + 10, r.y + (r.height - TextH(dc)) / 2);
+                dc.SetFont(theme::font(Font::Numeric));
+                dc.SetTextForeground(q.enabled ? c.textMuted : c.textFaint);
+                theme::drawTextRight(dc, Amount(q.total), r.GetRight() - 10, r.y + (r.height - TextH(dc)) / 2);
+                if (q.enabled) AddHit(r, q.k);
+                qy += 36;
+            }
+            y += cardH + gap;
         }
         // keyboard hints, pinned to the bottom of the rail when there is room
-        int hy = rail.GetBottom() - 36;
-        if (hy > y + cardH + 12) {
+        int hy = bottom - 34;
+        if (hy > y) {
             dc.SetFont(theme::font(Font::Small));
             dc.SetTextForeground(c.textFaint);
             dc.DrawText(L"Enter / Tab  next category  \x00B7  Esc  cancel", x + 4, hy);
@@ -913,6 +1032,9 @@ private:
     std::vector<HitBox> hits_;
     wxTextCtrl* editor_;
     tf::Id editCat_ = tf::kNoId;
+    tf::Id editGroup_ = tf::kNoId;
+    tf::Money delta_;     // typed budget - current budget of editCat_ (live preview)
+    bool badEntry_ = false;
     Hit hoverKind_ = Hit::None;
     int64_t hoverArg_ = 0;
     wxString tip_;
@@ -975,13 +1097,26 @@ void BudgetView::Reload() {
             avgSpent3Total_ += avg;
         }
     }
+    // on-budget accounts at month end, for the cash check
+    cash_.clear();
+    tf::Date monthEnd = tf::Date(month_ * 100 + 1).lastOfMonth();
+    for (auto& a : ctx_.ledger->accounts()) {
+        if ((a.type != tf::AccountType::Asset && a.type != tf::AccountType::Liability) || !a.onBudget) continue;
+        if (!ctx_.ledger->children(a.id).empty()) continue;
+        tf::Money bal = ctx_.ledger->balance(a.id, monthEnd, false);
+        bool real = a.kind == tf::AccountKind::Bank || a.kind == tf::AccountKind::CreditCard || a.kind == tf::AccountKind::Cash;
+        if (bal.isZero() && !real) continue;
+        cash_.push_back({theme::u8(a.name), bal});
+    }
     canvas_->Rebuild();
 }
 
 bool BudgetView::ApplyState(const wxString& state) {
     if (state.empty() || state == "default") return true;
     if (state == "edit") {
+        // Fuel's budget is being raised from 200 to 225: shows the editor and the live preview.
         canvas_->BeginEditFirst();
+        canvas_->TypeInEditor("225");
         return true;
     }
     long v;

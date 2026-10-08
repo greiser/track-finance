@@ -59,6 +59,9 @@ only talk to the rest of the app through `AppContext` (`ctx_.ledger`, `ctx_.run(
 * Budget categories are the leaf Expense accounts. Budget rows are keyed (category, yyyymm).
   Rollover: positive available carries forward. Overspending resets to 0 and reduces next month's
   To Budget, unless the category has `carryNegative` set.
+* The budget is cash based: funds are what reached the on-budget accounts. Expense splits inside a
+  paycheck (a transaction with an Income split) are withholding: they are netted out of gross pay and
+  are not envelope spending. Opening balances count as funds. See `Budget.h`.
 * Every UI mutation goes through `CommandStack` and so can be undone. Bulk operations (imports,
   reconcile finish) use `makeSnapshot`, which snapshots the whole database before and after.
 
@@ -173,7 +176,9 @@ the reconcile dialogs, and Actual has no statement-balance reconcile prefill.
   * After the OFX import the session is balanced immediately and check #1051 stays outstanding.
   * A manual reconcile works.
   * An out-of-balance finish throws.
-* Budget: rollover, overspending absorbed into To Budget, carry-negative categories, refunds, fixture values.
+* Budget: rollover, overspending absorbed into To Budget, carry-negative categories, refunds, fixture values,
+  payroll withholding netted into take-home pay (not overspending), opening balances as funds, and the cash
+  identity To Budget + category balances = on-budget account balances for every month of the fixture.
 * Undo/redo: transaction add, budget assign, and the snapshot undo of a whole QIF import.
 * Balance sheet: Assets - Liabilities = Equity + retained earnings + fiscal-YTD net income, future items excluded.
 
