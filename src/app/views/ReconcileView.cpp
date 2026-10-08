@@ -14,11 +14,12 @@ using theme::colors;
 using theme::Font;
 
 namespace {
-constexpr int kRowH = 30;
+constexpr int kRowH = 28;
 constexpr int kSummaryH = 90;
 constexpr int kToolbarH = 46;
 constexpr int kColHeadH = 30;
 constexpr int kFooterH = 40;
+constexpr int kProofH = 48;  // bank-to-book proof band under the totals
 
 constexpr wchar_t kIcoCheck = 0xE73E;     // CheckMark
 constexpr wchar_t kIcoWarn = 0xE7BA;      // Warning
@@ -101,7 +102,7 @@ private:
             {"Deposits", amt(s->checkedDeposits(), true), plural(nDep, "item checked", "items checked"), "+"},
             {"Withdrawals", amt(-s->checkedWithdrawals(), true), plural(nWd, "item checked", "items checked"), kMinus},
             {"Cleared balance", amt(s->clearedBalance(), true), wxString::Format("%d of %d items", nChk, nAll), "=", true},
-            {"Statement ending", amt(s->statementBalance(), true),
+            {"Statement balance", amt(s->statementBalance(), true),
              (view_->StatementFromBank() ? "bank file, " : "entered, ") + theme::date(s->statementDate()), ""},
         };
         const int diffW = 248;
@@ -223,7 +224,7 @@ private:
         return wxRect(theme::kPadLarge, 0, sz.x - 2 * theme::kPadLarge, sz.y - theme::kPadLarge);
     }
     int BodyTop() const { return kToolbarH + kColHeadH; }
-    int BodyBottom() const { return Card().GetBottom() - kFooterH; }
+    int BodyBottom() const { return Card().GetBottom() - kFooterH - kProofH; }
     int BodyHeight() const { return std::max(0, BodyBottom() - BodyTop()); }
     void ClampScroll() {
         int maxS = std::max(0, static_cast<int>(visible_.size()) * kRowH - BodyHeight());
@@ -337,7 +338,7 @@ private:
                 if (!it.checked && it.amount == diff) { fix = &it; break; }
                 else if (it.checked && it.amount == -diff && !fix) fix = &it;
             if (fix)
-                rest = wxString::Format(" %s %s (%s, %s) balances it.", fix->checked ? "Unchecking" : "Checking", theme::u8(fix->payee),
+                rest = wxString::Format(" %s %s (%s, %s) to balance.", fix->checked ? "Untick" : "Tick", theme::u8(fix->payee),
                                         theme::u8(fix->date.us().substr(0, 5)), theme::money(fix->amount.cents < 0 ? -fix->amount : fix->amount));
             else
                 rest = " Check the items that appear on your statement, or record the difference as an adjustment.";
@@ -479,8 +480,8 @@ private:
                 wchar_t ico = 0;
                 wxColour icoc = c.positive;
                 if (faint) { st = "After statement"; stc = c.textFaint; }
-                else if (info.onStatement && it.checked) { st = "Matched"; ico = kIcoCheck; }
-                else if (info.onStatement) { st = "In bank file"; ico = kIcoWarn; icoc = c.warning; stc = c.warning; }
+                else if (info.onStatement && it.checked) { st = "On statement"; ico = kIcoCheck; }
+                else if (info.onStatement) { st = "Bank has it"; ico = kIcoWarn; icoc = c.warning; stc = c.warning; }
                 else if (it.checked) { st = "Checked by you"; stc = c.textMuted; }
                 else { st = "Not on statement"; ico = kIcoWarn; icoc = c.warning; stc = c.warning; }
                 int bx = xBank;
@@ -556,6 +557,82 @@ private:
         theme::drawTextRight(dc, theme::money(s->checkedDeposits()), rDep, fty);
         dc.SetTextForeground(c.text);
         theme::drawTextRight(dc, theme::money(s->clearedBalance()), rBal, fty);
+
+        DrawProof(dc, *s, wxRect(L + 1, fy + kFooterH, card.width - 2, kProofH - 1));
+    }
+
+    // The classic bank reconciliation, one line: statement balance, adjusted for items the bank has
+    // not seen yet, must equal the register balance on the statement date. Every figure is computed
+    // independently (the book balance comes straight from the ledger), so it is a real cross-check.
+    void DrawProof(wxDC& dc, const tf::ReconcileSession& s, const wxRect& band) {
+        auto& c = colors();
+        dc.SetPen(wxPen(c.border));
+        dc.DrawLine(band.x, band.y, band.GetRight() + 1, band.y);
+        // tinted band; the lower corners follow the card's rounding
+        theme::fillRoundRect(dc, wxRect(band.x, band.y + 1, band.width, band.height), 7, c.surfaceAlt);
+        dc.SetPen(*wxTRANSPARENT_PEN);
+        dc.SetBrush(wxBrush(c.surfaceAlt));
+        dc.DrawRectangle(band.x, band.y + 1, band.width, band.height - 10);
+
+        tf::Money stmt = s.statementBalance(), outW = s.outstandingWithdrawals(), outD = s.outstandingDeposits();
+        tf::Money adj = s.adjustedBankBalance(), book = s.bookBalance();
+        bool agrees = adj == book;
+        int nW = s.outstandingCount(false), nD = s.outstandingCount(true);
+
+        int x = band.x + 18;
+        // labels sit above their figures, like a printed bank reconciliation
+        int ly = band.y + 6, vy = band.y + 23;
+        dc.SetFont(theme::font(Font::SmallBold));
+        dc.SetTextForeground(c.textMuted);
+        dc.DrawText("BANK-TO-BOOK PROOF", x, ly);
+        dc.SetFont(theme::font(Font::Small));
+        dc.SetTextForeground(c.textFaint);
+        dc.DrawText("as of " + theme::date(s.statementDate()), x, vy + 2);
+        x += 190;
+
+        struct Term { wxString op, label, value; bool strong; };
+        Term terms[] = {
+            {"", "Statement balance", amt(stmt), false},
+            {kMinus, wxString::Format("Outstanding withdrawals (%d)", nW), theme::money(-outW), false},
+            {"+", wxString::Format("Deposits in transit (%d)", nD), theme::money(outD), false},
+            {"=", "Adjusted bank balance", amt(adj), true},
+        };
+        for (auto& t : terms) {
+            if (!t.op.empty()) {
+                dc.SetFont(theme::font(Font::Body));
+                dc.SetTextForeground(c.textFaint);
+                dc.DrawText(t.op, x, vy);
+                x += 22;
+            }
+            dc.SetFont(theme::font(Font::Small));
+            dc.SetTextForeground(c.textMuted);
+            int lw = textW(dc, t.label);
+            dc.DrawText(t.label, x, ly);
+            dc.SetFont(theme::font(t.strong ? Font::NumericBold : Font::Numeric));
+            dc.SetTextForeground(c.text);
+            int vw = textW(dc, t.value);
+            dc.DrawText(t.value, x, vy);
+            x += std::max(lw, vw) + 26;
+        }
+        // verdict against the register
+        int vx = x + 6;
+        dc.SetFont(theme::font(Font::Icon));
+        dc.SetTextForeground(agrees ? c.positive : c.warning);
+        dc.DrawText(glyph(agrees ? kIcoDone : kIcoWarn), vx, vy + 1);
+        vx += 22;
+        dc.SetFont(theme::font(Font::Small));
+        dc.SetTextForeground(c.textMuted);
+        dc.DrawText(agrees ? wxString("Agrees with register balance") : wxString("Register balance"), vx, ly);
+        dc.SetFont(theme::font(Font::NumericBold));
+        dc.SetTextForeground(agrees ? c.positive : c.warning);
+        wxString bv = amt(book);
+        dc.DrawText(bv, vx, vy);
+        if (!agrees) {
+            int bw = textW(dc, bv);
+            dc.SetFont(theme::font(Font::Small));
+            dc.SetTextForeground(c.warning);
+            dc.DrawText("off by " + amt(adj - book), vx + bw + 10, vy + 2);
+        }
     }
 
     ReconcileView* view_;

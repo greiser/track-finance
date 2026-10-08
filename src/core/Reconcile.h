@@ -46,6 +46,17 @@ public:
     Money checkedWithdrawals() const;  // sum of negative checked (negative number)
     bool balanced() const { return difference().isZero(); }
 
+    // Bank-to-book proof (the classic bank reconciliation):
+    //   statement balance + outstanding deposits + outstanding withdrawals (negative)
+    //   = adjusted bank balance, which must equal the book (register) balance at the statement date.
+    // Outstanding = unchecked items dated on or before the statement date.
+    Money outstandingDeposits() const;     // sum of positive unchecked (deposits in transit)
+    Money outstandingWithdrawals() const;  // sum of negative unchecked (outstanding checks/payments), negative
+    int outstandingCount(bool deposits) const;
+    Money adjustedBankBalance() const { return stmtBal_ + outstandingDeposits() + outstandingWithdrawals(); }
+    // Register balance of the account as of the statement date, read from the ledger (independent of the session).
+    Money bookBalance() const;
+
     // Persists: checked -> Reconciled; unchecked items that were Cleared stay Cleared.
     // Throws std::logic_error if not balanced and !force.
     void finish(bool force = false);

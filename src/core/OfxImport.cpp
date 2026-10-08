@@ -108,9 +108,13 @@ std::string cleanBankPayee(const std::string& raw) {
         auto uw = upper(w);
         if (uw == "PPD" || uw == "ACH" || uw == "AUTOPAY" || uw == "WEB" || uw == "PMT" || uw == "PAYMENTS") break;
         out += (out.empty() ? "" : " ");
-        // Title case
-        std::string t = lower(w);
-        t[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(t[0])));
+        // Title case, but keep common banking acronyms upper case ("ATM Fee Rebate", not "Atm Fee Rebate")
+        static const char* kAcronyms[] = {"ATM", "POS", "IRS", "USA", "LLC", "ATT", "CVS", "UPS", "DMV", "HOA"};
+        bool acronym = false;
+        for (auto* a : kAcronyms)
+            if (uw == a) acronym = true;
+        std::string t = acronym ? uw : lower(w);
+        if (!acronym) t[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(t[0])));
         out += t;
     }
     return out.empty() ? trim(raw) : out;

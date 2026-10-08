@@ -35,6 +35,14 @@ TEST_CASE("Reconcile September after OFX import") {
             CHECK(it.amount == Money(-15000));
         }
     CHECK(found1051);
+    // bank-to-book proof: statement 14,824.28 - outstanding #1051 150.00 = register 14,674.28
+    CHECK(s.outstandingWithdrawals() == Money(-15000));
+    CHECK(s.outstandingDeposits() == Money(0));
+    CHECK(s.outstandingCount(false) == 1);
+    CHECK(s.outstandingCount(true) == 0);
+    CHECK(s.bookBalance() == Money(1467428));
+    CHECK(s.adjustedBankBalance() == s.bookBalance());
+    CHECK(l.balance(chk) == Money(1467428));
     s.finish();
     CHECK(l.reconciledBalance(chk) == Money(1482428));
     CHECK(l.lastReconciliation(chk)->second == Money(1482428));
