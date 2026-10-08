@@ -189,7 +189,15 @@ private:
         // Only claim "12 months" when the series really spans them (a younger account shows
         // its whole history and says so).
         bool fullYear = d_.series.size() >= 360;
-        dc.DrawText(fullYear ? wxString("Daily balance, last 12 months") : wxString("Daily balance, all history"), r.x, r.y + 2);
+        wxString range = theme::u8(tf::monthKeyLabel(d_.seriesStart.monthKey())) + wxString(L" \x2013 ") +
+                         theme::u8(tf::monthKeyLabel(d_.seriesStart.addDays(static_cast<int>(d_.series.size()) - 1).monthKey()));
+        // Title left, date range right; in a narrow window shorten the title, then drop the range.
+        wxString title = fullYear ? wxString("Daily balance, last 12 months") : wxString("Daily balance, all history");
+        const int gap = 12;
+        int rangeW = dc.GetTextExtent(range).x;
+        if (dc.GetTextExtent(title).x + gap + rangeW > r.width) title = "Daily balance";
+        bool showRange = dc.GetTextExtent(title).x + gap + rangeW <= r.width;
+        dc.DrawText(title, r.x, r.y + 2);
         wxRect plot(r.x, r.y + 24, r.width, r.height - 44);
         const auto& s = d_.series;
         int64_t lo = s[0].cents, hi = s[0].cents;
@@ -245,10 +253,10 @@ private:
             dc.SetTextForeground(c.textMuted);
             dc.DrawText(" on " + theme::date(lowDate), lx, capY);
         }
-        dc.SetTextForeground(c.textFaint);
-        wxString range = theme::u8(tf::monthKeyLabel(d_.seriesStart.monthKey())) + wxString(L" \x2013 ") +
-                         theme::u8(tf::monthKeyLabel(d_.seriesStart.addDays(static_cast<int>(s.size()) - 1).monthKey()));
-        theme::drawTextRight(dc, range, r.GetRight() + 1, r.y + 2);
+        if (showRange) {
+            dc.SetTextForeground(c.textFaint);
+            theme::drawTextRight(dc, range, r.GetRight() + 1, r.y + 2);
+        }
     }
 
     RegisterSummaryData d_;

@@ -300,8 +300,7 @@ void NavSidebar::OnPaint(wxPaintEvent&) {
     // footer: file name
     dc.SetFont(theme::font(theme::Font::Small));
     dc.SetTextForeground(c.sidebarMuted);
-    wxString file = theme::u8(ctx_.ledger->path());
-    if (ctx_.screenshotMode) file = "sample.tfdb";
+    wxString file = theme::u8(ctx_.screenshotMode ? ctx_.shotSourcePath : ctx_.ledger->path());
     file = file.AfterLast('\\').AfterLast('/');
     theme::drawTextEllipsized(dc, file, 18, sz.y - 30, sz.x - 36);
 }

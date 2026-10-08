@@ -41,6 +41,7 @@ public:
             if (shot) {
                 // Load the book into memory: shots never modify the file and are reproducible.
                 ledger_ = std::make_unique<tf::Ledger>(":memory:");
+                ctx_.shotSourcePath = g_opts.db;
                 tf::Db src(g_opts.db);
                 ledger_->db().restoreFrom(src);
                 ledger_->reload();

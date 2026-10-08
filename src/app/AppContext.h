@@ -21,6 +21,7 @@ struct AppContext {
     wxString dataDir;               // repo data/ folder when found (sample files), may be empty
     bool screenshotMode = false;    // deterministic rendering: no caret blink, no animations, fixed "today"
     tf::Date today;                 // fixed to 2026-09-30 in screenshot mode
+    std::string shotSourcePath;     // screenshot mode: the book file copied into the in-memory ledger
     std::function<void(const NavRequest&)> navigate;
     std::function<void(const wxString&)> setStatus;
     // Replaces the open ledger file (File > Open/New). Implemented by the app object.
