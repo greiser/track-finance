@@ -81,4 +81,8 @@ void drawTextEllipsized(wxDC& dc, const wxString& s, int x, int y, int width);
 // Right-aligns text so it ends at `right`.
 void drawTextRight(wxDC& dc, const wxString& s, int right, int y);
 
+// Segoe UI at an arbitrary point size/weight (cached), for one-off display sizes such as hero
+// numbers. Prefer font(Font::...) for regular UI text.
+const wxFont& fontOf(int pointSize, wxFontWeight weight = wxFONTWEIGHT_NORMAL);
+
 }  // namespace theme

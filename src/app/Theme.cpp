@@ -6,6 +6,7 @@
 #include <wx/graphics.h>
 #include <wx/settings.h>
 
+#include <map>
 #include <memory>
 
 namespace theme {
@@ -127,6 +128,13 @@ void drawTextEllipsized(wxDC& dc, const wxString& s, int x, int y, int width) {
 void drawTextRight(wxDC& dc, const wxString& s, int right, int y) {
     auto sz = dc.GetTextExtent(s);
     dc.DrawText(s, right - sz.x, y);
+}
+
+const wxFont& fontOf(int pointSize, wxFontWeight weight) {
+    static std::map<std::pair<int, int>, std::unique_ptr<wxFont>> cache;
+    auto& f = cache[{pointSize, static_cast<int>(weight)}];
+    if (!f) f = std::make_unique<wxFont>(wxFontInfo(pointSize).FaceName("Segoe UI").Weight(weight));
+    return *f;
 }
 
 }  // namespace theme
