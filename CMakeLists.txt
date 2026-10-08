@@ -69,6 +69,7 @@ set(TF_APP_SOURCES
   src/app/views/BudgetView.cpp
   src/app/views/ReportsView.cpp
   src/app/views/SpendingReport.cpp
+  src/app/views/NetWorthReport.cpp
   src/app/views/ImportView.cpp
   src/app/views/ReconcileView.cpp
 )

@@ -11,6 +11,7 @@
 
 #include "Widgets.h"
 #include "views/SpendingReport.h"
+#include "views/NetWorthReport.h"
 
 using theme::colors;
 using theme::Font;
@@ -326,6 +327,12 @@ ReportsView::ReportsView(wxWindow* parent, AppContext& ctx) : ViewBase(parent, c
         if (kind_ == Kind::Spending) header_->SetSubtitle(spending_->PeriodLabel());
     };
     s->Add(spending_, 1, wxEXPAND);
+    netWorth_ = new NetWorthReport(this, ctx);
+    netWorth_->onPeriodChanged = [this] {
+        if (kind_ == Kind::NetWorth) header_->SetSubtitle(netWorth_->PeriodLabel());
+    };
+    netWorth_->Hide();
+    s->Add(netWorth_, 1, wxEXPAND);
     SetSizer(s);
 }
 
@@ -333,16 +340,21 @@ void ReportsView::SetKind(Kind k) {
     kind_ = k;
     seg_->SetSelection(static_cast<int>(k));
     bool spending = k == Kind::Spending;
-    canvas_->Show(!spending);
+    bool nw = k == Kind::NetWorth;
+    canvas_->Show(!spending && !nw);
     spending_->Show(spending);
+    netWorth_->Show(nw);
     Layout();
     if (spending) {
         spending_->Load();
         header_->SetSubtitle(spending_->PeriodLabel());
-        return;
+    } else if (nw) {
+        netWorth_->Load();
+        header_->SetSubtitle(netWorth_->PeriodLabel());
+    } else {
+        canvas_->Load(k);
+        header_->SetSubtitle(canvas_->PeriodLabel());
     }
-    canvas_->Load(k);
-    header_->SetSubtitle(canvas_->PeriodLabel());
 }
 
 void ReportsView::Reload() { SetKind(kind_); }
