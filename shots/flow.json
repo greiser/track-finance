@@ -1,0 +1,15 @@
+{
+  "piece": "reconcile",
+  "round": 1,
+  "flow": "OFX import + reconcile Checking to the Sep 2026 statement",
+  "interactions": 7,
+  "steps": [
+    {"step": 1, "action": "Sidebar Import (Ctrl+I skips step 2)", "interactions": 1},
+    {"step": 2, "action": "Choose file...", "interactions": 1},
+    {"step": 3, "action": "Double-click checking_sep.ofx in the file dialog", "interactions": 2},
+    {"step": 4, "action": "Import 17 (account auto-mapped, 16 matched, 1 new)", "interactions": 1},
+    {"step": 5, "action": "Reconcile now (statement date + ending balance prefilled from LEDGERBAL, bank-matched items pre-checked, difference already 0.00)", "interactions": 1},
+    {"step": 6, "action": "Finish reconcile (or Ctrl+Enter)", "interactions": 1}
+  ],
+  "references": {"gnucash": 55, "actual": "6-8"}
+}
