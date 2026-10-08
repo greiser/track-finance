@@ -186,7 +186,10 @@ private:
         dc.DrawLine(r.x - 20, 22, r.x - 20, 86);
         dc.SetFont(theme::font(Font::Small));
         dc.SetTextForeground(c.textMuted);
-        dc.DrawText("Balance, last 12 months", r.x, r.y + 2);
+        // Only claim "12 months" when the series really spans them (a younger account shows
+        // its whole history and says so).
+        bool fullYear = d_.series.size() >= 360;
+        dc.DrawText(fullYear ? wxString("Daily balance, last 12 months") : wxString("Daily balance, all history"), r.x, r.y + 2);
         wxRect plot(r.x, r.y + 24, r.width, r.height - 44);
         const auto& s = d_.series;
         int64_t lo = s[0].cents, hi = s[0].cents;
@@ -232,7 +235,7 @@ private:
         if (d_.lowIndex >= 0) {
             tf::Date lowDate = d_.seriesStart.addDays(d_.lowIndex);
             dc.SetTextForeground(c.textMuted);
-            wxString lowLabel = "Low ";
+            wxString lowLabel = "Lowest ";
             dc.DrawText(lowLabel, r.x, capY);
             int lx = r.x + dc.GetTextExtent(lowLabel).x;
             dc.SetTextForeground(c.text);
@@ -729,6 +732,13 @@ private:
 
             if (it.kind == Item::Child) {
                 auto& sp = SplitsOf(r.txnId)[it.child];
+                if (!selected && i != hover_) {
+                    // faint band: these lines break the parent's amount down; they are not
+                    // separate movements of money in this account
+                    dc.SetPen(*wxTRANSPARENT_PEN);
+                    dc.SetBrush(wxBrush(theme::blend(c.surface, c.appBg, 0.45)));
+                    dc.DrawRectangle(rr);
+                }
                 int cx = cols.x[RegisterColumns::Category] + kCellPad + 6;
                 dc.SetPen(wxPen(c.borderStrong));
                 bool lastChild = i + 1 >= static_cast<int>(items_.size()) || items_[i + 1].kind != Item::Child;
@@ -979,6 +989,8 @@ void RegisterView::UpdateSummary(const std::vector<tf::RegisterRow>& rowsAsc) {
 
 bool RegisterView::ApplyState(const wxString& state) {
     if (state.empty() || state == "default" || state == "top") {
+        // The latest paycheck opened, so its gross-to-net breakdown is visible.
+        grid_->ExpandFirstSplit();
         grid_->ScrollTop();
         grid_->SetFocus();
         return true;

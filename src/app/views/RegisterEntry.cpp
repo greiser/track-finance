@@ -72,15 +72,25 @@ Match matchText(const wxString& text, const wxString& q) {
         return m;
     }
     if (q.length() >= 2) {
-        // fuzzy: every query character in order, preferring word starts
+        // fuzzy (initials / word chunks): every query character in order, each one either
+        // starting a word or directly following the previous matched character. "rcg" finds
+        // "Rose City Climbing Gym" and "nwan" finds "Northwind Analytics", but scattered letters
+        // ("atm" inside "Maple Court Apartments") are not a match.
         std::vector<int> p;
-        size_t j = 0;
-        for (size_t i = 0; i < t.length() && j < q.length(); ++i)
-            if (t[i] == q[j]) {
+        std::function<bool(size_t, size_t)> rec = [&](size_t ti, size_t qi) -> bool {
+            if (qi == q.length()) return true;
+            for (size_t i = ti; i < t.length(); ++i) {
+                if (t[i] != q[qi]) continue;
+                bool wordStart = i == 0 || (isSep(t[i - 1]) && !isSep(t[i]));
+                bool follows = !p.empty() && static_cast<size_t>(p.back()) + 1 == i;
+                if (!wordStart && !follows) continue;
                 p.push_back(static_cast<int>(i));
-                ++j;
+                if (rec(i + 1, qi + 1)) return true;
+                p.pop_back();
             }
-        if (j == q.length()) {
+            return false;
+        };
+        if (rec(0, 0)) {
             m.tier = 1;
             m.pos = std::move(p);
         }
@@ -155,6 +165,9 @@ public:
         // budget / balance effect of the previewed fill, shown under the list
         wxString impactTitle, impactLabel, impactNow, impactAfter, impactNote, impactChip;
         wxColour impactNowCol, impactAfterCol;
+        // budget meter: funds = carried in + budgeted; spent so far; this entry (all >= 0)
+        bool meter = false;
+        tf::Money meterFunds, meterSpent, meterEntry;
     };
 
     std::function<void(int)> onAccept, onSel;
@@ -229,6 +242,7 @@ public:
 
 private:
     int ListW() const { return twoLine_ ? kPopListW : kPopListW + 30; }
+    int ImpactH() const { return detail_.meter ? kImpactH + 44 : kImpactH; }
     int RowH(int i) const { return items_[i].create ? kPopCreateH : (twoLine_ ? kPopRow2 : kPopRow1); }
     wxRect Card() const {
         auto sz = GetClientSize();
@@ -239,7 +253,7 @@ private:
         int listH = kPopHeaderH + 4;
         for (int i = 0; i < Count(); ++i) listH += RowH(i);
         listH += 6;
-        if (detail_.valid && !detail_.impactTitle.empty()) listH += kImpactH;
+        if (detail_.valid && !detail_.impactTitle.empty()) listH += ImpactH();
         int w = ListW();
         int h = listH;
         if (detail_.valid) {
@@ -389,7 +403,7 @@ private:
         if (!detail_.valid) return;
         if (!detail_.impactTitle.empty()) {
             // effect block anchored to the bottom of the list column
-            int by = fy - kImpactH;
+            int by = fy - ImpactH();
             dc.SetPen(wxPen(c.border));
             dc.DrawLine(card.x + 16, by, listRight - 16, by);
             int y = by + 12;
@@ -413,6 +427,48 @@ private:
             }
             y += 24;
             rx = lx;
+            if (detail_.meter) {
+                // spent | this entry | left, as shares of the month's funds (carried in + budgeted)
+                int bw = listRight - 16 - lx;
+                wxRect bar(lx, y + 2, bw, 8);
+                int64_t funds = std::max<int64_t>(detail_.meterFunds.cents, 0);
+                int64_t used = detail_.meterSpent.cents + detail_.meterEntry.cents;
+                int64_t scale = std::max<int64_t>({funds, used, 1});
+                auto wOf = [&](int64_t v) { return static_cast<int>(std::max<int64_t>(v, 0) * bw / scale); };
+                theme::fillRoundRect(dc, bar, 4, c.positiveSoft);
+                int ws = wOf(detail_.meterSpent.cents);
+                int we = wOf(detail_.meterEntry.cents);
+                bool over = used > funds;
+                if (ws > 0) theme::fillRoundRect(dc, wxRect(bar.x, bar.y, ws, bar.height), 4, c.textMuted);
+                if (we > 0) {
+                    dc.SetPen(*wxTRANSPARENT_PEN);
+                    dc.SetBrush(wxBrush(over ? c.negative : c.accent));
+                    dc.DrawRectangle(bar.x + ws, bar.y, std::min(we, bw - ws), bar.height);
+                }
+                if (over && funds > 0) {  // where the funds run out
+                    int fx = bar.x + wOf(funds);
+                    dc.SetPen(wxPen(c.text, 2));
+                    dc.DrawLine(fx, bar.y - 3, fx, bar.GetBottom() + 3);
+                }
+                y += 18;
+                int kx = lx;
+                auto key = [&](const wxColour& col, const wxString& label, const wxString& val) {
+                    theme::fillRoundRect(dc, wxRect(kx, y + 4, 8, 8), 2, col);
+                    kx += 13;
+                    dc.SetFont(theme::font(Font::Small));
+                    dc.SetTextForeground(c.textMuted);
+                    dc.DrawText(label, kx, y);
+                    kx += dc.GetTextExtent(label).x + 4;
+                    dc.SetTextForeground(c.text);
+                    dc.DrawText(val, kx, y);
+                    kx += dc.GetTextExtent(val).x + 14;
+                };
+                tf::Money left = detail_.meterFunds - detail_.meterSpent - detail_.meterEntry;
+                key(c.textMuted, "Spent", theme::money(detail_.meterSpent));
+                key(over ? c.negative : c.accent, "This", theme::money(detail_.meterEntry));
+                key(c.positiveSoft, left.cents < 0 ? "Short" : "Left", theme::money(left.abs()));
+                y += 22;
+            }
             if (!detail_.impactChip.empty()) {
                 dc.SetFont(theme::font(Font::SmallBold));
                 auto sz = dc.GetTextExtent(detail_.impactChip);
@@ -672,6 +728,7 @@ void RegisterEntryRow::BuildStats() {
         p.lastAmount = r.amount;
         p.lastMemo = theme::u8(r.memo);
         p.total += r.amount;
+        p.absTotal += r.amount.abs();
         p.recent.push_back({r.date, r.amount, r.splitCount == 2 ? r.counterId : tf::kNoId, theme::u8(r.memo), r.splitCount});
         if (p.recent.size() > static_cast<size_t>(kHistShown)) p.recent.erase(p.recent.begin());
     }
@@ -931,8 +988,11 @@ void RegisterEntryRow::OnSuggestSel(int i) {
                 lo = std::min(lo, h.amount.abs());
                 hi = std::max(hi, h.amount.abs());
             }
-            tf::Money avg(p.total.abs().cents / p.count);
-            d.summary = "Average " + theme::money(avg) + wxString(L"  \x00B7  recent range ") + theme::money(lo) +
+            // mean of the absolute amounts, rounded half up to the cent
+            int64_t n = static_cast<int64_t>(p.count);
+            tf::Money avg((p.absTotal.cents * 2 + n) / (2 * n));
+            d.summary = wxString::Format("Average of %d  ", p.count) + theme::money(avg) +
+                        wxString::Format(L"  \x00B7  last %d  ", static_cast<int>(p.recent.size())) + theme::money(lo) +
                         wxString(L" \x2013 ") + theme::money(hi);
         } else if (p.count == 0) {
             d.rows.clear();
@@ -961,8 +1021,14 @@ void RegisterEntryRow::OnSuggestSel(int i) {
                     if (after.cents < 0 && line->available.cents >= 0) d.impactChip = "OVERSPENDS BY " + theme::money(-after);
                     else if (after.cents < 0) d.impactChip = "ALREADY OVERSPENT";
                 }
-                d.impactNote = (line->carryIn.isZero() ? wxString() : "Carried in " + theme::money(line->carryIn) + wxString(L"  \x00B7  ")) +
-                               "Budgeted " + theme::money(line->assigned) + wxString(L"  \x00B7  spent ") + theme::money(-line->activity);
+                // funds for the month = carried in + budgeted; available = funds - spent (BudgetEngine)
+                d.meter = true;
+                d.meterFunds = line->carryIn + line->assigned;
+                d.meterSpent = -line->activity;
+                d.meterEntry = -amt;
+                d.impactNote = "Funds " + theme::money(d.meterFunds) + " = " +
+                               (line->carryIn.isZero() ? wxString() : "carried in " + theme::money(line->carryIn) + " + ") + "budgeted " +
+                               theme::money(line->assigned);
             }
         } else if (a && (a->type == tf::AccountType::Asset || a->type == tf::AccountType::Liability)) {
             tf::Money b = ctx_.ledger->balance(cat);

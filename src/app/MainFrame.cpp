@@ -151,7 +151,7 @@ void MainFrame::UpdateTitle() {
     wxString file = theme::u8(ctx_.ledger->path()).AfterLast('\\').AfterLast('/');
     auto* v = CurrentView();
     SetTitle((v ? v->Title() + " - " : wxString()) + file + " - Track Finance");
-    SetStatusText(wxString::Format("%d transactions", ctx_.ledger->transactionCount()), 1);
+    SetStatusText(wxString::Format("%d transactions in book", ctx_.ledger->transactionCount()), 1);
 }
 
 void MainFrame::OnOpen() {
