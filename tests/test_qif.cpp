@@ -92,3 +92,57 @@ TEST_CASE("QIF transfer pairing and splits from text") {
     auto sav = l.findAccount("Assets:Sav")->id;
     CHECK(l.registerRows(sav)[0].state == ClearState::Reconciled);
 }
+
+TEST_CASE("Net worth roll-forward on sample.qif ties to income, expenses and opening balances") {
+    Ledger l(":memory:");
+    importQifFile(l, kData + "/sample.qif");
+    auto net = [&](const std::unordered_map<Id, Money>& own) {
+        Money n;
+        for (auto& [id, m] : own) {
+            auto* a = l.account(id);
+            if (a && (a->type == AccountType::Asset || a->type == AccountType::Liability)) n += m;  // liabilities raw negative
+        }
+        return n;
+    };
+    auto flows = [&](const std::unordered_map<Id, Money>& from, const std::unordered_map<Id, Money>& to, AccountType t) {
+        Money s;
+        for (auto& a : l.accounts()) {
+            if (a.type != t) continue;
+            auto i = to.find(a.id), j = from.find(a.id);
+            s += (i == to.end() ? Money() : i->second) - (j == from.end() ? Money() : j->second);
+        }
+        return s;
+    };
+
+    // Opening position = the three opening balances only, not Jan 1's rent and card purchase.
+    auto open = l.balancesBroughtForward(Date(20260101));
+    CHECK(net(open) == Money(421837 + 1250000 - 61240));  // 16,105.97
+    CHECK(net(l.allBalances(Date(20260101))) == Money(1388549));  // end of Jan 1 includes rent 2,150 + 70.48
+    CHECK(open[l.findAccount("Assets:Checking")->id] == Money(421837));
+    CHECK(open[l.findAccount("Liabilities:Credit Card")->id] == Money(-61240));
+
+    // A mid-year period opens at the prior month end (no opening entries on Jul 1).
+    CHECK(net(l.balancesBroughtForward(Date(20260701))) == net(l.allBalances(Date(20260630))));
+
+    // Every month: change in net worth == income - expenses (no further equity entries).
+    auto prev = open;
+    Money totalIncome, totalExpense;
+    for (int k = 202601; k <= 202609; k = monthKeyAdd(k, 1)) {
+        auto cur = l.allBalances(Date(k * 100 + 1).lastOfMonth());
+        Money income = -flows(prev, cur, AccountType::Income);
+        Money expense = flows(prev, cur, AccountType::Expense);
+        Money equity = -flows(prev, cur, AccountType::Equity);
+        INFO("month " << k);
+        CHECK(equity.isZero());
+        CHECK(net(cur) - net(prev) == income - expense);
+        totalIncome += income;
+        totalExpense += expense;
+        prev = cur;
+    }
+    CHECK(net(prev) == Money(4024239));                         // Sep 30 net worth 40,242.39
+    CHECK(net(prev) - net(open) == Money(2413642));             // YTD change 24,136.42
+    CHECK(totalIncome - totalExpense == Money(2413642));
+    // January: 9,654.44 income - 7,320.16 expenses (2,312.50 of it payroll tax) = +2,334.28
+    auto jan = l.allBalances(Date(20260131));
+    CHECK(net(jan) - net(open) == Money(233428));
+}

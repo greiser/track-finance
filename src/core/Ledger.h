@@ -97,6 +97,13 @@ public:
     std::vector<MonthTotals> incomeExpenseByMonth(int fromMonthKey, int toMonthKey) const;
     // Net worth (assets - liabilities, display sign) at the end of each month.
     std::vector<std::pair<int, Money>> netWorthByMonth(int fromMonthKey, int toMonthKey) const;
+    // Own raw balances brought forward into a period that starts on `start`: everything dated
+    // before `start`, plus opening-balance entries (transactions with an Equity split) dated on
+    // `start` itself. A report whose period begins on the book's first day therefore opens at the
+    // opening balances rather than at zero or after the first day's activity. Movement from here
+    // to allBalances(end) is the period's income, expense and equity activity, so a net worth
+    // roll-forward ties exactly.
+    std::unordered_map<Id, Money> balancesBroughtForward(Date start) const;
     Date firstTransactionDate() const;
     Date lastTransactionDate() const;
 

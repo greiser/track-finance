@@ -618,6 +618,17 @@ std::vector<MonthTotals> Ledger::incomeExpenseByMonth(int fromKey, int toKey) co
     return out;
 }
 
+std::unordered_map<Id, Money> Ledger::balancesBroughtForward(Date start) const {
+    auto out = allBalances(start.addDays(-1));
+    auto st = db_.prepare(
+        "SELECT s.account_id,SUM(s.amount) FROM splits s JOIN transactions t ON t.id=s.txn_id "
+        "WHERE t.date=? AND EXISTS(SELECT 1 FROM splits e JOIN accounts ea ON ea.id=e.account_id "
+        "WHERE e.txn_id=t.id AND ea.type=4) GROUP BY s.account_id");
+    st.bind(1, start.ymd);
+    while (st.step()) out[st.i64(0)] += Money(st.i64(1));
+    return out;
+}
+
 std::vector<std::pair<int, Money>> Ledger::netWorthByMonth(int fromKey, int toKey) const {
     // balance before fromKey, then accumulate month deltas.
     Date start = Date(fromKey * 100 + 1);

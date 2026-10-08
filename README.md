@@ -157,7 +157,7 @@ the reconcile dialogs, and Actual has no statement-balance reconcile prefill.
 
 ## Tests
 
-`tools\test.bat` runs these Catch2 suites (13 cases, 169 assertions):
+`tools\test.bat` runs these Catch2 suites (14 cases, 196 assertions):
 
 * QIF import of `data/sample.qif`
   * 511 records, 20 transfers paired, 491 transactions.
@@ -172,6 +172,7 @@ the reconcile dialogs, and Actual has no statement-balance reconcile prefill.
   * After the OFX import the session is balanced immediately and check #1051 stays outstanding.
   * A manual reconcile works.
   * An out-of-balance finish throws.
+* Net worth roll-forward: the period opens at the opening balances (16,105.97, not Jan 1 after rent), and every month's change equals income - expenses.
 * Budget: rollover, overspending absorbed into To Budget, carry-negative categories, refunds, fixture values.
 * Undo/redo: transaction add, budget assign, and the snapshot undo of a whole QIF import.
 

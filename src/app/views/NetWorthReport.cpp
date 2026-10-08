@@ -6,6 +6,8 @@
 #include <wx/graphics.h>
 
 #include <algorithm>
+#include <cassert>
+#include <unordered_map>
 #include <cmath>
 #include <map>
 #include <memory>
@@ -23,7 +25,7 @@ constexpr int kCardPad = 20;    // inner card padding
 constexpr int kKpiH = 108;
 constexpr int kTableHead = 48;  // card title band
 constexpr int kColHead = 28;
-constexpr int kRowH = 26;
+constexpr int kRowH = 24;
 
 // Fonts beyond the shared set (same face as the theme), cached by size/weight.
 const wxFont& sized(int pt, bool semibold) {
@@ -185,16 +187,46 @@ void NetWorthReport::Load() {
         rows_.push_back(r);
     }
 
-    auto makeCol = [&](int key, tf::Date asOf) {
+    // Expense accounts filed under a top-level "Taxes" category are reported on their own line,
+    // so withheld payroll tax is not mistaken for spending in the roll-forward.
+    std::unordered_map<tf::Id, int> kind;  // 0 asset/liab, 1 income, 2 tax, 3 expense, 4 equity
+    for (auto& a : L->accounts()) {
+        int k = 0;
+        if (a.type == tf::AccountType::Income) k = 1;
+        else if (a.type == tf::AccountType::Equity) k = 4;
+        else if (a.type == tf::AccountType::Expense) {
+            k = 3;
+            const tf::Account* top = &a;
+            while (top->parentId != tf::kNoId) {
+                auto* p = L->account(top->parentId);
+                if (!p || p->parentId == tf::kNoId) break;  // stop below the Expenses root
+                top = p;
+            }
+            if (wxString(theme::u8(top->name)).IsSameAs("Taxes", false)) k = 2;
+        }
+        kind[a.id] = k;
+    }
+
+    using Bal = std::unordered_map<tf::Id, tf::Money>;
+    auto makeCol = [&](int key, tf::Date asOf, const Bal& own, const Bal* prev) {
         Col c;
         c.monthKey = key;
         c.asOf = asOf;
-        auto own = L->allBalances(asOf);
         for (auto& a : L->accounts()) {
             auto it = own.find(a.id);
-            if (it == own.end()) continue;
-            if (a.type == tf::AccountType::Asset) c.assets += it->second;
-            else if (a.type == tf::AccountType::Liability) c.liabs -= it->second;
+            tf::Money v = it == own.end() ? tf::Money() : it->second;
+            if (a.type == tf::AccountType::Asset) c.assets += v;
+            else if (a.type == tf::AccountType::Liability) c.liabs -= v;
+            if (!prev) continue;
+            auto jt = prev->find(a.id);
+            tf::Money d = v - (jt == prev->end() ? tf::Money() : jt->second);
+            switch (kind[a.id]) {
+                case 1: c.income -= d; break;
+                case 2: c.taxes += d; break;
+                case 3: c.expense += d; break;
+                case 4: c.equity -= d; break;
+                default: break;
+            }
         }
         c.net = c.assets - c.liabs;
         for (auto& r : rows_) {
@@ -204,13 +236,24 @@ void NetWorthReport::Load() {
         }
         return c;
     };
-    // Opening point: the first day of history (opening balances included) or the prior month end.
-    tf::Date openAsOf = fromKey <= firstKey ? first : tf::Date(fromKey * 100 + 1).addDays(-1);
-    cols_.push_back(makeCol(0, openAsOf));
+    // Opening point: balances brought forward into the period. When the period starts with the
+    // book, that is the opening balances themselves (not the first day's closing balance).
+    openIsBook_ = fromKey <= firstKey;
+    tf::Date start = openIsBook_ ? first : tf::Date(fromKey * 100 + 1);
+    Bal prev = L->balancesBroughtForward(start);
+    tf::Date openAsOf = openIsBook_ ? first : start.addDays(-1);
+    cols_.push_back(makeCol(0, openAsOf, prev, nullptr));
+    hasTaxes_ = hasEquity_ = false;
     for (int k = fromKey; k <= toKey; k = tf::monthKeyAdd(k, 1)) {
         tf::Date end = tf::Date(k * 100 + 1).lastOfMonth();
         if (end > today && k == today.monthKey()) end = today;
-        cols_.push_back(makeCol(k, end));
+        Bal own = L->allBalances(end);
+        cols_.push_back(makeCol(k, end, own, &prev));
+        auto& c = cols_.back();
+        hasTaxes_ |= !c.taxes.isZero();
+        hasEquity_ |= !c.equity.isZero();
+        assert(c.net - cols_[cols_.size() - 2].net == c.income - c.taxes - c.expense + c.equity);
+        prev = std::move(own);
     }
     sel_ = static_cast<int>(MonthCount()) - 1;
     Refresh();
@@ -224,8 +267,12 @@ wxString NetWorthReport::AsOfLabel(const Col& c, bool withYear) const {
 }
 
 wxString NetWorthReport::ColLabel(size_t col) const {
-    if (col == 0) return AsOfLabel(cols_[0], false);
+    if (col == 0) return openIsBook_ ? wxString("Opening") : AsOfLabel(cols_[0], false);
     return shortMonth(cols_[col].monthKey);
+}
+
+wxString NetWorthReport::SinceLabel() const {
+    return cols_.empty() ? wxString() : openIsBook_ ? wxString("since opening") : "since " + AsOfLabel(cols_.front(), false);
 }
 
 wxString NetWorthReport::PeriodLabel() const {
@@ -248,8 +295,9 @@ void NetWorthReport::OnSize(wxSizeEvent& e) {
 int NetWorthReport::TableHeight() const {
     int nAssets = 0, nLiabs = 0;
     for (auto& r : rows_) (r.liability ? nLiabs : nAssets)++;
-    int lines = 1 + nAssets + (nLiabs ? 1 + nLiabs : 0) + 2;  // groups, accounts, net worth, monthly change
-    return kTableHead + kColHead + lines * kRowH + 10;
+    // groups + accounts, net worth, then the roll-forward: income, [taxes], expenses, [equity], change
+    int lines = 1 + nAssets + (nLiabs ? 1 + nLiabs : 0) + 1 + 3 + (hasTaxes_ ? 1 : 0) + (hasEquity_ ? 1 : 0);
+    return kTableHead + kColHead + lines * kRowH + 14;
 }
 
 void NetWorthReport::OnPaint(wxPaintEvent&) {
@@ -303,7 +351,7 @@ void NetWorthReport::DrawKpis(wxGraphicsContext& gc, const wxRect& r) {
     card(gc, r);
     const Col& open = cols_.front();
     const Col& cur = Month(sel_);
-    wxString since = "since " + AsOfLabel(open, false);
+    wxString since = SinceLabel();
 
     double x = r.x;
     double widths[4] = {r.width * 0.31, r.width * 0.22, r.width * 0.22, 0};
@@ -418,7 +466,7 @@ void NetWorthReport::DrawChart(wxGraphicsContext& gc, const wxRect& r) {
     t.At("Net worth over time", r.x + kCardPad, r.y + 16, theme::font(Font::BodyBold), c.text);
     gc.SetFont(theme::font(Font::BodyBold), c.text);
     double tw = t.W("Net worth over time");
-    t.At("Assets less liabilities at each month end", r.x + kCardPad + tw + 12, r.y + 17, theme::font(Font::Small), c.textMuted);
+    t.At("Bar = assets, red cap = liabilities owed, line = net worth at each month end", r.x + kCardPad + tw + 12, r.y + 17, theme::font(Font::Small), c.textMuted);
 
     const wxColour assetCol = theme::blend(c.accent, c.surface, 0.80);
     const wxColour assetSel = theme::blend(c.accent, c.surface, 0.66);
@@ -575,7 +623,7 @@ void NetWorthReport::DrawTooltip(wxGraphicsContext& gc, size_t i) {
     Line lines[4] = {{"Net worth", theme::money(m.net, true), c.text, true},
                      {"Assets", theme::money(m.assets, true), c.text, false},
                      {"Liabilities", theme::money(m.liabs, true), c.text, false},
-                     {"vs. " + (i == 0 ? AsOfLabel(prev, false) : shortMonth(prev.monthKey)), signedMoney(d), theme::amountColour(d), true}};
+                     {"vs. " + (i == 0 ? (openIsBook_ ? wxString("opening") : AsOfLabel(prev, false)) : shortMonth(prev.monthKey)), signedMoney(d), theme::amountColour(d), true}};
     double w = 220, h = 14 + 20 + 4 * 21 + 8;
     double bw = std::min(46.0, plot_.slot * 0.42);
     double x = plot_.X(i) + bw / 2 + 12;
@@ -702,15 +750,33 @@ void NetWorthReport::DrawTable(wxGraphicsContext& gc, const wxRect& r) {
     label("Net worth", 0, theme::font(Font::BodyBold), c.text);
     rowValues([](const Col& cl) { return cl.net; }, theme::font(Font::NumericBold), false, false);
     y += kRowH;
-    // monthly change
-    label("Monthly change", 0, theme::font(Font::Small), c.textMuted);
-    for (size_t col = 1; col + 1 < ncols; ++col) {
-        tf::Money d = cols_[col].net - cols_[col - 1].net;
-        vText(col, signedMoney(d, false), theme::font(Font::Small), d.isZero() ? c.textFaint : d.cents > 0 ? c.positive : c.negative);
-    }
-    vText(0, wxString(L"\x2014"), theme::font(Font::Small), c.textFaint);
-    tf::Money avg((cols_.back().net - cols_.front().net).cents / static_cast<int64_t>(MonthCount()));
-    vText(ncols - 1, signedMoney(avg, false) + "/mo", theme::font(Font::Small), theme::amountColour(avg));
+    // roll-forward: how each month's change in net worth arose (ties to the net worth row)
+    y += 4;
+    auto flowRow = [&](const wxString& name, auto get, int sign, bool total) {
+        if (total) {
+            gc.SetPen(wxPen(c.border));
+            gc.StrokeLine(r.x + kCardPad, y + 0.5, right, y + 0.5);
+        }
+        label(name, total ? 0 : 16, theme::font(total ? Font::SmallBold : Font::Small), total ? c.text : c.textMuted);
+        vText(0, wxString(L"\x2014"), theme::font(Font::Small), c.textFaint);
+        tf::Money sum;
+        for (size_t col = 1; col + 1 < ncols; ++col) {
+            tf::Money v = get(cols_[col]);
+            sum += v;
+            tf::Money shown(v.cents * sign);
+            wxColour colr = total ? (v.isZero() ? c.textFaint : theme::amountColour(v)) : v.isZero() ? c.textFaint : c.textMuted;
+            vText(col, signedMoney(shown, false), theme::font(total ? Font::SmallBold : Font::Small), colr);
+        }
+        tf::Money shown(sum.cents * sign);
+        wxColour colr = total ? theme::amountColour(sum) : c.textMuted;
+        vText(ncols - 1, signedMoney(shown, false), theme::font(Font::SmallBold), colr);
+        y += kRowH;
+    };
+    flowRow(hasTaxes_ ? "Income (gross pay, interest, other)" : "Income", [](const Col& cl) { return cl.income; }, 1, false);
+    if (hasTaxes_) flowRow("Taxes withheld and paid", [](const Col& cl) { return cl.taxes; }, -1, false);
+    flowRow(hasTaxes_ ? "Expenses (excluding taxes)" : "Expenses", [](const Col& cl) { return cl.expense; }, -1, false);
+    if (hasEquity_) flowRow("Opening balances and equity", [](const Col& cl) { return cl.equity; }, 1, false);
+    flowRow("Change in net worth", [](const Col& cl) { return cl.income - cl.taxes - cl.expense + cl.equity; }, 1, true);
 }
 
 void NetWorthReport::OnMotion(wxMouseEvent& e) {
@@ -788,7 +854,8 @@ void NetWorthReport::ExportCsv() {
     wxFileDialog dlg(this, "Export net worth", "", "net-worth.csv", "CSV files (*.csv)|*.csv", wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
     if (dlg.ShowModal() != wxID_OK) return;
     wxString out = "Account";
-    for (auto& cl : cols_) out += "," + theme::u8(cl.asOf.iso());
+    for (size_t i = 0; i < cols_.size(); ++i)
+        out += "," + theme::u8(cols_[i].asOf.iso()) + (i == 0 ? (openIsBook_ ? " opening" : " brought forward") : "");
     out += ",Change\n";
     auto line = [&](const wxString& name, auto get) {
         out += csvQuote(name);
@@ -804,6 +871,21 @@ void NetWorthReport::ExportCsv() {
             if (rows_[i].liability == (liab == 1)) line(rows_[i].name, [&](const Col& cl) { return cl.bal[i]; });
     }
     line("Net worth", [](const Col& cl) { return cl.net; });
+    // roll-forward rows: movement during each month (blank for the opening column), period total
+    auto flow = [&](const wxString& name, auto get) {
+        out += csvQuote(name) + ",";
+        tf::Money sum;
+        for (size_t i = 1; i < cols_.size(); ++i) {
+            sum += get(cols_[i]);
+            out += "," + theme::u8(get(cols_[i]).toPlain());
+        }
+        out += "," + theme::u8(sum.toPlain()) + "\n";
+    };
+    flow("Income", [](const Col& cl) { return cl.income; });
+    if (hasTaxes_) flow("Taxes", [](const Col& cl) { return tf::Money(-cl.taxes.cents); });
+    flow(hasTaxes_ ? "Expenses excluding taxes" : "Expenses", [](const Col& cl) { return tf::Money(-cl.expense.cents); });
+    if (hasEquity_) flow("Opening balances and equity", [](const Col& cl) { return cl.equity; });
+    flow("Change in net worth", [](const Col& cl) { return cl.income - cl.taxes - cl.expense + cl.equity; });
     wxFFile f(dlg.GetPath(), "wb");
     auto utf8 = out.utf8_str();
     bool ok = f.IsOpened() && f.Write(utf8.data(), utf8.length()) == utf8.length();
