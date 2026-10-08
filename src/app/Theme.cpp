@@ -75,6 +75,12 @@ const wxFont& font(Font f) {
     return *fonts[i];
 }
 
+wxFont fontAt(Font base, double pointSize) {
+    wxFont f = font(base);
+    f.SetFractionalPointSize(pointSize);
+    return f;
+}
+
 wxString money(tf::Money m, bool symbol) { return wxString::FromUTF8(m.format(symbol)); }
 
 wxString moneySigned(tf::Money m) {
