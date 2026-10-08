@@ -10,6 +10,7 @@
 #include <memory>
 
 #include "Widgets.h"
+#include "views/SpendingReport.h"
 
 using theme::colors;
 using theme::Font;
@@ -320,12 +321,26 @@ ReportsView::ReportsView(wxWindow* parent, AppContext& ctx) : ViewBase(parent, c
     s->Add(header_, 0, wxEXPAND);
     canvas_ = new ChartCanvas(this, ctx);
     s->Add(canvas_, 1, wxEXPAND);
+    spending_ = new SpendingReport(this, ctx);
+    spending_->onChanged = [this] {
+        if (kind_ == Kind::Spending) header_->SetSubtitle(spending_->PeriodLabel());
+    };
+    s->Add(spending_, 1, wxEXPAND);
     SetSizer(s);
 }
 
 void ReportsView::SetKind(Kind k) {
     kind_ = k;
     seg_->SetSelection(static_cast<int>(k));
+    bool spending = k == Kind::Spending;
+    canvas_->Show(!spending);
+    spending_->Show(spending);
+    Layout();
+    if (spending) {
+        spending_->Load();
+        header_->SetSubtitle(spending_->PeriodLabel());
+        return;
+    }
     canvas_->Load(k);
     header_->SetSubtitle(canvas_->PeriodLabel());
 }
@@ -334,6 +349,12 @@ void ReportsView::Reload() { SetKind(kind_); }
 
 bool ReportsView::ApplyState(const wxString& state) {
     if (state.empty() || state == "default" || state == "spending") SetKind(Kind::Spending);
+    else if (state == "spending_month" || state == "spending_3m" || state == "spending_12m") {
+        SetKind(Kind::Spending);
+        spending_->SetPeriod(state == "spending_month" ? SpendingReport::Period::ThisMonth
+                             : state == "spending_3m"  ? SpendingReport::Period::ThreeMonths
+                                                       : SpendingReport::Period::TwelveMonths);
+    }
     else if (state == "income_expense") SetKind(Kind::IncomeExpense);
     else if (state == "networth") SetKind(Kind::NetWorth);
     else return false;

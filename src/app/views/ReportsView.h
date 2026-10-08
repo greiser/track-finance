@@ -6,6 +6,7 @@
 class HeaderBar;
 class SegmentedControl;
 class ChartCanvas;
+class SpendingReport;
 
 class ReportsView : public ViewBase {
 public:
@@ -20,5 +21,6 @@ private:
     HeaderBar* header_;
     SegmentedControl* seg_;
     ChartCanvas* canvas_;
+    SpendingReport* spending_ = nullptr;  // owns the Spending tab (views/SpendingReport.*)
     Kind kind_ = Kind::Spending;
 };
