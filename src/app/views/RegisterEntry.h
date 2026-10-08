@@ -44,6 +44,7 @@ public:
         tf::Money lastAmount;  // signed, this account's side
         wxString lastMemo;
         tf::Money total;
+        tf::Money absTotal;  // sum of |amount| over every use in this account
         struct Hist {
             tf::Date date;
             tf::Money amount;
