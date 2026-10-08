@@ -126,7 +126,7 @@ track-finance.exe --bench-import <qif> --db <new.db>
 | `reports_spending`  | spending by category (donut + ranked bars)                     |                   |
 | `reports_income`    | income vs expense by month                                     |                   |
 | `reports_networth`  | net worth line                                                 |                   |
-| `import`            | preview of `data/checking_sep.ofx` (16 matched, 1 new)         | `empty`, `done` |
+| `import`            | preview of `data/checking_sep.ofx` (16 matched, 1 new); `done` = Checking register right after the import | `empty`, `done` |
 | `reconcile`         | Checking reconcile after the Sep OFX import (balanced, #1051 outstanding) | `unbalanced` |
 
 Capture every view:
@@ -147,7 +147,7 @@ The path is: OFX statement, then matched against the register, then reconciled t
 | 1 | Sidebar **Import** (or Ctrl+I, which skips step 2) | 1 |
 | 2 | **Choose file...** | 1 |
 | 3 | Pick the `.ofx` in the file dialog (double-click) | 2 |
-| 4 | **Import 17**. The account is auto-mapped by ACCTID or by the account description's last 4 digits; duplicates are skipped by FITID; register items are matched by amount, date ±5 days and check number | 1 |
+| 4 | **Import: add 1, clear 16** (the button says exactly what happens: 1 new item is added, 16 register items are marked cleared). The account is auto-mapped by ACCTID or by the account description's last 4 digits; duplicates are skipped by FITID; register items are matched by amount, date ±5 days and check number | 1 |
 | 5 | **Reconcile now**. The statement date and ending balance are prefilled from LEDGERBAL, and bank-matched items are pre-checked, so the difference is already 0.00 | 1 |
 | 6 | **Finish reconcile** | 1 |
 
@@ -157,7 +157,7 @@ the reconcile dialogs, and Actual has no statement-balance reconcile prefill.
 
 ## Tests
 
-`tools\test.bat` runs these Catch2 suites (13 cases, 169 assertions):
+`tools\test.bat` runs these Catch2 suites (15 cases, 179 assertions):
 
 * QIF import of `data/sample.qif`
   * 511 records, 20 transfers paired, 491 transactions.
@@ -168,6 +168,8 @@ the reconcile dialogs, and Actual has no statement-balance reconcile prefill.
   * Parsing gives 17 items and ledger balance 14,824.28.
   * Matching gives 16 Match and 1 New (the ATM fee rebate is categorized as Expenses:Bank Fees).
   * Re-importing the same file gives 17 duplicates.
+  * The implied statement opening (closing - net) equals the reconciled balance, 14,296.02.
+  * A bank item is never matched to an already reconciled split.
 * Reconcile
   * After the OFX import the session is balanced immediately and check #1051 stays outstanding.
   * A manual reconcile works.

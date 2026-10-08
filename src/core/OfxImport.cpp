@@ -198,6 +198,16 @@ std::vector<OfxStatement> parseOfxText(const std::string& text) {
     return out;
 }
 
+OfxStatementTotals statementTotals(const OfxStatement& st) {
+    OfxStatementTotals t;
+    for (auto& x : st.txns) (x.amount.cents > 0 ? t.deposits : t.withdrawals) += x.amount;
+    if (st.ledgerBalance) {
+        t.closing = *st.ledgerBalance;
+        t.opening = *st.ledgerBalance - t.net();
+    }
+    return t;
+}
+
 std::vector<OfxStatement> parseOfxFile(const std::string& path) {
     std::ifstream f(path, std::ios::binary);
     if (!f) throw std::runtime_error("cannot open " + path);
@@ -247,7 +257,9 @@ OfxPlan planOfxImport(const Ledger& ledger, Id accountId, const OfxStatement& st
     if (hi.valid()) {
         auto q = db.prepare(
             "SELECT s.id,s.txn_id,s.amount,t.date,t.num FROM splits s JOIN transactions t ON t.id=s.txn_id "
-            "WHERE s.account_id=? AND s.fitid='' AND t.date BETWEEN ? AND ? ORDER BY t.date,t.id");
+            "WHERE s.account_id=? AND s.fitid='' AND s.state<>'y' AND t.date BETWEEN ? AND ? ORDER BY t.date,t.id");
+        // Reconciled splits were already confirmed by an earlier statement, so a new bank item
+        // can never be the same money movement.
         q.bindAll(accountId, lo.addDays(-opt.matchWindowDays).ymd, hi.addDays(opt.matchWindowDays).ymd);
         while (q.step()) cands.push_back({q.i64(0), q.i64(1), Money(q.i64(2)), Date(q.i32(3)), q.str(4)});
     }

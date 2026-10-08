@@ -6,7 +6,11 @@
 //              Every bank item has an include checkbox; New items have a category picker; the
 //              account is a picker too. One click "Import N transactions".
 //              QIF: summary card.
-//   Done    -> result summary + "Reconcile now" (prefilled from the statement's ledger balance).
+//   Done    -> the target account's register right after the import: a bank-reconciliation strip
+//              (bank opening -> cleared = bank closing, not yet cleared, register balance), then
+//              the register newest first, grouped into "this statement" and earlier, with every row
+//              marked Added / Cleared by bank / Not yet cleared / Reconciled, a working filter, and
+//              "Undo import" + "Reconcile now" (prefilled from the statement's ledger balance).
 #pragma once
 #include <memory>
 #include <vector>
@@ -50,6 +54,33 @@ public:
         int newIncluded = 0, matchIncluded = 0, outstanding = 0;
         tf::Money outstandingSum;
         tf::Money deposits, withdrawals;   // included bank items
+        tf::OfxStatementTotals bank;       // the bank's own arithmetic (all items)
+        bool hasRec = false;               // last reconciliation (record, else last reconciled split)
+        tf::Date recDate;
+        tf::Money recBalance;
+    };
+    // One register row of the Done screen.
+    struct DoneRow {
+        enum class Mark { Added, Matched, Outstanding, Reconciled, Cleared, Open };
+        Mark mark = Mark::Open;
+        int band = 0;              // 0 after statement, 1 statement period, 2 before statement
+        tf::RegisterRow r;
+        wxString category;
+    };
+    enum class DoneFilter { All, ThisImport, Added, NotCleared };
+    struct DoneInfo {
+        tf::Id account = tf::kNoId;
+        wxString accountName, file;
+        int added = 0, matched = 0, duplicates = 0;
+        tf::Date start, end, stmtDate;
+        tf::OfxStatementTotals bank;
+        tf::Money registerBefore, registerAfter, cleared, notCleared;
+        int notClearedCount = 0;
+        wxString notClearedWhat;
+        bool hasRec = false;
+        tf::Date recDate;
+        tf::Money recBalance;
+        std::vector<std::string> addedFitids, matchedFitids;
     };
 
     ImportView(wxWindow* parent, AppContext& ctx);
@@ -74,12 +105,21 @@ public:
     const std::vector<Row>& Rows() const { return rows_; }
     const Summary& Sum() const { return sum_; }
     int IncludedCount() const;
+    const DoneInfo& Done() const { return done_; }
+    const std::vector<DoneRow>& DoneRows() const { return doneRows_; }
+    DoneFilter GetDoneFilter() const { return doneFilter_; }
+    void SetDoneFilter(DoneFilter f);
+    void UndoImport();
+    // "Salary 4,807.69 gross, 5 deductions" / "Housing > Rent" / "Transfer -> Savings"
+    wxString TxnCategoryLabel(const tf::Transaction& t, tf::Id account) const;
 
 private:
     void UpdateChrome();
     void Replan(tf::Id account);
     void BuildModel();
     void TidyPayees();
+    void BuildDone();
+    bool LastReconciled(tf::Id account, tf::Date& date, tf::Money& bal) const;
     wxString CategoryLabel(tf::Id accountId) const;
 
     Stage stage_ = Stage::Empty;
@@ -90,6 +130,10 @@ private:
     std::vector<Row> rows_;
     Summary sum_;
     tf::Id lastAccount_ = tf::kNoId;
+    DoneInfo done_;
+    std::vector<DoneRow> doneRows_;
+    DoneFilter doneFilter_ = DoneFilter::All;
+    FlatButton* undo_;
     HeaderBar* header_;
     FlatButton* choose_;
     FlatButton* import_;

@@ -3,7 +3,7 @@
 // Two-phase so the UI can preview: parseOfx() -> planOfxImport() -> applyOfxImport().
 // Matching rules per statement item, against the target account:
 //   1. Duplicate: a split in the account already carries this FITID -> skip.
-//   2. Match: an existing split without FITID, same amount, date within +/- matchWindowDays
+//   2. Match: an existing, not yet reconciled split without FITID, same amount, date within +/- matchWindowDays
 //      (using DTUSER and DTPOSTED), check number equal if both present. Best = check number match,
 //      then smallest date distance. Each existing split matches at most one item.
 //      Applying stamps the FITID and marks the split Cleared (if it was Uncleared).
@@ -42,6 +42,18 @@ struct OfxStatement {
 };
 
 std::vector<OfxStatement> parseOfxText(const std::string& text);
+
+// The bank's own arithmetic for a statement: opening + deposits + withdrawals (negative) = closing.
+// OFX carries only the closing LEDGERBAL, so the opening balance is implied from it and the
+// statement's items. A bookkeeper ties `opening` to the last reconciled balance.
+struct OfxStatementTotals {
+    Money deposits;                 // sum of positive items
+    Money withdrawals;              // sum of negative items (<= 0)
+    Money net() const { return deposits + withdrawals; }
+    std::optional<Money> opening;   // closing - net, when the file has LEDGERBAL
+    std::optional<Money> closing;
+};
+OfxStatementTotals statementTotals(const OfxStatement& st);
 std::vector<OfxStatement> parseOfxFile(const std::string& path);
 
 enum class OfxAction { New, Match, Duplicate };

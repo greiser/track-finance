@@ -1,0 +1,15 @@
+{
+  "flow": "OFX import + reconcile (checking_sep.ofx -> Checking, Sep 2026)",
+  "interactions": 7,
+  "steps": [
+    {"step": 1, "action": "Sidebar Import (Ctrl+I skips step 2)", "clicks": 1},
+    {"step": 2, "action": "Choose file...", "clicks": 1},
+    {"step": 3, "action": "Double-click checking_sep.ofx in the file dialog", "clicks": 2},
+    {"step": 4, "action": "Import: add 1, clear 16 (account auto-mapped, FITID dedupe, register matching)", "clicks": 1},
+    {"step": 5, "action": "Reconcile now (statement date + ending balance prefilled, bank items pre-checked, difference 0.00)", "clicks": 1},
+    {"step": 6, "action": "Finish reconcile", "clicks": 1}
+  ],
+  "with_ctrl_i": 6,
+  "with_drag_and_drop": 3,
+  "baselines": {"gnucash": 55, "actual": "6-8"}
+}
