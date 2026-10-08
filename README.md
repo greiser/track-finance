@@ -19,6 +19,7 @@ src/core/            ledger_core: UI-independent static library (no wx)
   Reconcile.h        reconcile session (opening, cleared, difference, finish)
   Commands.h         undo/redo: fine-grained commands + whole-DB snapshot command
   Fixture.h          budget CSV import + reference fixture builder
+  BalanceSheet.h     accounting identity as of a date (computed retained / current-year earnings)
 src/app/             track-finance.exe (wxWidgets)
   App.cpp            wWinMain: headless CLI modes, then wxApp
   Cli.*              argument parsing, --fixture, --bench-import
@@ -157,7 +158,7 @@ the reconcile dialogs, and Actual has no statement-balance reconcile prefill.
 
 ## Tests
 
-`tools\test.bat` runs these Catch2 suites (13 cases, 169 assertions):
+`tools\test.bat` runs these Catch2 suites (15 cases, 195 assertions):
 
 * QIF import of `data/sample.qif`
   * 511 records, 20 transfers paired, 491 transactions.
@@ -174,6 +175,7 @@ the reconcile dialogs, and Actual has no statement-balance reconcile prefill.
   * An out-of-balance finish throws.
 * Budget: rollover, overspending absorbed into To Budget, carry-negative categories, refunds, fixture values.
 * Undo/redo: transaction add, budget assign, and the snapshot undo of a whole QIF import.
+* Balance sheet: Assets - Liabilities = Equity + retained earnings + fiscal-YTD net income, future items excluded.
 
 ## Conventions for builders
 

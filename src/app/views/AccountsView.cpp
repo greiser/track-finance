@@ -10,11 +10,13 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <optional>
 #include <memory>
 #include <set>
 #include <unordered_map>
 #include <vector>
 
+#include "BalanceSheet.h"
 #include "Widgets.h"
 
 using theme::colors;
@@ -51,6 +53,19 @@ tf::Money shown(tf::AccountType t, tf::Money raw) {
 bool isBalanceSheet(tf::AccountType t) {
     return t == tf::AccountType::Asset || t == tf::AccountType::Liability || t == tf::AccountType::Equity;
 }
+// Accounting (chart-of-accounts) order: 1 Assets, 2 Liabilities, 3 Equity, 4 Income, 5 Expenses.
+int sectionRank(tf::AccountType t) {
+    switch (t) {
+        case tf::AccountType::Asset: return 0;
+        case tf::AccountType::Liability: return 1;
+        case tf::AccountType::Equity: return 2;
+        case tf::AccountType::Income: return 3;
+        case tf::AccountType::Expense: return 4;
+    }
+    return 5;
+}
+// Ids of the computed equity rows (never real account ids, which are positive).
+constexpr tf::Id kRetainedId = -2, kNetIncomeId = -3;
 
 wxString monthShort(int key) {
     static const char* n[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
@@ -71,7 +86,9 @@ struct AccountRow {
     tf::Money balance, reconciled, change;  // shown sign, subtree totals
     std::vector<int64_t> series;            // shown sign cents per month (B/S: month-end balance; I/E: activity)
     double share = -1;                      // |balance| / |root balance|
+    int shareTenths = 0;                    // displayed share in 0.1% steps
     tf::Date lastReconciled;
+    bool computed = false;  // derived row (equity earnings), not a stored account
     bool hasChildren() const { return childCount > 0; }
     bool openable() const {
         return childCount == 0 && (type == tf::AccountType::Asset || type == tf::AccountType::Liability);
@@ -79,7 +96,8 @@ struct AccountRow {
 };
 
 struct AccountsSummary {
-    tf::Money assets, liabilities, netWorth, netWorthChange, incomeYtd, expenseYtd;
+    tf::BalanceSheetSummary bs;
+    tf::Money netWorthChange;
     int monthKey = 0, year = 0, accountCount = 0;
     tf::Date through;
 };
@@ -98,20 +116,22 @@ public:
         s_ = s;
         items_.clear();
         auto& c = colors();
+        const auto& b = s.bs;
         wxString mon = monthShort(s.monthKey);
-        Item nw{"NET WORTH", theme::money(s.netWorth), c.text, {}, c.textMuted};
+        // Reads as the accounting identity: Assets - Liabilities = Net worth.
+        items_.push_back({"ASSETS", theme::money(b.assets), c.text, {}, c.textMuted, {}});
+        items_.push_back({"LIABILITIES", theme::money(b.liabilities), c.text, "owed", c.textMuted, wxString(L"\x2212")});
+        Item nw{"NET WORTH", theme::money(b.netWorth()), b.netWorth().cents < 0 ? c.negative : c.text, {}, c.textMuted, "="};
         if (!s.netWorthChange.isZero()) {
             nw.sub = theme::moneySigned(s.netWorthChange) + " in " + mon;
             nw.subColour = s.netWorthChange.cents > 0 ? c.positive : c.negative;
         }
         items_.push_back(nw);
-        items_.push_back({"ASSETS", theme::money(s.assets), c.text, {}, c.textMuted});
-        items_.push_back({"LIABILITIES", theme::money(-s.liabilities), c.text, "owed", c.textMuted});
-        tf::Money net = s.incomeYtd - s.expenseYtd;
-        Item ni{wxString::Format("NET INCOME %d", s.year), theme::money(net), net.cents < 0 ? c.negative : c.text, {}, c.textMuted};
-        if (s.incomeYtd.cents > 0) {
-            double rate = 100.0 * static_cast<double>(net.cents) / static_cast<double>(s.incomeYtd.cents);
-            ni.sub = wxString::Format("%.1f%% saved", rate);
+        tf::Money net = b.netIncomeYtd();
+        Item ni{wxString::Format("NET INCOME %d", s.year), theme::money(net), net.cents < 0 ? c.negative : c.text, {}, c.textMuted, {}};
+        if (b.incomeYtd.cents > 0) {
+            double rate = 100.0 * static_cast<double>(net.cents) / static_cast<double>(b.incomeYtd.cents);
+            ni.sub = wxString::Format("%.1f%% of income", rate);
         }
         items_.push_back(ni);
         // Measure
@@ -143,6 +163,7 @@ private:
         wxColour valueColour;
         wxString sub;
         wxColour subColour;
+        wxString op;  // operator drawn between this item and the previous one; empty = divider
     };
     static constexpr int kGap = 22;
 
@@ -159,8 +180,15 @@ private:
             auto& it = items_[k];
             if (k) {
                 x += kGap;
-                dc.SetPen(wxPen(c.border));
-                dc.DrawLine(x, top + 4, x, top + 38);
+                if (it.op.empty()) {
+                    dc.SetPen(wxPen(c.border));
+                    dc.DrawLine(x, top + 4, x, top + 38);
+                } else {
+                    dc.SetFont(kpiValueFont());
+                    dc.SetTextForeground(c.textFaint);
+                    auto os = dc.GetTextExtent(it.op);
+                    dc.DrawText(it.op, x - os.x / 2, top + 15);
+                }
                 x += kGap + 1;
             }
             dc.SetFont(theme::font(Font::SmallBold));
@@ -338,34 +366,49 @@ public:
         std::unordered_map<tf::Id, size_t> idx;
         for (size_t i = 0; i < accts.size(); ++i) idx[accts[i].id] = i;
 
-        // month window: up to the last 12 months ending with "today"'s month
+        // Everything on this screen is "as of today": later-dated items are excluded everywhere.
         tf::Date today = ctx_.today.valid() ? ctx_.today : L.lastTransactionDate();
+        if (!today.valid()) today = tf::Date::today();
+        const tf::BalanceSheetSummary bs = tf::balanceSheet(L, today);
+        const int fyStartKey = bs.fiscalYearStart.monthKey();
+
+        // month window: up to the last 12 months ending with today's month
         tf::Date first = L.firstTransactionDate();
-        int endKey = today.valid() ? today.monthKey() : 0;
+        int endKey = today.monthKey();
         int startKey = endKey;
-        if (first.valid() && endKey) startKey = std::max(first.monthKey(), tf::monthKeyAdd(endKey, -11));
+        if (first.valid()) startKey = std::max(first.monthKey(), tf::monthKeyAdd(endKey, -11));
         if (startKey > endKey) startKey = endKey;
-        for (int k = startKey; endKey && k <= endKey; k = tf::monthKeyAdd(k, 1)) months_.push_back(k);
+        for (int k = startKey; k <= endKey; k = tf::monthKeyAdd(k, 1)) months_.push_back(k);
         const size_t nm = months_.size();
         auto monthIndex = [&](int key) -> int {
             for (size_t i = 0; i < nm; ++i)
                 if (months_[i] == key) return static_cast<int>(i);
             return -1;
         };
+        auto isPnl = [&](tf::Id a) {
+            auto it = idx.find(a);
+            return it != idx.end() && !isBalanceSheet(accts[it->second].type);
+        };
 
-        // own activity by month, before the window, and reconciled amount; all raw cents
+        // own activity by month (window), before the window, and fiscal-YTD; all raw cents
         std::unordered_map<tf::Id, std::vector<int64_t>> act;
         std::unordered_map<tf::Id, int64_t> before;
+        std::unordered_map<tf::Id, tf::Money> ytdOwn;
+        std::map<int, int64_t> pnlRawByMonth;  // income + expense raw per month (negative = profit)
         {
             auto st = L.db().prepare(
-                "SELECT s.account_id, t.date/100, SUM(s.amount) FROM splits s JOIN transactions t ON t.id=s.txn_id GROUP BY 1,2");
+                "SELECT s.account_id, t.date/100, SUM(s.amount) FROM splits s JOIN transactions t ON t.id=s.txn_id "
+                "WHERE t.date<=? GROUP BY 1,2");
+            st.bind(1, today.ymd);
             while (st.step()) {
                 tf::Id a = st.i64(0);
                 int key = static_cast<int>(st.i64(1));
                 int64_t v = st.i64(2);
+                if (isPnl(a)) pnlRawByMonth[key] += v;
+                if (key >= fyStartKey) ytdOwn[a] += tf::Money(v);
                 if (nm && key < months_.front()) { before[a] += v; continue; }
                 int mi = monthIndex(key);
-                if (mi < 0) continue;  // future months are not part of the trend
+                if (mi < 0) continue;
                 auto& vec = act[a];
                 if (vec.size() != nm) vec.assign(nm, 0);
                 vec[mi] += v;
@@ -373,11 +416,14 @@ public:
         }
         std::unordered_map<tf::Id, tf::Money> recOwn;
         {
-            auto st = L.db().prepare("SELECT account_id, SUM(amount) FROM splits WHERE state='y' GROUP BY account_id");
+            auto st = L.db().prepare(
+                "SELECT s.account_id, SUM(s.amount) FROM splits s JOIN transactions t ON t.id=s.txn_id "
+                "WHERE s.state='y' AND t.date<=? GROUP BY s.account_id");
+            st.bind(1, today.ymd);
             while (st.step()) recOwn[st.i64(0)] = tf::Money(st.i64(1));
         }
-        auto own = L.allBalances();
-        auto tot = L.rollUp(own);
+        auto tot = L.rollUp(L.allBalances(today));
+        auto ytd = L.rollUp(ytdOwn);
         auto rec = L.rollUp(recOwn);
 
         // roll monthly activity up to ancestors
@@ -407,7 +453,7 @@ public:
             }
         }
 
-        std::unordered_map<tf::Id, tf::Money> rootBal;
+        size_t equityRoot = SIZE_MAX;
         for (auto& a : accts) {
             if (a.hidden) continue;
             AccountRow r;
@@ -421,7 +467,8 @@ public:
             r.path = theme::u8(a.fullName);
             r.type = a.type;
             r.kind = a.kind;
-            r.balance = shown(a.type, tot[a.id]);
+            // balance-sheet accounts: balance as of today; income/expense: fiscal year to date
+            r.balance = shown(a.type, isBalanceSheet(a.type) ? tot[a.id] : ytd[a.id]);
             r.reconciled = shown(a.type, rec[a.id]);
             auto& v = actTot[a.id];
             if (v.size() != nm) v.assign(nm, 0);
@@ -436,42 +483,132 @@ public:
             if (r.childCount == 0 && isBalanceSheet(a.type)) {
                 if (auto lr = L.lastReconciliation(a.id)) r.lastReconciled = lr->first;
             }
-            if (a.parentId == tf::kNoId) rootBal[a.id] = r.balance;
+            if (a.parentId == tf::kNoId && a.type == tf::AccountType::Equity) equityRoot = all_.size();
             all_.push_back(std::move(r));
         }
+
+        // Income and expenses are never closed into equity in this book, so (like a balance-sheet
+        // report) the Equity section shows the earnings that belong to it as computed rows:
+        // retained earnings of earlier fiscal years and net income of this one. With them the
+        // Equity total equals Assets - Liabilities.
+        if (equityRoot != SIZE_MAX) {
+            const tf::Id rootId = all_[equityRoot].id;
+            // cumulative net income at each window month end, split at that month's fiscal-year start
+            std::vector<int64_t> cur(nm, 0), ret(nm, 0);
+            for (size_t i = 0; i < nm; ++i) {
+                int fy = tf::fiscalYearStart(tf::Date(months_[i] * 100 + 1)).monthKey();
+                for (auto& [k, raw] : pnlRawByMonth) {
+                    if (k > months_[i]) break;
+                    (k >= fy ? cur[i] : ret[i]) -= raw;
+                }
+            }
+            auto lastChange = [&](const std::vector<int64_t>& s, bool resetsAtFy) {
+                if (!nm) return tf::Money();
+                bool fresh = nm == 1 || (resetsAtFy && months_[nm - 1] == fyStartKey);
+                return tf::Money(s[nm - 1] - (fresh ? 0 : s[nm - 2]));
+            };
+            std::vector<AccountRow> extra;
+            auto make = [&](tf::Id id, const wxString& name, const wxString& d, tf::Money bal,
+                            const std::vector<int64_t>& series, bool resets) {
+                AccountRow r;
+                r.id = id;
+                r.parentId = rootId;
+                r.depth = 1;
+                r.computed = true;
+                r.name = name;
+                r.desc = d;
+                r.path = "Equity:" + name;
+                r.type = tf::AccountType::Equity;
+                r.balance = bal;
+                r.series = series;
+                r.change = lastChange(series, resets);
+                extra.push_back(std::move(r));
+            };
+            bool anyRetained = !bs.retainedEarnings.isZero() ||
+                               std::any_of(ret.begin(), ret.end(), [](int64_t x) { return x != 0; });
+            if (anyRetained)
+                make(kRetainedId, "Retained earnings", wxString(L"Net income of earlier fiscal years \x00B7 computed"),
+                     bs.retainedEarnings, ret, false);
+            make(kNetIncomeId, wxString::Format("Net income %d", bs.fiscalYearStart.year()),
+                 wxString(L"Income \x2212 Expenses since ") + theme::date(bs.fiscalYearStart) + wxString(L" \x00B7 computed"),
+                 bs.netIncomeYtd(), cur, true);
+            auto& er = all_[equityRoot];
+            for (auto& r : extra) {
+                er.childCount++;
+                er.balance += r.balance;
+                er.change += r.change;
+                for (size_t i = 0; i < nm; ++i) er.series[i] += r.series[i];
+            }
+            // insert right after the last row of the Equity subtree
+            size_t pos = equityRoot + 1;
+            while (pos < all_.size() && all_[pos].depth > 0 && all_[pos].type == tf::AccountType::Equity) ++pos;
+            all_.insert(all_.begin() + static_cast<std::ptrdiff_t>(pos), extra.begin(), extra.end());
+        }
+
+        // accounting order: Assets, Liabilities, Equity, Income, Expenses (stable within a section)
+        std::stable_sort(all_.begin(), all_.end(), [](const AccountRow& a, const AccountRow& b) {
+            return sectionRank(a.type) < sectionRank(b.type);
+        });
+
         // shares of the section (root) total
+        std::unordered_map<tf::Id, tf::Money> rootBal;
+        std::unordered_map<tf::Id, tf::Id> parentOf;
+        for (auto& r : all_) {
+            parentOf[r.id] = r.parentId;
+            if (r.parentId == tf::kNoId) rootBal[r.id] = r.balance;
+        }
         for (auto& r : all_) {
             if (r.parentId == tf::kNoId) continue;
             tf::Id root = r.id;
             for (tf::Id p = r.parentId; p != tf::kNoId;) {
                 root = p;
-                auto pi = idx.find(p);
-                p = pi == idx.end() ? tf::kNoId : accts[pi->second].parentId;
+                auto it = parentOf.find(p);
+                p = it == parentOf.end() ? tf::kNoId : it->second;
             }
             int64_t rb = std::llabs(rootBal[root].cents);
             if (rb > 0) r.share = static_cast<double>(std::llabs(r.balance.cents)) / static_cast<double>(rb);
+            if (r.share >= 0) r.shareTenths = static_cast<int>(std::lround(r.share * 1000.0));
+        }
+        // Direct children of a section are shown to 0.1% and must add up to exactly 100.0%:
+        // round them with the largest-remainder method when they all carry the section's sign.
+        for (auto& root : all_) {
+            if (root.parentId != tf::kNoId || root.balance.isZero()) continue;
+            std::vector<AccountRow*> kidsOf;
+            bool sameSign = true;
+            int64_t sum = 0;
+            for (auto& r : all_)
+                if (r.parentId == root.id) {
+                    kidsOf.push_back(&r);
+                    sum += r.balance.cents;
+                    if (!r.balance.isZero() && ((r.balance.cents < 0) != (root.balance.cents < 0))) sameSign = false;
+                }
+            if (!sameSign || sum != root.balance.cents || kidsOf.empty()) continue;
+            int total = 0;
+            std::vector<std::pair<double, AccountRow*>> rem;
+            for (auto* r : kidsOf) {
+                double exact = r->share * 1000.0;
+                r->shareTenths = static_cast<int>(std::floor(exact));
+                total += r->shareTenths;
+                rem.push_back({exact - std::floor(exact), r});
+            }
+            std::stable_sort(rem.begin(), rem.end(), [](auto& a, auto& b) { return a.first > b.first; });
+            for (size_t k = 0; total < 1000 && k < rem.size(); ++k, ++total) rem[k].second->shareTenths++;
         }
 
         // summary
         summary_ = {};
+        summary_.bs = bs;
         summary_.monthKey = endKey;
-        summary_.year = endKey / 100;
+        summary_.year = bs.fiscalYearStart.year();
         summary_.through = today;
         for (auto& r : all_) {
+            if (r.computed) continue;
             if (r.parentId == tf::kNoId) {
-                if (r.type == tf::AccountType::Asset) { summary_.assets += r.balance; summary_.netWorthChange += r.change; }
-                if (r.type == tf::AccountType::Liability) { summary_.liabilities += r.balance; summary_.netWorthChange += r.change; }
-                if (r.type == tf::AccountType::Income || r.type == tf::AccountType::Expense) {
-                    int64_t ytd = 0;
-                    for (size_t i = 0; i < nm; ++i)
-                        if (months_[i] / 100 == summary_.year) ytd += r.series[i];
-                    (r.type == tf::AccountType::Income ? summary_.incomeYtd : summary_.expenseYtd) += tf::Money(ytd);
-                }
+                if (r.type == tf::AccountType::Asset || r.type == tf::AccountType::Liability) summary_.netWorthChange += r.change;
             } else {
                 summary_.accountCount++;
             }
         }
-        summary_.netWorth = summary_.assets + summary_.liabilities;
 
         if (!initialized_) {
             initialized_ = true;
@@ -505,7 +642,7 @@ public:
 private:
     static constexpr int kMarginX = theme::kPadLarge;
     static constexpr int kHeadH = 32;
-    static constexpr int kRowH = 25;
+    static constexpr int kRowH = 24;
     static constexpr int kSectionGap = 6;
     static constexpr int kIndent = 18;
     static constexpr int kBottomPad = 16;
@@ -632,6 +769,7 @@ private:
         Refresh();
         if (!ctx_.setStatus || ctx_.screenshotMode) return;
         auto& row = *visible_[r];
+        if (row.computed) { ctx_.setStatus(row.name + wxString(L"  \x00B7  ") + row.desc); return; }
         wxString s = row.path;
         int n = ctx_.ledger->splitCount(row.id);
         if (!row.hasChildren()) s += wxString::Format(L"  \x00B7  %d transaction%s", n, n == 1 ? "" : "s");
@@ -894,8 +1032,13 @@ private:
             dc.DrawText(g, x + (10 - gs.x) / 2, y + (kRowH - gs.y) / 2);
         }
         int nx = x + 16;
-        dc.SetFont(theme::font(root ? Font::BodyBold : Font::Body));
-        dc.SetTextForeground(c.text);
+        if (r.computed) {
+            // derived row: italic name with a small "fx"-style marker, never a stored account
+            dc.SetFont(theme::font(Font::Body).Italic());
+        } else {
+            dc.SetFont(theme::font(root ? Font::BodyBold : Font::Body));
+        }
+        dc.SetTextForeground(r.computed ? c.textMuted : c.text);
         int nameW = dc.GetTextExtent(r.name).x;
         int avail = cols.nameR - nx;
         theme::drawTextEllipsized(dc, r.name, nx, ty, avail);
@@ -909,9 +1052,25 @@ private:
             extra = r.descendantCount ? wxString::Format("%d account%s", r.descendantCount, r.descendantCount == 1 ? "" : "s") : wxString();
         else if (!r.desc.empty())
             extra = r.desc;
+        if (root && !isBalanceSheet(r.type))
+            extra += wxString(L"  \x00B7  ") + wxString::Format("%d to date", summary_.year);
         if (!extra.empty() && after < cols.nameR - 24) {
             dc.SetTextForeground(c.textFaint);
             theme::drawTextEllipsized(dc, extra, after, sy, cols.nameR - after);
+            after += dc.GetTextExtent(extra).x + 12;
+        }
+        // Equity proves the books: its total must equal Assets - Liabilities.
+        if (root && r.type == tf::AccountType::Equity && after < cols.nameR - 60) {
+            tf::Money off = summary_.bs.imbalance();
+            wxString badge = off.isZero() ? wxString(L"\x2713  Equals Assets \x2212 Liabilities")
+                                          : wxString(L"Out of balance by ") + theme::money(off);
+            wxSize bsz = dc.GetTextExtent(badge);
+            wxRect pill(after, y + (kRowH - bsz.y - 4) / 2, bsz.x + 14, bsz.y + 4);
+            if (pill.GetRight() < cols.nameR) {
+                theme::fillRoundRect(dc, pill, pill.height / 2, off.isZero() ? c.positiveSoft : c.negativeSoft);
+                dc.SetTextForeground(off.isZero() ? c.positive : c.negative);
+                dc.DrawText(badge, pill.x + 7, pill.y + 2);
+            }
         }
 
         // trend
@@ -943,8 +1102,8 @@ private:
             }
             dc.SetFont(theme::font(Font::Small));
             dc.SetTextForeground(c.textMuted);
-            double pct = r.share * 100.0;
-            wxString ps = pct >= 9.95 ? wxString::Format("%.0f%%", pct) : (pct > 0 && pct < 0.1 ? wxString("<0.1%") : wxString::Format("%.1f%%", pct));
+            wxString ps = r.shareTenths == 0 && r.share > 0 ? wxString("<0.1%")
+                                                            : wxString::Format("%d.%d%%", r.shareTenths / 10, r.shareTenths % 10);
             theme::drawTextRight(dc, ps, cols.shareR, sy);
         }
 
