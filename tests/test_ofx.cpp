@@ -71,3 +71,36 @@ TEST_CASE("cleanBankPayee") {
     CHECK(cleanBankPayee("COMCAST XFINITY 800-266-2278") == "Comcast Xfinity");
     CHECK(cleanBankPayee("ROSE CITY CLIMBING ACH") == "Rose City Climbing");
 }
+
+TEST_CASE("Statement totals tie the implied opening balance to the last reconciled balance") {
+    Ledger l(":memory:");
+    importQifFile(l, kData + "/sample.qif");
+    auto st = parseOfxFile(kData + "/checking_sep.ofx")[0];
+    Id chk = l.findAccount("Assets:Checking")->id;
+    auto t = statementTotals(st);
+    CHECK(t.deposits == Money(693308));
+    CHECK(t.withdrawals == Money(-640482));
+    CHECK(t.net() == Money(52826));
+    REQUIRE(t.closing);
+    REQUIRE(t.opening);
+    CHECK(*t.closing == Money(1482428));
+    CHECK(*t.opening == Money(1429602));
+    // the bank's opening equals what we reconciled through Aug 31
+    CHECK(*t.opening == l.reconciledBalance(chk));
+}
+
+TEST_CASE("OFX never matches a bank item to an already reconciled register split") {
+    Ledger l(":memory:");
+    importQifFile(l, kData + "/sample.qif");
+    Id chk = l.findAccount("Assets:Checking")->id;
+    // Aug 31 payroll (3,465.04) is reconciled; a Sep 2 deposit of the same amount is new money.
+    const std::string ofx =
+        "<OFX><BANKMSGSRSV1><STMTTRNRS><STMTRS><CURDEF>USD<BANKACCTFROM><BANKID>1<ACCTID>5550004417"
+        "<ACCTTYPE>CHECKING</BANKACCTFROM><BANKTRANLIST><DTSTART>20260901<DTEND>20260903"
+        "<STMTTRN><TRNTYPE>CREDIT<DTPOSTED>20260902<TRNAMT>3465.04<FITID>X1<NAME>BONUS DEPOSIT</STMTTRN>"
+        "</BANKTRANLIST></STMTRS></STMTTRNRS></BANKMSGSRSV1></OFX>";
+    auto st = parseOfxText(ofx)[0];
+    auto plan = planOfxImport(l, chk, st);
+    REQUIRE(plan.items.size() == 1);
+    CHECK(plan.items[0].action == OfxAction::New);
+}

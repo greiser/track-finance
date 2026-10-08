@@ -20,6 +20,8 @@
 using theme::colors;
 using theme::Font;
 using Kind = ImportView::Row::Kind;
+using Mark = ImportView::DoneRow::Mark;
+using DoneFilter = ImportView::DoneFilter;
 
 namespace {
 constexpr int kRowH = 28;        // review table row
@@ -28,6 +30,7 @@ constexpr int kSectionH = 30;    // section band ("New 1 ...")
 constexpr int kFooterH = 40;     // totals / footnote
 constexpr int kSummaryH = 90;    // summary strip
 constexpr int kGapY = 14;
+constexpr int kToolH = 48;       // done: filter chips + legend
 
 const wxString kDash = wxString(L"\x2013");
 const wxString kArrow = wxString(L"\x2192");
@@ -56,7 +59,7 @@ const wxFont& capsFont() {
 }
 
 // Hot zones recorded during paint, hit-tested on click / motion.
-enum class Hot { Toggle, Section, Category, Account };
+enum class Hot { Toggle, Section, Category, Account, Filter };
 struct HotZone {
     wxRect r;
     Hot what;
@@ -124,7 +127,34 @@ private:
         }
         return out;
     }
+    bool DoneOfx() const { return view_->GetStage() == ImportView::Stage::Done && view_->Done().account != tf::kNoId; }
+    static bool Passes(const ImportView::DoneRow& r, DoneFilter f) {
+        switch (f) {
+            case DoneFilter::All: return true;
+            case DoneFilter::ThisImport: return r.mark == Mark::Added || r.mark == Mark::Matched;
+            case DoneFilter::Added: return r.mark == Mark::Added;
+            case DoneFilter::NotCleared: return r.mark == Mark::Outstanding || r.mark == Mark::Open;
+        }
+        return true;
+    }
+    // Visible done rows grouped by band (0 after statement, 1 statement, 2 before).
+    std::vector<std::pair<int, std::vector<int>>> DoneBands() const {
+        std::vector<std::pair<int, std::vector<int>>> out;
+        auto& rows = view_->DoneRows();
+        for (int b : {0, 1, 2}) {
+            std::vector<int> idx;
+            for (int i = 0; i < static_cast<int>(rows.size()); ++i)
+                if (rows[i].band == b && Passes(rows[i], view_->GetDoneFilter())) idx.push_back(i);
+            if (!idx.empty()) out.push_back({b, idx});
+        }
+        return out;
+    }
     int ContentHeight() const {
+        if (DoneOfx()) {
+            int h = (theme::kPadLarge - 4) + kSummaryH + kGapY + kToolH + kColHeadH + 16;
+            for (auto& b : DoneBands()) h += kSectionH + static_cast<int>(b.second.size()) * kRowH;
+            return h;
+        }
         if (view_->GetStage() != ImportView::Stage::PreviewOfx) return 400;
         auto secs = Sections();
         int h = (theme::kPadLarge - 4) + kSummaryH + kGapY + kColHeadH + kFooterH + 12;
@@ -168,6 +198,7 @@ private:
             }
             case Hot::Category: view_->PickCategory(hit.item, below); break;
             case Hot::Account: view_->PickAccount(below); break;
+            case Hot::Filter: view_->SetDoneFilter(static_cast<DoneFilter>(hit.item)); break;
         }
     }
 
@@ -194,8 +225,11 @@ private:
         int top = theme::kPadLarge - 4;
         switch (view_->GetStage()) {
             case ImportView::Stage::Empty: PaintEmpty(dc, left, right, top); break;
-            case ImportView::Stage::PreviewQif:
-            case ImportView::Stage::Done: PaintResult(dc, left, right, top); break;
+            case ImportView::Stage::PreviewQif: PaintResult(dc, left, right, top); break;
+            case ImportView::Stage::Done:
+                if (DoneOfx()) PaintDone(dc, left, right, top);
+                else PaintResult(dc, left, right, top);
+                break;
             case ImportView::Stage::PreviewOfx: PaintReview(dc, left, right, top); break;
         }
     }
@@ -462,35 +496,368 @@ private:
             }
         }
 
-        // footer: what happens + totals of included items
+        // footer: the bank's own arithmetic (all statement items) and the tie-out of its opening
+        // balance to what was last reconciled here.
         dc.SetPen(wxPen(c.border));
         dc.DrawLine(card.x, y, card.GetRight(), y);
         int fcy = y + kFooterH / 2;
         dc.SetFont(theme::font(Font::Small));
         int fh = dc.GetTextExtent("Ag").y;
-        dc.SetTextForeground(c.textMuted);
-        auto& p = *view_->Plan();
-        wxString foot = wxString::Format("%s  %s  %s", theme::date(p.stmt.start), kDash, theme::date(p.stmt.end)) + kDot +
-                        "Matched on amount, date within 5 days and check number" + kDot +
-                        "Nothing changes until you import; Ctrl+Z undoes it";
-        theme::drawTextEllipsized(dc, foot, xChk, fcy - fh / 2, xMatch - xChk - 24);
-        // totals: deposits / withdrawals / net, right aligned in amount column
         dc.SetFont(theme::font(Font::Numeric));
         int nh = dc.GetTextExtent("0").y;
         int x = xAmt;
-        auto pair = [&](const wxString& lab, tf::Money m, const wxColour& col, bool bold) {
-            wxString v = amountText(m, bold);
+        auto piece = [&](const wxString& lab, const wxString& v, const wxColour& col, bool bold) {
             const wxFont& vf = theme::font(bold ? Font::NumericBold : Font::Numeric);
             int vw = TextW(dc, v, vf);
             Text(dc, v, x - vw, fcy - nh / 2, vf, col);
-            x -= vw + 6;
+            x -= vw + 5;
             int lw = TextW(dc, lab, theme::font(Font::Small));
             Text(dc, lab, x - lw, fcy - fh / 2, theme::font(Font::Small), c.textMuted);
-            x -= lw + 22;
+            x -= lw + 14;
         };
-        pair("Net", s.deposits + s.withdrawals, c.text, true);
-        pair("Out", s.withdrawals, c.text, false);
-        pair("In", s.deposits, c.positive, false);
+        const auto& bank = s.bank;
+        if (bank.closing) {
+            piece("= Closing", theme::money(*bank.closing), c.text, true);
+            piece(kMinus + " Out", theme::money(bank.withdrawals.abs()), c.text, false);
+            piece("+ In", theme::money(bank.deposits), c.positive, false);
+            piece("Bank: opening", theme::money(*bank.opening), c.text, false);
+        } else {
+            piece("Net", amountText(bank.net(), true), c.text, true);
+            piece(kMinus + " Out", theme::money(bank.withdrawals.abs()), c.text, false);
+            piece("Bank: in", theme::money(bank.deposits), c.positive, false);
+        }
+        wxString tie;
+        wxColour tieCol = c.textMuted;
+        if (bank.opening && s.hasRec) {
+            tf::Money d = *bank.opening - s.recBalance;
+            if (d.isZero()) {
+                tie = wxString(L"\x2713 ") + "Opening equals your balance reconciled through " + theme::date(s.recDate);
+                tieCol = c.positive;
+            } else {
+                tie = "Opening differs from your reconciled balance (" + theme::date(s.recDate) + ") by " + amountText(d);
+                tieCol = c.warning;
+            }
+        } else {
+            tie = "Matched on amount, date within 5 days and check number";
+        }
+        dc.SetFont(theme::font(Font::Small));
+        dc.SetTextForeground(tieCol);
+        theme::drawTextEllipsized(dc, tie, xChk, fcy - fh / 2, x - xChk - 8);
+    }
+
+    // ---- Done: the register after the import ----
+    struct Cell {
+        wxString label, value, sub;
+        wxColour valueCol, subCol;
+    };
+    void PaintStrip(wxDC& dc, const wxRect& r, const std::vector<Cell>& cells, const std::vector<wxString>& ops) {
+        auto& c = colors();
+        theme::fillRoundRect(dc, r, 8, c.surface, c.border);
+        int n = static_cast<int>(cells.size());
+        int cw = r.width / n;
+        for (int i = 0; i < n; ++i) {
+            int x = r.x + i * cw + 24;
+            Text(dc, cells[i].label.Upper(), x, r.y + 16, capsFont(), c.textMuted);
+            Text(dc, cells[i].value, x, r.y + 29, metricFont(), cells[i].valueCol);
+            dc.SetFont(theme::font(Font::Small));
+            dc.SetTextForeground(cells[i].subCol);
+            theme::drawTextEllipsized(dc, cells[i].sub, x, r.y + 64, cw - 40);
+        }
+        for (int i = 1; i < n; ++i) {
+            int dx = r.x + i * cw;
+            dc.SetPen(wxPen(c.border));
+            dc.DrawLine(dx, r.y + 14, dx, r.GetBottom() - 13);
+            if (i - 1 < static_cast<int>(ops.size()) && !ops[i - 1].empty()) {
+                wxRect b(dx - 11, r.y + r.height / 2 - 11, 22, 22);
+                theme::fillRoundRect(dc, b, 11, c.surface, c.borderStrong);
+                dc.SetFont(theme::font(Font::BodyBold));
+                auto e = dc.GetTextExtent(ops[i - 1]);
+                Text(dc, ops[i - 1], b.x + (b.width - e.x) / 2, b.y + (b.height - e.y) / 2 - 1, theme::font(Font::BodyBold), c.textMuted);
+            }
+        }
+    }
+
+    void DrawMark(wxDC& dc, Mark m, int x, int cy, bool dim) {
+        auto& c = colors();
+        dc.SetFont(theme::font(Font::Small));
+        int th = dc.GetTextExtent("Ag").y;
+        auto label = [&](const wxString& t, const wxColour& col) { Text(dc, t, x + 22, cy - th / 2, theme::font(Font::Small), col); };
+        auto checkDot = [&](const wxColour& fill) {
+            theme::fillRoundRect(dc, wxRect(x, cy - 8, 16, 16), 8, fill);
+            dc.SetPen(wxPen(c.accentText, 2));
+            wxPoint pts[3] = {{x + 4, cy}, {x + 7, cy + 3}, {x + 12, cy - 3}};
+            dc.DrawLines(3, pts);
+        };
+        switch (m) {
+            case Mark::Added: {
+                wxString t = "Added";
+                int w = TextW(dc, t, theme::font(Font::SmallBold)) + 14;
+                theme::fillRoundRect(dc, wxRect(x - 2, cy - 10, w, 20), 10, c.accent);
+                dc.SetFont(theme::font(Font::SmallBold));
+                Text(dc, t, x + 5, cy - th / 2, theme::font(Font::SmallBold), c.accentText);
+                break;
+            }
+            case Mark::Matched: checkDot(c.positive); label("Cleared", c.positive); break;
+            case Mark::Cleared: checkDot(theme::blend(c.positive, c.surface, 0.45)); label("Cleared", c.textMuted); break;
+            case Mark::Outstanding:
+                dc.SetPen(wxPen(c.warning, 2));
+                dc.SetBrush(*wxTRANSPARENT_BRUSH);
+                dc.DrawCircle(x + 8, cy, 6);
+                label("Not cleared", c.warning);
+                break;
+            case Mark::Open:
+                dc.SetPen(wxPen(c.borderStrong, 2));
+                dc.SetBrush(*wxTRANSPARENT_BRUSH);
+                dc.DrawCircle(x + 8, cy, 6);
+                label("Uncleared", c.textMuted);
+                break;
+            case Mark::Reconciled: {
+                // small padlock: shackle arc + body
+                wxColour col = dim ? c.textFaint : c.textMuted;
+                dc.SetPen(wxPen(col, 1));
+                dc.SetBrush(*wxTRANSPARENT_BRUSH);
+                dc.DrawRoundedRectangle(x + 4, cy - 8, 8, 9, 3);
+                theme::fillRoundRect(dc, wxRect(x + 2, cy - 3, 12, 10), 2, col);
+                label("Reconciled", c.textFaint);
+                break;
+            }
+        }
+    }
+
+    void PaintDone(wxDC& dc, int left, int right, int top) {
+        auto& c = colors();
+        auto& d = view_->Done();
+        auto& rows = view_->DoneRows();
+
+        // 1. bank-reconciliation strip: opening -> cleared (= bank closing) + not cleared = register
+        std::vector<Cell> cells(4);
+        {
+            Cell& k = cells[0];
+            k.label = "Bank opening";
+            k.value = d.bank.opening ? amountText(*d.bank.opening) : kDash;
+            k.valueCol = c.text;
+            if (d.bank.opening && d.hasRec && (*d.bank.opening - d.recBalance).isZero()) {
+                k.sub = wxString(L"\x2713 ") + "Equals your reconciled balance, " + theme::date(d.recDate);
+                k.subCol = c.positive;
+            } else if (d.bank.opening && d.hasRec) {
+                k.sub = "Reconciled balance is " + amountText(d.recBalance) + " (" + theme::date(d.recDate) + ")";
+                k.subCol = c.warning;
+            } else {
+                k.sub = d.bank.opening ? wxString("Implied by the bank's closing balance") : wxString("Not in the file");
+                k.subCol = c.textMuted;
+            }
+        }
+        {
+            Cell& k = cells[1];
+            k.label = "Cleared balance";
+            k.value = amountText(d.cleared);
+            bool ok = d.bank.closing && (*d.bank.closing - d.cleared).isZero();
+            k.valueCol = ok ? c.positive : c.text;
+            if (ok) {
+                k.sub = wxString(L"\x2713 ") + "Equals the bank's balance on " + theme::date(d.stmtDate);
+                k.subCol = c.positive;
+            } else if (d.bank.closing) {
+                k.sub = "Bank says " + amountText(*d.bank.closing) + ", off by " + amountText(*d.bank.closing - d.cleared);
+                k.subCol = c.warning;
+            } else {
+                k.sub = "Bank and reconciled items";
+                k.subCol = c.textMuted;
+            }
+        }
+        {
+            Cell& k = cells[2];
+            k.label = "Not yet cleared";
+            k.value = amountText(d.notCleared);
+            k.valueCol = d.notClearedCount ? c.warning : c.textFaint;
+            k.sub = d.notClearedWhat;
+            k.subCol = c.textMuted;
+        }
+        {
+            Cell& k = cells[3];
+            k.label = "Register balance";
+            k.value = amountText(d.registerAfter);
+            k.valueCol = c.text;
+            tf::Money delta = d.registerAfter - d.registerBefore;
+            k.sub = "Was " + amountText(d.registerBefore) + (delta.isZero() ? wxString(", unchanged") : ", " + amountText(delta, true) + " added");
+            k.subCol = c.textMuted;
+        }
+        PaintStrip(dc, wxRect(left, top, right - left, kSummaryH), cells, {kArrow, "+", "="});
+
+        // 2. register card
+        auto bands = DoneBands();
+        int ty = top + kSummaryH + kGapY;
+        int bodyH = kToolH + kColHeadH + 8;
+        for (auto& b : bands) bodyH += kSectionH + static_cast<int>(b.second.size()) * kRowH;
+        wxRect card(left, ty, right - left, bodyH);
+        theme::fillRoundRect(dc, card, 8, c.surface, c.border);
+
+        // filter chips (working) + legend
+        int counts[4] = {0, 0, 0, 0};
+        for (auto& r : rows)
+            for (int f = 0; f < 4; ++f) counts[f] += Passes(r, static_cast<DoneFilter>(f));
+        const wxString names[4] = {"All", "This import", "Added", "Not yet cleared"};
+        int cx = card.x + 16, ccy = ty + kToolH / 2;
+        for (int f = 0; f < 4; ++f) {
+            wxString num = wxString::Format("%d", counts[f]);
+            int nw = TextW(dc, names[f], theme::font(Font::BodyBold));
+            int cw2 = TextW(dc, num, theme::font(Font::Small));
+            wxRect chip(cx, ccy - 14, nw + cw2 + 30, 28);
+            bool sel = static_cast<int>(view_->GetDoneFilter()) == f;
+            theme::fillRoundRect(dc, chip, 14, sel ? c.accentSoft : c.surface, sel ? c.accent : c.border);
+            dc.SetFont(theme::font(Font::BodyBold));
+            int th = dc.GetTextExtent("Ag").y;
+            Text(dc, names[f], chip.x + 12, ccy - th / 2, theme::font(sel ? Font::BodyBold : Font::Body), sel ? c.accent : c.text);
+            dc.SetFont(theme::font(Font::Small));
+            int sh = dc.GetTextExtent("0").y;
+            Text(dc, num, chip.x + 18 + nw, ccy - sh / 2, theme::font(Font::Small), sel ? c.accent : c.textMuted);
+            hot_.push_back({chip, Hot::Filter, f});
+            cx = chip.GetRight() + 8;
+        }
+        {
+            // legend, right aligned; same glyphs as the BANK column
+            const Mark ms[4] = {Mark::Added, Mark::Matched, Mark::Outstanding, Mark::Reconciled};
+            const int ws[4] = {64, 82, 104, 96};
+            int lx = card.GetRight() - 16;
+            for (int i = 3; i >= 0; --i) {
+                lx -= ws[i];
+                DrawMark(dc, ms[i], lx, ccy, false);
+                lx -= 12;
+            }
+            Text(dc, "Bank status:", lx - TextW(dc, "Bank status:", theme::font(Font::Small)) - 4,
+                 ccy - dc.GetTextExtent("Ag").y / 2, theme::font(Font::Small), c.textMuted);
+        }
+        dc.SetPen(wxPen(c.border));
+        dc.DrawLine(card.x, ty + kToolH - 1, card.GetRight(), ty + kToolH - 1);
+
+        // columns
+        int xDate = card.x + 24;
+        int xNum = xDate + 92;
+        int xPayee = xNum + 48;
+        int xCat = xPayee + (card.width * 14) / 100;
+        int xMemo = xCat + (card.width * 20) / 100;
+        int xBankL = card.GetRight() - 16 - 100;
+        int xBal = xBankL - 22;
+        int xDep = xBal - 106;
+        int xPay = xDep - 100;
+        int wPayee = xCat - xPayee - 14, wCat = xMemo - xCat - 14, wMemo = xPay - 92 - xMemo;
+        int hy0 = ty + kToolH;
+        int hy = hy0 + (kColHeadH - 12) / 2;
+        auto head = [&](const wxString& t, int x) { Text(dc, t, x, hy, capsFont(), c.textMuted); };
+        head("DATE", xDate);
+        head("NUM", xNum);
+        head("PAYEE", xPayee);
+        head("CATEGORY", xCat);
+        head("MEMO", xMemo);
+        head("BANK", xBankL);
+        dc.SetFont(capsFont());
+        dc.SetTextForeground(c.textMuted);
+        theme::drawTextRight(dc, "PAYMENT", xPay, hy);
+        theme::drawTextRight(dc, "DEPOSIT", xDep, hy);
+        theme::drawTextRight(dc, "BALANCE", xBal, hy);
+        dc.SetPen(wxPen(c.border));
+        dc.DrawLine(card.x, hy0 + kColHeadH - 1, card.GetRight(), hy0 + kColHeadH - 1);
+
+        wxRect vis(CalcUnscrolledPosition(wxPoint(0, 0)), GetClientSize());
+        int y = hy0 + kColHeadH;
+        for (auto& [band, idx] : bands) {
+            wxRect bandR(card.x + 1, y, card.width - 2, kSectionH);
+            dc.SetPen(*wxTRANSPARENT_PEN);
+            dc.SetBrush(wxBrush(c.surfaceAlt));
+            dc.DrawRectangle(bandR);
+            dc.SetPen(wxPen(c.border));
+            dc.DrawLine(card.x, y + kSectionH - 1, card.GetRight(), y + kSectionH - 1);
+            int bcy = y + kSectionH / 2;
+            wxString title, note;
+            if (band == 1) {
+                title = "Statement " + theme::date(d.start) + " " + kDash + " " + theme::date(d.end);
+                int fromBank = 0, open = 0;
+                for (int i : idx) {
+                    fromBank += rows[i].mark == Mark::Added || rows[i].mark == Mark::Matched;
+                    open += rows[i].mark == Mark::Outstanding;
+                }
+                note = wxString::Format("%d cleared by this file", fromBank) +
+                       (open ? wxString::Format(", %d not on the statement", open) : wxString());
+            } else if (band == 2) {
+                title = "Before this statement";
+                note = d.hasRec ? "Reconciled through " + theme::date(d.recDate) : wxString();
+            } else {
+                title = "After the statement";
+                note = "Not covered by this file";
+            }
+            dc.SetFont(theme::font(Font::BodyBold));
+            int th = dc.GetTextExtent(title).y;
+            Text(dc, title, xDate, bcy - th / 2, theme::font(Font::BodyBold), c.text);
+            int tx = xDate + TextW(dc, title, theme::font(Font::BodyBold)) + 14;
+            dc.SetFont(theme::font(Font::Small));
+            int nh2 = dc.GetTextExtent(note).y;
+            dc.SetTextForeground(c.textMuted);
+            theme::drawTextEllipsized(dc, note, tx, bcy - nh2 / 2, xPay - 120 - tx);
+            // band totals of the rows shown: payments / deposits, and the balance at the band's end
+            tf::Money pay, dep;
+            for (int i : idx) (rows[i].r.amount.cents < 0 ? pay : dep) += rows[i].r.amount;
+            dc.SetFont(theme::font(Font::NumericBold));
+            int sh = dc.GetTextExtent("0").y;
+            dc.SetTextForeground(c.text);
+            if (band != 2) {
+                theme::drawTextRight(dc, theme::money(pay.abs()), xPay, bcy - sh / 2);
+                theme::drawTextRight(dc, theme::money(dep), xDep, bcy - sh / 2);
+            }
+            if (view_->GetDoneFilter() == DoneFilter::All) theme::drawTextRight(dc, theme::money(rows[idx.front()].r.balance), xBal, bcy - sh / 2);
+            y += kSectionH;
+
+            for (size_t n = 0; n < idx.size(); ++n, y += kRowH) {
+                int i = idx[n];
+                if (y + kRowH < vis.y || y > vis.GetBottom()) continue;
+                auto& dr = rows[i];
+                auto& r = dr.r;
+                wxRect rr(card.x + 1, y, card.width - 2, kRowH);
+                rowRects_.push_back({rr, i});
+                bool added = dr.mark == Mark::Added;
+                bool old = dr.mark == Mark::Reconciled;
+                if (added || hoverRow_ == i) {
+                    dc.SetPen(*wxTRANSPARENT_PEN);
+                    dc.SetBrush(wxBrush(hoverRow_ == i ? c.rowHover : theme::blend(c.accentSoft, c.surface, 0.35)));
+                    dc.DrawRectangle(rr);
+                }
+                if (added) {
+                    dc.SetBrush(wxBrush(c.accent));
+                    dc.DrawRectangle(card.x + 1, y, 3, kRowH);
+                }
+                if (n > 0) {
+                    dc.SetPen(wxPen(theme::blend(c.border, c.surface, 0.4)));
+                    dc.DrawLine(xDate, y, card.GetRight() - 1, y);
+                }
+                wxColour txt = old ? c.textMuted : c.text;
+                wxColour mut = old ? c.textFaint : c.textMuted;
+                int cy = y + kRowH / 2;
+                const wxFont& body = theme::font(Font::Body);
+                dc.SetFont(body);
+                int ry = cy - dc.GetTextExtent("Ag").y / 2;
+                Text(dc, theme::date(r.date), xDate, ry, body, mut);
+                Text(dc, theme::u8(r.num), xNum, ry, body, mut);
+                dc.SetFont(added ? theme::font(Font::BodyBold) : body);
+                dc.SetTextForeground(txt);
+                theme::drawTextEllipsized(dc, theme::u8(r.payee), xPayee, ry, wPayee);
+                dc.SetFont(body);
+                dc.SetTextForeground(old ? c.textFaint : c.textMuted);
+                theme::drawTextEllipsized(dc, dr.category, xCat, ry, wCat);
+                theme::drawTextEllipsized(dc, theme::u8(r.memo), xMemo, ry, wMemo);
+                dc.SetFont(theme::font(added ? Font::NumericBold : Font::Numeric));
+                if (r.amount.cents < 0) {
+                    dc.SetTextForeground(txt);
+                    theme::drawTextRight(dc, theme::money(r.amount.abs()), xPay, ry);
+                } else {
+                    dc.SetTextForeground(old ? c.textMuted : c.positive);
+                    theme::drawTextRight(dc, theme::money(r.amount), xDep, ry);
+                }
+                {
+                    dc.SetFont(theme::font(Font::Numeric));
+                    dc.SetTextForeground(r.balance.cents < 0 ? c.negative : (old ? c.textMuted : c.text));
+                    theme::drawTextRight(dc, amountText(r.balance), xBal, ry);
+                }
+                DrawMark(dc, dr.mark, xBankL, cy, old);
+            }
+        }
     }
 
     ImportView* view_;
@@ -520,9 +887,12 @@ ImportView::ImportView(wxWindow* parent, AppContext& ctx) : ViewBase(parent, ctx
     choose_->onClick = [this] { ChooseFile(); };
     import_ = new FlatButton(header_, "Import", ButtonStyle::Primary);
     import_->onClick = [this] { DoImport(); };
+    undo_ = new FlatButton(header_, "Undo import", ButtonStyle::Secondary);
+    undo_->onClick = [this] { UndoImport(); };
     reconcile_ = new FlatButton(header_, "Reconcile now", ButtonStyle::Primary);
     reconcile_->onClick = [this] { ctx_.navigate(NavRequest{ViewId::Reconcile, lastAccount_}); };
     header_->Right()->Add(choose_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
+    header_->Right()->Add(undo_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
     header_->Right()->Add(import_, 0, wxALIGN_CENTER_VERTICAL);
     header_->Right()->Add(reconcile_, 0, wxALIGN_CENTER_VERTICAL);
     s->Add(header_, 0, wxEXPAND);
@@ -544,6 +914,17 @@ ImportView::ImportView(wxWindow* parent, AppContext& ctx) : ViewBase(parent, ctx
 
 void ImportView::Reload() {
     if (stage_ == Stage::PreviewOfx && plan_) Replan(plan_->accountId);
+    if (stage_ == Stage::Done && done_.account != tf::kNoId) {
+        // undone from the Edit menu: the bank ids are gone, so show the review again
+        bool any = false;
+        for (auto* v : {&done_.addedFitids, &done_.matchedFitids})
+            for (auto& f : *v) any = any || ctx_.ledger->findSplitByFitid(done_.account, f).has_value();
+        if (!any && !(done_.addedFitids.empty() && done_.matchedFitids.empty())) {
+            LoadFile(path_);
+            return;
+        }
+        BuildDone();
+    }
     UpdateChrome();
 }
 
@@ -589,6 +970,8 @@ void ImportView::BuildModel() {
         }
     }
 
+    sum_.bank = tf::statementTotals(st);
+    sum_.hasRec = LastReconciled(acct, sum_.recDate, sum_.recBalance);
     sum_.stmtDate = st.ledgerBalanceDate.valid() ? st.ledgerBalanceDate : st.end;
     if (st.ledgerBalance) {
         sum_.hasStmtBalance = true;
@@ -655,7 +1038,7 @@ void ImportView::BuildModel() {
                     std::vector<tf::Id> others;
                     for (auto& sp : t->splits)
                         if (sp.accountId != acct) others.push_back(sp.accountId);
-                    r.category = others.size() == 1 ? CategoryLabel(others[0]) : wxString::Format("Split (%d)", static_cast<int>(others.size()));
+                    r.category = TxnCategoryLabel(*t, acct);
                     wxString how;
                     int dist = 1 << 20;
                     for (tf::Date d : {it.src.posted, it.src.user})
@@ -698,7 +1081,7 @@ void ImportView::BuildModel() {
                 std::vector<tf::Id> others;
                 for (auto& sp : t->splits)
                     if (sp.accountId != acct) others.push_back(sp.accountId);
-                r.category = others.size() == 1 ? CategoryLabel(others[0]) : wxString::Format("Split (%d)", static_cast<int>(others.size()));
+                r.category = TxnCategoryLabel(*t, acct);
             }
             std::string num = q.str(3);
             r.bank = kDash;
@@ -710,6 +1093,107 @@ void ImportView::BuildModel() {
             rows_.push_back(r);
         }
     }
+}
+
+wxString ImportView::TxnCategoryLabel(const tf::Transaction& t, tf::Id account) const {
+    std::vector<const tf::Split*> others;
+    for (auto& sp : t.splits)
+        if (sp.accountId != account) others.push_back(&sp);
+    if (others.empty()) return {};
+    if (others.size() == 1) return CategoryLabel(others[0]->accountId);
+    const tf::Split* big = others[0];
+    for (auto* sp : others)
+        if (sp->amount.abs().cents > big->amount.abs().cents) big = sp;
+    bool restOpposite = true;
+    for (auto* sp : others)
+        if (sp != big && (sp->amount.cents > 0) == (big->amount.cents > 0)) restOpposite = false;
+    auto* a = ctx_.ledger->account(big->accountId);
+    wxString leaf = a ? theme::u8(a->name) : wxString("?");
+    int rest = static_cast<int>(others.size()) - 1;
+    // payroll: gross pay to Income, withholdings and premiums against it
+    if (a && a->type == tf::AccountType::Income && restOpposite)
+        return leaf + " " + theme::money(big->amount.abs()) + wxString::Format(" gross, %d deductions", rest);
+    return "Split: " + leaf + wxString::Format(" + %d more", rest);
+}
+
+bool ImportView::LastReconciled(tf::Id account, tf::Date& date, tf::Money& bal) const {
+    if (account == tf::kNoId) return false;
+    auto& L = *ctx_.ledger;
+    if (auto lr = L.lastReconciliation(account)) {
+        date = lr->first;
+        bal = L.reconciledBalance(account);
+        return true;
+    }
+    auto q = L.db().prepare("SELECT COALESCE(MAX(t.date),0) FROM splits s JOIN transactions t ON t.id=s.txn_id WHERE s.account_id=? AND s.state='y'");
+    q.bind(1, account);
+    if (!q.step() || q.i32(0) == 0) return false;
+    date = tf::Date(q.i32(0));
+    bal = L.reconciledBalance(account);
+    return true;
+}
+
+void ImportView::BuildDone() {
+    doneRows_.clear();
+    auto& L = *ctx_.ledger;
+    const tf::Id acct = done_.account;
+    if (acct == tf::kNoId) return;
+    if (auto a = L.account(acct)) done_.accountName = theme::u8(a->name);
+    auto txnOf = [&](const std::string& fitid) -> tf::Id {
+        auto sid = L.findSplitByFitid(acct, fitid);
+        if (!sid) return tf::kNoId;
+        auto q = L.db().prepare("SELECT txn_id FROM splits WHERE id=?");
+        q.bind(1, *sid);
+        return q.step() ? q.i64(0) : tf::kNoId;
+    };
+    std::set<tf::Id> added, matched;
+    for (auto& f : done_.addedFitids)
+        if (tf::Id t = txnOf(f); t != tf::kNoId) added.insert(t);
+    for (auto& f : done_.matchedFitids)
+        if (tf::Id t = txnOf(f); t != tf::kNoId) matched.insert(t);
+    done_.hasRec = LastReconciled(acct, done_.recDate, done_.recBalance);
+    const int through = done_.stmtDate.valid() ? done_.stmtDate.ymd : 99991231;
+    done_.cleared = tf::Money();
+    done_.notCleared = tf::Money();
+    done_.notClearedCount = 0;
+    done_.notClearedWhat.clear();
+    auto rows = L.registerRows(acct);
+    for (auto& r : rows) {
+        DoneRow d;
+        d.r = r;
+        d.band = (done_.end.valid() && r.date.ymd > done_.end.ymd) ? 0 : (done_.start.valid() && r.date.ymd >= done_.start.ymd) ? 1 : 2;
+        bool clearedThrough = r.state == tf::ClearState::Reconciled || (r.state == tf::ClearState::Cleared && r.date.ymd <= through);
+        if (added.count(r.txnId)) d.mark = DoneRow::Mark::Added;
+        else if (matched.count(r.txnId)) d.mark = DoneRow::Mark::Matched;
+        else if (r.state == tf::ClearState::Reconciled) d.mark = DoneRow::Mark::Reconciled;
+        else if (r.state == tf::ClearState::Cleared) d.mark = DoneRow::Mark::Cleared;
+        else d.mark = r.date.ymd <= through ? DoneRow::Mark::Outstanding : DoneRow::Mark::Open;
+        if (clearedThrough) {
+            done_.cleared += r.amount;
+        } else {
+            done_.notCleared += r.amount;
+            if (++done_.notClearedCount == 1)
+                done_.notClearedWhat = (r.num.empty() ? wxString() : "#" + theme::u8(r.num) + " ") + theme::u8(r.payee) + ", " +
+                                       theme::date(r.date);
+        }
+        if (r.counterId != tf::kNoId) d.category = CategoryLabel(r.counterId);
+        else if (auto t = L.transaction(r.txnId)) d.category = TxnCategoryLabel(*t, acct);
+        doneRows_.push_back(std::move(d));
+    }
+    if (done_.notClearedCount > 1) done_.notClearedWhat = wxString::Format("%d register items not yet cleared", done_.notClearedCount);
+    else if (done_.notClearedCount == 0) done_.notClearedWhat = "Every register item has cleared";
+    std::reverse(doneRows_.begin(), doneRows_.end());  // newest first
+    done_.registerAfter = L.balance(acct, std::nullopt, false);
+}
+
+void ImportView::SetDoneFilter(DoneFilter f) {
+    doneFilter_ = f;
+    canvas_->Update();
+}
+
+void ImportView::UndoImport() {
+    if (stage_ != Stage::Done || !ctx_.cmds->canUndo() || ctx_.cmds->undoLabel().rfind("Import ", 0) != 0) return;
+    ctx_.cmds->undo();
+    if (stage_ == Stage::Done) LoadFile(path_);  // back to the review of the same file
 }
 
 void ImportView::ChooseFile() {
@@ -852,13 +1336,32 @@ void ImportView::DoImport() {
     if (stage_ == Stage::PreviewOfx && plan_) {
         tf::OfxPlan plan = *plan_;
         tf::OfxApplyResult res;
+        const tf::Money before = ctx_.ledger->balance(plan.accountId, std::nullopt, false);
         ctx_.run(tf::makeSnapshot("Import " + theme::s8(wxFileName(path_).GetFullName()),
                                   [&](tf::Ledger& l) { res = tf::applyOfxImport(l, plan); }));
         lastAccount_ = plan.accountId;
+        done_ = DoneInfo{};
+        done_.account = plan.accountId;
+        done_.file = wxFileName(path_).GetFullName();
+        done_.added = res.added;
+        done_.matched = res.matched;
+        done_.duplicates = res.duplicates;
+        done_.start = plan.stmt.start;
+        done_.end = plan.stmt.end;
+        done_.stmtDate = plan.stmt.ledgerBalanceDate.valid() ? plan.stmt.ledgerBalanceDate : plan.stmt.end;
+        done_.bank = tf::statementTotals(plan.stmt);
+        done_.registerBefore = before;
+        for (auto& it : plan.items) {
+            if (!it.include || it.src.fitid.empty()) continue;
+            if (it.action == tf::OfxAction::New) done_.addedFitids.push_back(it.src.fitid);
+            else if (it.action == tf::OfxAction::Match) done_.matchedFitids.push_back(it.src.fitid);
+        }
+        doneFilter_ = DoneFilter::All;
         auto a = ctx_.ledger->account(lastAccount_);
         result_ = wxString::Format("%d added, %d matched to existing, %d duplicates skipped into ", res.added, res.matched, res.duplicates) +
-                  (a ? theme::u8(a->name) : wxString()) + ". Next: reconcile against the statement balance.";
+                  (a ? theme::u8(a->name) : wxString()) + ".";
         stage_ = Stage::Done;
+        BuildDone();
         plan_.reset();
     } else if (stage_ == Stage::PreviewQif) {
         tf::QifImportResult res;
@@ -867,6 +1370,8 @@ void ImportView::DoImport() {
         result_ = wxString::Format("%d transactions created (%d transfers paired), %d accounts, %d categories.", res.transactionsCreated,
                                    res.transfersPaired, res.accountsCreated, res.categoriesCreated);
         lastAccount_ = tf::kNoId;
+        done_ = DoneInfo{};
+        doneRows_.clear();
         stage_ = Stage::Done;
     }
     UpdateChrome();
@@ -876,11 +1381,21 @@ void ImportView::UpdateChrome() {
     bool ofx = stage_ == Stage::PreviewOfx;
     BuildModel();
     import_->Show(ofx || stage_ == Stage::PreviewQif);
-    reconcile_->Show(stage_ == Stage::Done && lastAccount_ != tf::kNoId);
+    bool ofxDone = stage_ == Stage::Done && done_.account != tf::kNoId;
+    reconcile_->Show(ofxDone);
+    undo_->Show(ofxDone);
+    undo_->SetEnabledLook(ofxDone && ctx_.cmds->canUndo() && ctx_.cmds->undoLabel().rfind("Import ", 0) == 0);
+    choose_->Show(!ofxDone);
     choose_->SetLabelText(stage_ == Stage::Empty ? "Choose file..." : "Choose another file...");
     if (ofx && plan_) {
         int n = IncludedCount();
-        import_->SetLabelText(n == 1 ? wxString("Import 1 transaction") : wxString::Format("Import %d transactions", n));
+        // say exactly what happens: new items are added, matched ones are only marked cleared
+        int add = sum_.newIncluded, clr = sum_.matchIncluded;
+        wxString lab = "Import";
+        if (add && clr) lab = wxString::Format("Import: add %d, clear %d", add, clr);
+        else if (add) lab = wxString::Format("Import: add %d", add);
+        else if (clr) lab = wxString::Format("Import: clear %d", clr);
+        import_->SetLabelText(lab);
         import_->SetEnabledLook(n > 0);
         auto& st = plan_->stmt;
         header_->SetTitle("Review " + wxFileName(path_).GetFullName());
@@ -893,6 +1408,11 @@ void ImportView::UpdateChrome() {
         import_->SetEnabledLook(true);
         header_->SetTitle("Import " + wxFileName(path_).GetFullName());
         header_->SetSubtitle("Quicken Interchange Format");
+    } else if (ofxDone) {
+        header_->SetTitle(done_.accountName);
+        header_->SetSubtitle("Imported " + done_.file + kDot + wxString::Format("%d added", done_.added) + kDot +
+                             wxString::Format("%d matched and marked cleared", done_.matched) + kDot +
+                             wxString::Format("%d duplicates skipped", done_.duplicates) + kDot + "Undo or Ctrl+Z reverts all of it");
     } else if (stage_ == Stage::Done) {
         header_->SetTitle("Import complete");
         header_->SetSubtitle(wxFileName(path_).GetFullName());
