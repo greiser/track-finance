@@ -2,7 +2,12 @@
 
 #include <wx/dcbuffer.h>
 
+#include <algorithm>
+#include <wx/menu.h>
+
+#include "AccountDialogs.h"
 #include "Theme.h"
+#include "Widgets.h"
 
 using theme::colors;
 
@@ -25,13 +30,127 @@ NavSidebar::NavSidebar(wxWindow* parent, AppContext& ctx)
     Bind(wxEVT_LEAVE_WINDOW, [this](wxMouseEvent&) { hover_ = -1; Refresh(); });
     Bind(wxEVT_LEFT_DOWN, [this](wxMouseEvent& e) {
         int h = HitTest(e.GetPosition());
-        if (h < 0 || !onNavigate) return;
-        auto& it = items_[h];
-        NavRequest r;
-        r.view = it.view;
-        r.accountId = it.accountId;
-        onNavigate(r);
+        if (h >= 0) Activate(h);
     });
+    Bind(wxEVT_RIGHT_DOWN, [this](wxMouseEvent& e) {
+        int h = HitTest(e.GetPosition());
+        ShowMenu(h, e.GetPosition());
+    });
+    Bind(wxEVT_SET_FOCUS, [this](wxFocusEvent& e) {
+        if (focus_ < 0 || focus_ >= static_cast<int>(items_.size()) || !Interactive(focus_)) {
+            auto ii = InteractiveItems();
+            focus_ = ii.empty() ? -1 : ii.front();
+        }
+        Refresh();
+        e.Skip();
+    });
+    Bind(wxEVT_KILL_FOCUS, [this](wxFocusEvent& e) { Refresh(); e.Skip(); });
+    Bind(wxEVT_KEY_DOWN, [this](wxKeyEvent& e) {
+        auto ii = InteractiveItems();
+        if (ii.empty()) { e.Skip(); return; }
+        auto pos = std::find(ii.begin(), ii.end(), focus_);
+        int k = static_cast<int>(pos - ii.begin());
+        if (pos == ii.end()) k = -1;
+        int n = static_cast<int>(ii.size());
+        switch (e.GetKeyCode()) {
+            case WXK_DOWN: focus_ = ii[std::min(n - 1, k + 1)]; Refresh(); return;
+            case WXK_UP: focus_ = ii[std::max(0, k - 1)]; Refresh(); return;
+            case WXK_HOME: focus_ = ii.front(); Refresh(); return;
+            case WXK_END: focus_ = ii.back(); Refresh(); return;
+            case WXK_RETURN:
+            case WXK_NUMPAD_ENTER:
+            case WXK_SPACE:
+                if (focus_ >= 0) Activate(focus_);
+                return;
+            case WXK_WINDOWS_MENU:
+                if (focus_ >= 0) ShowMenu(focus_, items_[focus_].rect.GetBottomLeft());
+                return;
+            case WXK_TAB:
+                if (auto* next = GetNextSibling()) next->SetFocus();
+                return;
+            default:
+                if (e.GetKeyCode() == WXK_F10 && e.ShiftDown() && focus_ >= 0) {
+                    ShowMenu(focus_, items_[focus_].rect.GetBottomLeft());
+                    return;
+                }
+                e.Skip();
+        }
+    });
+
+    auto* acc = new SimpleAccessible(this);
+    acc->count = [this] { return static_cast<int>(InteractiveItems().size()); };
+    auto itemOf = [this](int id) -> const Item* {
+        auto ii = InteractiveItems();
+        return id >= 1 && id <= static_cast<int>(ii.size()) ? &items_[ii[id - 1]] : nullptr;
+    };
+    acc->name = [this, itemOf](int id) {
+        if (id == 0) return wxString("Navigation");
+        const Item* it = itemOf(id);
+        if (!it) return wxString();
+        if (it->kind == Item::Account) return it->label + ", " + theme::money(it->balance);
+        return it->label;
+    };
+    acc->role = [itemOf](int id) {
+        if (id == 0) return wxROLE_SYSTEM_PANE;
+        const Item* it = itemOf(id);
+        return it && it->kind == Item::Action ? wxROLE_SYSTEM_PUSHBUTTON : wxROLE_SYSTEM_LINK;
+    };
+    acc->rect = [itemOf](int id) { const Item* it = itemOf(id); return it ? it->rect : wxRect(); };
+    acc->action = [this](int id) {
+        auto ii = InteractiveItems();
+        if (id >= 1 && id <= static_cast<int>(ii.size())) Activate(ii[id - 1]);
+    };
+    acc->actionName = [itemOf](int id) {
+        const Item* it = itemOf(id);
+        return it && it->kind == Item::Action ? wxString("Press") : wxString("Open");
+    };
+    acc->focusedChild = [this] {
+        auto ii = InteractiveItems();
+        auto pos = std::find(ii.begin(), ii.end(), focus_);
+        return pos == ii.end() ? 0 : static_cast<int>(pos - ii.begin()) + 1;
+    };
+    SetAccessible(acc);
+}
+
+bool NavSidebar::Interactive(int i) const {
+    auto k = items_[i].kind;
+    return k == Item::Nav || k == Item::Account || k == Item::Action;
+}
+
+std::vector<int> NavSidebar::InteractiveItems() const {
+    std::vector<int> out;
+    for (int i = 0; i < static_cast<int>(items_.size()); ++i)
+        if (Interactive(i)) out.push_back(i);
+    return out;
+}
+
+void NavSidebar::Activate(int i) {
+    if (i < 0 || i >= static_cast<int>(items_.size())) return;
+    focus_ = i;
+    auto it = items_[i];
+    if (it.kind == Item::Action) {
+        acctui::NewAccount(this, ctx_);
+        return;
+    }
+    if (!onNavigate) return;
+    NavRequest r;
+    r.view = it.view;
+    r.accountId = it.accountId;
+    onNavigate(r);
+}
+
+void NavSidebar::ShowMenu(int i, const wxPoint& pt) {
+    enum { kOpen = 1, kAcct = 100 };
+    tf::Id id = (i >= 0 && items_[i].kind == Item::Account) ? items_[i].accountId : tf::kNoId;
+    wxMenu m;
+    if (id != tf::kNoId) {
+        m.Append(kOpen, "&Open register");
+        m.AppendSeparator();
+    }
+    acctui::AppendAccountItems(m, ctx_, id, kAcct);
+    int choice = GetPopupMenuSelectionFromUser(m, pt);
+    if (choice == kOpen) Activate(i);
+    else acctui::HandleAccountItem(choice, this, ctx_, id, kAcct);
 }
 
 void NavSidebar::Reload() {
@@ -43,18 +162,26 @@ void NavSidebar::Reload() {
     items_.push_back({Item::Section, "ACCOUNTS"});
     auto bal = ctx_.ledger->allBalances();
     tf::Money total;
+    int shownAccounts = 0;
     for (auto& a : ctx_.ledger->accounts()) {
         if (a.hidden || a.placeholder) continue;
         if (a.type != tf::AccountType::Asset && a.type != tf::AccountType::Liability) continue;
-        if (a.kind == tf::AccountKind::Generic && ctx_.ledger->splitCount(a.id) == 0) continue;
+        // empty generic groups (e.g. created by an import) are not destinations; an empty generic
+        // leaf (a property just added) is
+        if (a.kind == tf::AccountKind::Generic && ctx_.ledger->splitCount(a.id) == 0 && !ctx_.ledger->children(a.id).empty()) continue;
+        if (a.parentId == tf::kNoId) continue;
+        ++shownAccounts;
         Item it{Item::Account, theme::u8(a.name), {}, ViewId::Register, a.id};
         it.balance = bal[a.id];  // raw: liabilities show negative (owed), like a bank app
         total += it.balance;
         items_.push_back(it);
     }
+    if (shownAccounts == 0) items_.push_back({Item::Note, "No accounts yet"});
     Item t{Item::Total, "Net worth"};
     t.balance = total;
     items_.push_back(t);
+    items_.push_back({Item::Action, "Add account", wxString(static_cast<wchar_t>(0xE710))});
+    if (focus_ >= static_cast<int>(items_.size())) focus_ = -1;
     Layout_();
     Refresh();
 }
@@ -74,13 +201,15 @@ void NavSidebar::Layout_() {
             case Item::Section: y += 14; it.rect = wxRect(16, y, w - 32, 24); y += 26; break;
             case Item::Account: it.rect = wxRect(8, y, w - 16, 32); y += 32; break;
             case Item::Total: y += 6; it.rect = wxRect(8, y, w - 16, 34); y += 34; break;
+            case Item::Action: y += 2; it.rect = wxRect(8, y, w - 16, 32); y += 32; break;
+            case Item::Note: it.rect = wxRect(8, y, w - 16, 28); y += 28; break;
         }
     }
 }
 
 int NavSidebar::HitTest(const wxPoint& p) const {
     for (size_t i = 0; i < items_.size(); ++i)
-        if ((items_[i].kind == Item::Nav || items_[i].kind == Item::Account) && items_[i].rect.Contains(p)) return static_cast<int>(i);
+        if (Interactive(static_cast<int>(i)) && items_[i].rect.Contains(p)) return static_cast<int>(i);
     return -1;
 }
 
@@ -135,6 +264,21 @@ void NavSidebar::OnPaint(wxPaintEvent&) {
                 theme::drawTextRight(dc, amt, it.rect.GetRight() - 10, it.rect.y + 7);
                 break;
             }
+            case Item::Action: {
+                bool lit = hov || (HasFocus() && theme::focusRings() && static_cast<int>(i) == focus_);
+                dc.SetFont(theme::fontAt(theme::Font::Icon, 9));
+                dc.SetTextForeground(lit ? c.sidebarText : c.sidebarMuted);
+                auto gsz = dc.GetTextExtent(it.glyph);
+                dc.DrawText(it.glyph, it.rect.x + 12 + (16 - gsz.x) / 2, it.rect.y + (it.rect.height - gsz.y) / 2);
+                dc.SetFont(theme::font(theme::Font::Body));
+                dc.DrawText(it.label, it.rect.x + 36, it.rect.y + 7);
+                break;
+            }
+            case Item::Note:
+                dc.SetFont(theme::font(theme::Font::Small));
+                dc.SetTextForeground(c.sidebarMuted);
+                dc.DrawText(it.label, it.rect.x + 12, it.rect.y + 6);
+                break;
             case Item::Total: {
                 dc.SetPen(wxPen(c.sidebarHover));
                 dc.DrawLine(it.rect.x + 8, it.rect.y, it.rect.GetRight() - 8, it.rect.y);
@@ -146,6 +290,12 @@ void NavSidebar::OnPaint(wxPaintEvent&) {
                 break;
             }
         }
+    }
+    // keyboard focus ring
+    if (HasFocus() && theme::focusRings() && focus_ >= 0 && focus_ < static_cast<int>(items_.size())) {
+        wxRect r = items_[focus_].rect;
+        theme::fillRoundRect(dc, r, theme::kRadius, wxTransparentColour, c.accent);
+        // (fillRoundRect with a transparent fill draws just the outline)
     }
     // footer: file name
     dc.SetFont(theme::font(theme::Font::Small));

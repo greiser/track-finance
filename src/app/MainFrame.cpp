@@ -1,11 +1,14 @@
 #include "MainFrame.h"
 
 #include <wx/filedlg.h>
+#include <wx/filefn.h>
+#include <wx/log.h>
 #include <wx/menu.h>
 #include <wx/msgdlg.h>
 #include <wx/sizer.h>
 #include <wx/statusbr.h>
 
+#include "AccountDialogs.h"
 #include "NavSidebar.h"
 #include "Theme.h"
 #include "views/AccountsView.h"
@@ -24,6 +27,10 @@ enum MenuIds {
     ID_VIEW_ACCOUNTS,
     ID_VIEW_REGISTER,
     ID_VIEW_IMPORT,
+    ID_ACCT_NEW,
+    ID_ACCT_EDIT,
+    ID_ACCT_CLOSE,
+    ID_ACCT_DELETE,
 };
 }
 
@@ -70,6 +77,11 @@ void MainFrame::BuildMenu() {
     file->Append(wxID_NEW, "&New Book...\tCtrl+N");
     file->Append(wxID_OPEN, "&Open Book...\tCtrl+O");
     file->AppendSeparator();
+    file->Append(ID_ACCT_NEW, "New &Account...\tCtrl+Shift+N");
+    file->Append(ID_ACCT_EDIT, "&Edit Account...\tF2");
+    file->Append(ID_ACCT_CLOSE, "&Close or Reopen Account...");
+    file->Append(ID_ACCT_DELETE, "&Delete Account...");
+    file->AppendSeparator();
     file->Append(ID_IMPORT, "&Import Statement or QIF...\tCtrl+I");
     file->Append(ID_RECONCILE, "&Reconcile Account...\tCtrl+R");
     file->AppendSeparator();
@@ -97,8 +109,42 @@ void MainFrame::BuildMenu() {
         NavRequest r{ViewId::Reconcile, currentAccount_};
         NavigateTo(r);
     }, ID_RECONCILE);
-    Bind(wxEVT_MENU, [this](wxCommandEvent&) { ctx_.cmds->undo(); }, wxID_UNDO);
-    Bind(wxEVT_MENU, [this](wxCommandEvent&) { ctx_.cmds->redo(); }, wxID_REDO);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) {
+        tf::Id sel = SelectedAccount();
+        auto* a = ctx_.ledger->account(sel);
+        bool group = a && CurrentView() == View(ViewId::Accounts) && (!ctx_.ledger->children(sel).empty() || a->parentId == tf::kNoId);
+        acctui::NewAccount(this, ctx_, group ? sel : tf::kNoId);
+    }, ID_ACCT_NEW);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { acctui::EditAccount(this, ctx_, SelectedAccount()); }, ID_ACCT_EDIT);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) {
+        tf::Id id = SelectedAccount();
+        auto* a = ctx_.ledger->account(id);
+        if (a && a->hidden) acctui::ReopenAccount(this, ctx_, id);
+        else acctui::CloseAccount(this, ctx_, id);
+    }, ID_ACCT_CLOSE);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { acctui::DeleteAccount(this, ctx_, SelectedAccount()); }, ID_ACCT_DELETE);
+    auto acctUi = [this](wxUpdateUIEvent& e) {
+        tf::Id id = SelectedAccount();
+        auto* a = ctx_.ledger->account(id);
+        e.Enable(a != nullptr && (e.GetId() == ID_ACCT_EDIT || a->parentId != tf::kNoId));
+        if (e.GetId() == ID_ACCT_EDIT) e.SetText(a ? "&Edit " + theme::u8(a->name) + "...\tF2" : wxString("&Edit Account...\tF2"));
+        if (e.GetId() == ID_ACCT_CLOSE)
+            e.SetText(a ? (a->hidden ? "Re&open " : "&Close ") + theme::u8(a->name) + (a->hidden ? "" : "...") : wxString("&Close Account..."));
+        if (e.GetId() == ID_ACCT_DELETE) e.SetText(a ? "&Delete " + theme::u8(a->name) + "..." : wxString("&Delete Account..."));
+    };
+    for (int id : {ID_ACCT_EDIT, ID_ACCT_CLOSE, ID_ACCT_DELETE}) Bind(wxEVT_UPDATE_UI, acctUi, id);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) {
+        if (!ctx_.cmds->canUndo()) return;
+        wxString lbl = theme::u8(ctx_.cmds->undoLabel());
+        ctx_.cmds->undo();
+        SetStatusText(wxString::Format(L"Undid “%s”.  Ctrl+Y redoes it.", lbl), 0);
+    }, wxID_UNDO);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) {
+        if (!ctx_.cmds->canRedo()) return;
+        wxString lbl = theme::u8(ctx_.cmds->redoLabel());
+        ctx_.cmds->redo();
+        SetStatusText(wxString::Format(L"Redid “%s”.  Ctrl+Z undoes it.", lbl), 0);
+    }, wxID_REDO);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) {
         e.Enable(ctx_.cmds->canUndo());
         e.SetText(ctx_.cmds->canUndo() ? "&Undo " + theme::u8(ctx_.cmds->undoLabel()) + "\tCtrl+Z" : wxString("&Undo\tCtrl+Z"));
@@ -122,6 +168,12 @@ ViewBase* MainFrame::View(ViewId id) const {
 
 ViewBase* MainFrame::CurrentView() const { return View(current_); }
 
+tf::Id MainFrame::SelectedAccount() const {
+    auto* v = CurrentView();
+    tf::Id id = v ? v->SelectedAccount() : tf::kNoId;
+    return ctx_.ledger->account(id) ? id : tf::kNoId;
+}
+
 void MainFrame::NavigateTo(const NavRequest& req) {
     NavRequest r = req;
     if ((r.view == ViewId::Register || r.view == ViewId::Reconcile) && r.accountId == tf::kNoId) {
@@ -129,6 +181,7 @@ void MainFrame::NavigateTo(const NavRequest& req) {
         for (auto& a : ctx_.ledger->accounts())
             if (a.kind == tf::AccountKind::Bank) { r.accountId = a.id; break; }
     }
+    if ((r.view == ViewId::Register || r.view == ViewId::Reconcile) && !ctx_.ledger->account(r.accountId)) r.view = ViewId::Accounts;
     current_ = r.view;
     if (r.accountId != tf::kNoId) currentAccount_ = r.accountId;
     auto* v = View(r.view);
@@ -142,6 +195,11 @@ void MainFrame::NavigateTo(const NavRequest& req) {
 
 void MainFrame::OnLedgerChanged() {
     sidebar_->Reload();
+    // the shown register's account may have been deleted (or un-created by undo)
+    if ((current_ == ViewId::Register || current_ == ViewId::Reconcile) && !ctx_.ledger->account(currentAccount_)) {
+        currentAccount_ = tf::kNoId;
+        NavigateTo(NavRequest{ViewId::Accounts});
+    }
     for (auto& [id, v] : views_) v->Invalidate();
     if (auto* v = CurrentView()) v->EnsureFresh();
     UpdateTitle();
@@ -168,7 +226,10 @@ void MainFrame::OnOpen() {
 void MainFrame::OnNew() {
     wxFileDialog dlg(this, "New book", "", "untitled.tfdb", "Track Finance books (*.tfdb)|*.tfdb", wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
     if (dlg.ShowModal() != wxID_OK) return;
-    wxRemoveFile(dlg.GetPath());
+    if (wxFileExists(dlg.GetPath())) {
+        wxLogNull quiet;  // the overwrite prompt already confirmed; report failure via openLedger
+        wxRemoveFile(dlg.GetPath());
+    }
     if (ctx_.openLedger && ctx_.openLedger(theme::s8(dlg.GetPath()))) {
         ctx_.cmds->onChange = [this] { OnLedgerChanged(); };
         OnLedgerChanged();

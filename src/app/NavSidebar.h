@@ -1,5 +1,7 @@
 // Left navigation: primary destinations, then the list of bank/card accounts with balances
-// (click opens that account's register). Custom drawn.
+// (click opens that account's register; right-click edits / closes / deletes), then
+// "+ Add account". Custom drawn, keyboard navigable (Up/Down, Enter, menu key) and exposed to
+// screen readers item by item.
 #pragma once
 #include <functional>
 #include <vector>
@@ -16,7 +18,7 @@ public:
 
 private:
     struct Item {
-        enum Kind { Nav, Section, Account, Total } kind;
+        enum Kind { Nav, Section, Account, Total, Action, Note } kind;
         wxString label;
         wxString glyph;
         ViewId view = ViewId::Accounts;
@@ -27,10 +29,15 @@ private:
     void OnPaint(wxPaintEvent&);
     void Layout_();
     int HitTest(const wxPoint& p) const;
+    bool Interactive(int i) const;
+    void Activate(int i);
+    void ShowMenu(int i, const wxPoint& pt);
+    std::vector<int> InteractiveItems() const;
 
     AppContext& ctx_;
     std::vector<Item> items_;
     int hover_ = -1;
+    int focus_ = -1;  // keyboard focus item
     ViewId curView_ = ViewId::Budget;
     tf::Id curAccount_ = tf::kNoId;
 };

@@ -16,6 +16,8 @@ public:
     void NavigateTo(const NavRequest& req);
     ViewBase* View(ViewId id) const;
     ViewBase* CurrentView() const;
+    // Account selected in / shown by the current view (for the account commands), or kNoId.
+    tf::Id SelectedAccount() const;
     // Called after any ledger change (commands, imports): refresh sidebar + visible view.
     void OnLedgerChanged();
 

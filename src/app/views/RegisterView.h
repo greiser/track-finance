@@ -40,6 +40,7 @@ public:
     wxString Title() const override;
 
     tf::Id AccountId() const { return account_; }
+    tf::Id SelectedAccount() const override { return account_; }
     const RegisterColumns& Columns() const { return cols_; }
     bool IsCreditCard() const;
     // Category display name <-> account id (e.g. "Food:Groceries", "Transfer : Savings").
@@ -56,11 +57,15 @@ private:
     void OnSizeChanged();
     void UpdateSummary(const std::vector<tf::RegisterRow>& rowsAsc);
     void Refilter();
+    bool IsClosed() const;        // the shown account is closed (hidden): history is read-only
+    bool RefuseIfClosed();        // explains and returns true when the account is closed
 
     tf::Id account_ = tf::kNoId;
     RegisterColumns cols_;
     RegisterSummary* summary_;
     SegmentedControl* status_;
+    FlatButton* add_ = nullptr;
+    FlatButton* rec_ = nullptr;
     RegisterSearchBox* search_;
     RegisterColumnHeader* colHeader_;
     RegisterEntryRow* entry_;

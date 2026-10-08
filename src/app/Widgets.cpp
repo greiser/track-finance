@@ -1,10 +1,107 @@
 #include "Widgets.h"
 
 #include <wx/dcbuffer.h>
+#include <wx/menuitem.h>
+
+#include <algorithm>
 
 #include "Theme.h"
 
 using theme::colors;
+
+// ---------------------------------------------------------------- SimpleAccessible
+
+wxAccStatus SimpleAccessible::GetName(int id, wxString* out) {
+    if (!name) return wxACC_NOT_IMPLEMENTED;
+    *out = name(id);
+    return wxACC_OK;
+}
+wxAccStatus SimpleAccessible::GetRole(int id, wxAccRole* out) {
+    if (!role) return wxACC_NOT_IMPLEMENTED;
+    *out = role(id);
+    return wxACC_OK;
+}
+wxAccStatus SimpleAccessible::GetState(int id, long* out) {
+    long s = 0;
+    wxWindow* w = GetWindow();
+    if (id == 0) {
+        if (w->IsShown() && w->IsEnabled()) s |= wxACC_STATE_SYSTEM_FOCUSABLE;
+        if (w->HasFocus()) s |= wxACC_STATE_SYSTEM_FOCUSED;
+        if (!w->IsEnabled()) s |= wxACC_STATE_SYSTEM_UNAVAILABLE;
+    }
+    if (state) s |= state(id);
+    *out = s;
+    return wxACC_OK;
+}
+wxAccStatus SimpleAccessible::GetValue(int id, wxString* out) {
+    if (!value) return wxACC_NOT_IMPLEMENTED;
+    *out = value(id);
+    return wxACC_OK;
+}
+wxAccStatus SimpleAccessible::GetDescription(int id, wxString* out) {
+    if (!description) return wxACC_NOT_IMPLEMENTED;
+    *out = description(id);
+    return wxACC_OK;
+}
+wxAccStatus SimpleAccessible::GetChildCount(int* out) {
+    if (!count) return wxACC_NOT_IMPLEMENTED;  // real child windows: default handling
+    *out = count();
+    return wxACC_OK;
+}
+wxAccStatus SimpleAccessible::GetChild(int id, wxAccessible** out) {
+    if (!count) return wxACC_NOT_IMPLEMENTED;
+    if (id == 0) { *out = this; return wxACC_OK; }
+    if (id > count()) return wxACC_FAIL;
+    *out = nullptr;  // simple element, described through this object with childId = id
+    return wxACC_OK;
+}
+wxAccStatus SimpleAccessible::GetParent(wxAccessible** out) {
+    wxWindow* p = GetWindow()->GetParent();
+    *out = p ? p->GetOrCreateAccessible() : nullptr;
+    return *out ? wxACC_OK : wxACC_FALSE;
+}
+wxAccStatus SimpleAccessible::GetLocation(wxRect& r, int id) {
+    wxWindow* w = GetWindow();
+    if (id == 0) {
+        r = w->GetScreenRect();
+        return wxACC_OK;
+    }
+    if (!rect) return wxACC_NOT_IMPLEMENTED;
+    wxRect c = rect(id);
+    r = wxRect(w->ClientToScreen(c.GetTopLeft()), c.GetSize());
+    return wxACC_OK;
+}
+wxAccStatus SimpleAccessible::HitTest(const wxPoint& pt, int* id, wxAccessible** obj) {
+    if (!count) return wxACC_NOT_IMPLEMENTED;
+    wxWindow* w = GetWindow();
+    wxPoint c = w->ScreenToClient(pt);
+    *obj = nullptr;
+    *id = 0;
+    if (!w->GetClientRect().Contains(c)) return wxACC_FALSE;
+    if (count && rect)
+        for (int i = 1; i <= count(); ++i)
+            if (rect(i).Contains(c)) { *id = i; break; }
+    return wxACC_OK;
+}
+wxAccStatus SimpleAccessible::DoDefaultAction(int id) {
+    if (!action) return wxACC_NOT_IMPLEMENTED;
+    // Run after the MSAA call returns: actions may open modal dialogs.
+    GetWindow()->CallAfter([fn = action, id] { fn(id); });
+    return wxACC_OK;
+}
+wxAccStatus SimpleAccessible::GetDefaultAction(int id, wxString* out) {
+    if (!action) return wxACC_NOT_IMPLEMENTED;
+    *out = actionName ? actionName(id) : wxString("Press");
+    return wxACC_OK;
+}
+wxAccStatus SimpleAccessible::GetFocus(int* id, wxAccessible** obj) {
+    if (!count) return wxACC_NOT_IMPLEMENTED;
+    *obj = nullptr;
+    *id = 0;
+    if (!GetWindow()->HasFocus()) return wxACC_FALSE;
+    if (focusedChild) *id = std::max(0, focusedChild());
+    return wxACC_OK;
+}
 
 // ---------------------------------------------------------------- FlatButton
 
@@ -23,6 +120,19 @@ FlatButton::FlatButton(wxWindow* parent, const wxString& label, ButtonStyle styl
         Refresh();
         if (fire && onClick) onClick();
     });
+    Bind(wxEVT_KEY_DOWN, [this](wxKeyEvent& e) {
+        int k = e.GetKeyCode();
+        if (k == WXK_SPACE || k == WXK_RETURN || k == WXK_NUMPAD_ENTER) { Click(); return; }
+        e.Skip();
+    });
+    Bind(wxEVT_SET_FOCUS, [this](wxFocusEvent& e) { Refresh(); e.Skip(); });
+    Bind(wxEVT_KILL_FOCUS, [this](wxFocusEvent& e) { Refresh(); e.Skip(); });
+    auto* acc = new SimpleAccessible(this);
+    acc->name = [this](int) { return wxStripMenuCodes(accName_.empty() ? label_ : accName_); };
+    acc->role = [](int) { return wxROLE_SYSTEM_PUSHBUTTON; };
+    acc->state = [this](int) { return enabled_ ? 0L : static_cast<long>(wxACC_STATE_SYSTEM_UNAVAILABLE); };
+    acc->action = [this](int) { Click(); };
+    SetAccessible(acc);
     SetInitialSize(DoGetBestClientSize());
 }
 
@@ -66,12 +176,24 @@ void FlatButton::OnPaint(wxPaintEvent&) {
             fill = hover_ ? c.accentSoft : parentBg;
             text = c.accent;
             break;
+        case ButtonStyle::Danger:
+            fill = hover_ ? c.negativeSoft : parentBg;
+            text = c.negative;
+            break;
     }
     if (!enabled_) {
         fill = theme::blend(fill, parentBg, 0.5);
         text = theme::blend(text, parentBg, 0.5);
     }
-    theme::fillRoundRect(dc, r, theme::kRadius, fill, stroke);
+    if (HasFocus() && theme::focusRings()) {
+        // keyboard focus ring: accent outline around the button
+        theme::fillRoundRect(dc, r, theme::kRadius + 2, parentBg, c.accent);
+        wxRect in = r;
+        in.Deflate(2);
+        theme::fillRoundRect(dc, in, theme::kRadius, fill, style_ == ButtonStyle::Primary ? c.accentSoft : stroke);
+    } else {
+        theme::fillRoundRect(dc, r, theme::kRadius, fill, stroke);
+    }
     dc.SetFont(theme::font(theme::Font::BodyBold));
     dc.SetTextForeground(text);
     auto sz = dc.GetTextExtent(label_);

@@ -1357,14 +1357,20 @@ void RegisterEntryRow::Commit() {
     }
     wxString catText = f_[FCat]->GetValue().Trim().Trim(false);
     tf::Id counter = view_->CategoryFromLabel(catText);
+    // A category or payee that does not exist yet is created inside the same undoable step, so
+    // Ctrl+Z removes it together with the transaction instead of leaving it behind.
+    std::string newCategory;
+    tf::AccountType newCategoryType = tf::AccountType::Expense;
     if (counter == tf::kNoId) {
         if (catText.empty()) {
-            counter = ctx_.ledger->ensureAccount("Expenses:Uncategorized", tf::AccountType::Expense);
+            if (auto* u = ctx_.ledger->findAccount("Expenses:Uncategorized")) counter = u->id;
+            else newCategory = "Expenses:Uncategorized";
         } else {
             // New category typed: create it under Expenses (or Income for deposits).
             bool income = amt.cents > 0;
-            std::string full = std::string(income ? "Income:" : "Expenses:") + theme::s8(catText);
-            counter = ctx_.ledger->ensureAccount(full, income ? tf::AccountType::Income : tf::AccountType::Expense);
+            newCategory = std::string(income ? "Income:" : "Expenses:") + theme::s8(catText);
+            newCategoryType = income ? tf::AccountType::Income : tf::AccountType::Expense;
+            if (auto* e = ctx_.ledger->findAccount(newCategory)) { counter = e->id; newCategory.clear(); }
         }
     }
     tf::Transaction t;
@@ -1374,18 +1380,43 @@ void RegisterEntryRow::Commit() {
     t.payee = theme::s8(f_[FPayee]->GetValue().Trim().Trim(false));
     t.memo = theme::s8(f_[FMemo]->GetValue());
     wxString payee = f_[FPayee]->GetValue().Trim();
-    if (editing_ != tf::kNoId && t.splits.size() == 2) {
-        for (auto& s : t.splits) {
-            if (s.accountId == view_->AccountId()) s.amount = amt;
-            else {
-                s.accountId = counter;
-                s.amount = -amt;
+    bool newPayee = false;
+    if (!t.payee.empty()) {
+        newPayee = true;
+        wxString lp = theme::u8(t.payee).Lower();
+        for (auto& p : ctx_.ledger->payees())
+            if (theme::u8(p).Lower() == lp) { newPayee = false; break; }
+    }
+    const tf::Id self = view_->AccountId();
+    const bool isEdit = editing_ != tf::kNoId && t.splits.size() == 2;
+    auto fill = [self, amt, isEdit](tf::Transaction& tx, tf::Id cat) {
+        if (isEdit) {
+            for (auto& s : tx.splits) {
+                if (s.accountId == self) s.amount = amt;
+                else {
+                    s.accountId = cat;
+                    s.amount = -amt;
+                }
             }
+        } else {
+            tx.id = tf::kNoId;
+            tx.splits = {tf::Split{0, 0, self, amt}, tf::Split{0, 0, cat, -amt}};
         }
+    };
+    if (!newCategory.empty() || newPayee) {
+        ctx_.run(tf::makeSnapshot(isEdit ? "Edit Transaction" : "Add Transaction",
+                                  [t, fill, counter, newCategory, newCategoryType, isEdit](tf::Ledger& L) mutable {
+                                      tf::Id cat = counter;
+                                      if (!newCategory.empty()) cat = L.ensureAccount(newCategory, newCategoryType);
+                                      fill(t, cat);
+                                      if (isEdit) L.updateTransaction(t);
+                                      else L.addTransaction(t);
+                                  }));
+    } else if (isEdit) {
+        fill(t, counter);
         ctx_.run(tf::makeEditTransaction(editTxn_, t));
     } else {
-        t.id = tf::kNoId;
-        t.splits = {tf::Split{0, 0, view_->AccountId(), amt}, tf::Split{0, 0, counter, -amt}};
+        fill(t, counter);
         ctx_.run(tf::makeAddTransaction(t));
     }
     if (ctx_.setStatus) ctx_.setStatus("Saved " + payee + " " + theme::moneySigned(amt) + "  (Ctrl+Z to undo)");
