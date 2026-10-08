@@ -316,7 +316,9 @@ Id suggestTransferTarget(const Ledger& l, Id from) {
         int ra = rank(a), rb = rank(best);
         if (ra > rb || (ra == rb && bal[a->id].abs() > bal[best->id].abs())) best = a;
     }
-    return best ? best->id : kNoId;
+    // Only suggest an account of the same type: sweeping a checking balance into a credit card
+    // (or a card's debt into checking) by just pressing Enter is never a safe default.
+    return best && best->type == f.type ? best->id : kNoId;
 }
 
 void closeAccount(Ledger& l, Id id, Id transferTo, Date date) {

@@ -6,6 +6,7 @@
 #include <wx/dcbuffer.h>
 #include <wx/menu.h>
 #include <wx/rawbmp.h>
+#include <wx/textctrl.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -172,7 +173,7 @@ PickerBox::PickerBox(wxWindow* parent, const wxString& accessibleName)
 
 void PickerBox::SetItems(std::vector<wxString> items, int sel) {
     items_ = std::move(items);
-    sel_ = items_.empty() ? -1 : std::clamp(sel, 0, static_cast<int>(items_.size()) - 1);
+    sel_ = items_.empty() || sel < 0 ? -1 : std::min(sel, static_cast<int>(items_.size()) - 1);
     Refresh();
 }
 
@@ -219,7 +220,9 @@ void PickerBox::OnPaint(wxPaintEvent&) {
     dc.SetFont(theme::font(Font::Body));
     dc.SetTextForeground(enabled ? c.text : c.textMuted);
     int th = dc.GetTextExtent("Ag").y;
-    theme::drawTextEllipsized(dc, Value(), kFieldPadX, (r.height - th) / 2, r.width - kFieldPadX - 34);
+    if (sel_ < 0 && !items_.empty()) dc.SetTextForeground(c.textMuted);
+    theme::drawTextEllipsized(dc, sel_ < 0 && !items_.empty() ? placeholder : Value(), kFieldPadX, (r.height - th) / 2,
+                              r.width - kFieldPadX - 34);
     dc.SetFont(glyphFont(8));
     dc.SetTextForeground(c.textMuted);
     wxString g(kChevronDown);
@@ -479,6 +482,13 @@ int ModalCard::RunModal() {
     Finish();
     Dim(true);
     modal_ = true;
+    if (initialFocus) {
+        CallAfter([this] {
+            if (!initialFocus) return;
+            initialFocus->SetFocus();
+            if (auto* t = wxDynamicCast(initialFocus, wxTextCtrl)) t->SelectAll();
+        });
+    }
     int rc = ShowModal();
     modal_ = false;
     Dim(false);

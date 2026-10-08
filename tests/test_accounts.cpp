@@ -315,3 +315,57 @@ TEST_CASE("Account operations are undoable through snapshot commands (fixture bo
     cs.undo();
     CHECK(l.account(tmp) != nullptr);
 }
+
+TEST_CASE("Close: no balance-sweep default when only an account of another type is open") {
+    Ledger l(":memory:");
+    Id jc = createAccount(l, jointChecking());
+    NewAccountSpec v;
+    v.name = "Visa";
+    v.type = AccountType::Liability;
+    v.kind = AccountKind::CreditCard;
+    v.openingBalance = Money(30000);
+    v.openingDate = Date(20261001);
+    Id visa = createAccount(l, v);
+
+    // The card is a legal target (the user may pick it) but never the silent default.
+    auto targets = transferTargets(l, jc);
+    CHECK(std::any_of(targets.begin(), targets.end(), [&](const Account* a) { return a->id == visa; }));
+    CHECK(suggestTransferTarget(l, jc) == kNoId);
+    CHECK(suggestTransferTarget(l, visa) == kNoId);
+
+    NewAccountSpec s;
+    s.name = "Savings";
+    Id sav = createAccount(l, s);
+    CHECK(suggestTransferTarget(l, jc) == sav);
+}
+
+TEST_CASE("Undo of a transaction that created its category and payee removes both") {
+    Ledger l(":memory:");
+    CommandStack cs(l);
+    Id jc = createAccount(l, jointChecking());
+    size_t accountsBefore = l.accounts().size();
+    size_t payeesBefore = l.payees().size();
+
+    // What the register entry row does for a new category + new payee: one snapshot command.
+    cs.run(makeSnapshot("Add Transaction", [jc](Ledger& led) {
+        Id cat = led.ensureAccount("Expenses:Uncategorized", AccountType::Expense);
+        Transaction t;
+        t.date = Date(20261005);
+        t.payee = "ProbeClosed";
+        t.splits = {Split{0, 0, jc, Money(-100)}, Split{0, 0, cat, Money(100)}};
+        led.addTransaction(t);
+    }));
+    CHECK(l.findAccount("Expenses:Uncategorized"));
+    CHECK(l.payees().size() == payeesBefore + 1);
+    CHECK(l.balance(jc) == Money(249900));
+
+    cs.undo();
+    CHECK_FALSE(l.findAccount("Expenses:Uncategorized"));
+    CHECK(l.accounts().size() == accountsBefore);
+    CHECK(l.payees().size() == payeesBefore);
+    CHECK(l.balance(jc) == Money(250000));
+
+    cs.redo();
+    CHECK(l.findAccount("Expenses:Uncategorized"));
+    CHECK(l.balance(jc) == Money(249900));
+}

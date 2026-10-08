@@ -185,11 +185,14 @@ is one undoable command (Edit > Undo).
 The new-account form opens with the name focused and "Bank account" selected; the opening balance is entered as the
 user reads it (money held, or amount owed for cards and loans) and posted as a cleared transaction against
 Equity:Opening Balances on the chosen date. Closed accounts disappear from the sidebar, registers and pickers but stay
-listed (dimmed, CLOSED) on the Accounts screen, where they can be reopened.
+listed (dimmed, CLOSED) on the Accounts screen, where they can be reopened. A closed account's register is
+read-only (no entry row, no new or edited transactions) until it is reopened. The balance-transfer picker only
+preselects an account of the same type; otherwise the user must choose. F2 opens Edit with the whole name selected,
+so typing replaces it. Ctrl+Z / Ctrl+Y report what they undid or redid in the status bar.
 
 ## Tests
 
-`tools\test.bat` runs these Catch2 suites (32 cases, 1162 assertions):
+`tools\test.bat` runs these Catch2 suites (34 cases, 1175 assertions):
 
 * QIF import of `data/sample.qif`
   * 511 records, 20 transfers paired, 491 transactions.

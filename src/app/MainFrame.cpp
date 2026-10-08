@@ -1,6 +1,8 @@
 #include "MainFrame.h"
 
 #include <wx/filedlg.h>
+#include <wx/filefn.h>
+#include <wx/log.h>
 #include <wx/menu.h>
 #include <wx/msgdlg.h>
 #include <wx/sizer.h>
@@ -131,8 +133,18 @@ void MainFrame::BuildMenu() {
         if (e.GetId() == ID_ACCT_DELETE) e.SetText(a ? "&Delete " + theme::u8(a->name) + "..." : wxString("&Delete Account..."));
     };
     for (int id : {ID_ACCT_EDIT, ID_ACCT_CLOSE, ID_ACCT_DELETE}) Bind(wxEVT_UPDATE_UI, acctUi, id);
-    Bind(wxEVT_MENU, [this](wxCommandEvent&) { ctx_.cmds->undo(); }, wxID_UNDO);
-    Bind(wxEVT_MENU, [this](wxCommandEvent&) { ctx_.cmds->redo(); }, wxID_REDO);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) {
+        if (!ctx_.cmds->canUndo()) return;
+        wxString lbl = theme::u8(ctx_.cmds->undoLabel());
+        ctx_.cmds->undo();
+        SetStatusText(wxString::Format(L"Undid “%s”.  Ctrl+Y redoes it.", lbl), 0);
+    }, wxID_UNDO);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) {
+        if (!ctx_.cmds->canRedo()) return;
+        wxString lbl = theme::u8(ctx_.cmds->redoLabel());
+        ctx_.cmds->redo();
+        SetStatusText(wxString::Format(L"Redid “%s”.  Ctrl+Z undoes it.", lbl), 0);
+    }, wxID_REDO);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) {
         e.Enable(ctx_.cmds->canUndo());
         e.SetText(ctx_.cmds->canUndo() ? "&Undo " + theme::u8(ctx_.cmds->undoLabel()) + "\tCtrl+Z" : wxString("&Undo\tCtrl+Z"));
@@ -214,7 +226,10 @@ void MainFrame::OnOpen() {
 void MainFrame::OnNew() {
     wxFileDialog dlg(this, "New book", "", "untitled.tfdb", "Track Finance books (*.tfdb)|*.tfdb", wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
     if (dlg.ShowModal() != wxID_OK) return;
-    wxRemoveFile(dlg.GetPath());
+    if (wxFileExists(dlg.GetPath())) {
+        wxLogNull quiet;  // the overwrite prompt already confirmed; report failure via openLedger
+        wxRemoveFile(dlg.GetPath());
+    }
     if (ctx_.openLedger && ctx_.openLedger(theme::s8(dlg.GetPath()))) {
         ctx_.cmds->onChange = [this] { OnLedgerChanged(); };
         OnLedgerChanged();

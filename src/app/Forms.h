@@ -53,6 +53,7 @@ public:
     wxString Value() const { return sel_ >= 0 && sel_ < static_cast<int>(items_.size()) ? items_[sel_] : wxString(); }
     size_t Count() const { return items_.size(); }
     std::function<void(int)> onChange;
+    wxString placeholder = L"Choose…";  // shown while nothing is selected (SetItems(..., -1))
 
 protected:
     wxSize DoGetBestClientSize() const override { return wxSize(200, 36); }
@@ -89,6 +90,9 @@ public:
     void SetHeading(const wxString& title, const wxString& subtitle);
     // Enter (outside a multi-line field or a focused button) runs this.
     std::function<void()> onAccept;
+    // Focused (and, for a text field, fully selected) once the card is actually on screen, so
+    // typing replaces the current value. Applied after Show, because showing resets selection.
+    wxWindow* initialFocus = nullptr;
     // Lays out, sizes to content and centers on the main window.
     void Finish();
     // Resizes to the content after rows were shown or hidden.

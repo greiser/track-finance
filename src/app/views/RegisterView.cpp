@@ -831,10 +831,14 @@ RegisterView::RegisterView(wxWindow* parent, AppContext& ctx) : ViewBase(parent,
     status_->onChange = [this](int) { Refilter(); };
     search_ = new RegisterSearchBox(bar);
     search_->Text()->Bind(wxEVT_TEXT, [this](wxCommandEvent& e) { Refilter(); e.Skip(); });
-    auto* rec = new FlatButton(bar, "Reconcile", ButtonStyle::Secondary);
+    auto* rec = rec_ = new FlatButton(bar, "Reconcile", ButtonStyle::Secondary);
     rec->onClick = [this] { ctx_.navigate(NavRequest{ViewId::Reconcile, account_}); };
-    auto* add = new FlatButton(bar, "+ New transaction", ButtonStyle::Primary);
-    add->onClick = [this] { entry_->Clear(); entry_->FocusPayee(); };
+    auto* add = add_ = new FlatButton(bar, "+ New transaction", ButtonStyle::Primary);
+    add->onClick = [this] {
+        if (RefuseIfClosed()) return;
+        entry_->Clear();
+        entry_->FocusPayee();
+    };
     bs->Add(status_, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, kMargin);
     bs->Add(search_, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, 12);
     bs->AddStretchSpacer(1);
@@ -929,7 +933,29 @@ void RegisterView::Reload() {
     UpdateSummary(rows);
     grid_->SetRows(std::move(rows), search_->GetValue(), static_cast<RegisterStatusFilter>(status_->Selection()));
     entry_->Reset();
+    // A closed account keeps its history readable but takes no new postings: no entry row,
+    // no "+ New transaction", no reconcile until it is reopened.
+    bool closed = IsClosed();
+    if (entry_->IsShown() == closed) {
+        entry_->Show(!closed);
+        add_->Show(!closed);
+        rec_->Show(!closed);
+        add_->GetParent()->Layout();
+        Layout();
+    }
     colHeader_->Refresh();
+}
+
+bool RegisterView::IsClosed() const {
+    auto a = ctx_.ledger->account(account_);
+    return a && a->hidden;
+}
+
+bool RegisterView::RefuseIfClosed() {
+    if (!IsClosed()) return false;
+    if (ctx_.setStatus) ctx_.setStatus("This account is closed. Reopen it (Accounts view, right-click > Reopen) to change its transactions.");
+    wxBell();
+    return true;
 }
 
 void RegisterView::UpdateSummary(const std::vector<tf::RegisterRow>& rowsAsc) {
@@ -945,6 +971,7 @@ void RegisterView::UpdateSummary(const std::vector<tf::RegisterRow>& rowsAsc) {
         case tf::AccountKind::Loan: d.kind = "Loan"; break;
         default: d.kind = theme::u8(tf::accountTypeName(a->type)); break;
     }
+    if (a->hidden) d.kind += L" · Closed (read-only)";
     d.balance = ctx_.ledger->balance(account_);
     d.cleared = ctx_.ledger->reconciledBalance(account_, true);
     d.reconciled = ctx_.ledger->reconciledBalance(account_);
@@ -1014,6 +1041,7 @@ bool RegisterView::ApplyState(const wxString& state) {
 }
 
 void RegisterView::BeginEdit(tf::Id txnId) {
+    if (RefuseIfClosed()) return;
     auto t = ctx_.ledger->transaction(txnId);
     if (!t) return;
     if (t->splits.size() > 2) {
@@ -1024,6 +1052,7 @@ void RegisterView::BeginEdit(tf::Id txnId) {
 }
 
 void RegisterView::DeleteTxn(tf::Id txnId) {
+    if (RefuseIfClosed()) return;
     auto t = ctx_.ledger->transaction(txnId);
     if (!t) return;
     ctx_.run(tf::makeDeleteTransaction(*t));

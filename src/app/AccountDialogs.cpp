@@ -441,6 +441,7 @@ public:
         });
         name_->SetFocus();
         name_->SelectAll();
+        initialFocus = name_;  // re-applied after the dialog is shown (showing drops the selection)
     }
 
     FollowUp Follow() const { return follow_; }
@@ -677,7 +678,9 @@ public:
         wxString facts = pathLabel(a);
         facts += wxString(L"  \x00B7  ") + wxString::Format("%d transaction%s", usage_.ownSplits, usage_.ownSplits == 1 ? "" : "s");
         if (usage_.first.valid()) facts += wxString(L", ") + theme::date(usage_.first) + wxString(L" \x2013 ") + theme::date(usage_.last);
-        if (bs) facts += wxString(L"  \x00B7  ") + (a.type == tf::AccountType::Liability ? "owed " : "balance ") + theme::money(shownBal);
+        if (bs) facts += wxString(L"  \x00B7  ") + (a.type != tf::AccountType::Liability ? "balance " + theme::money(shownBal)
+                                                     : shownBal.cents >= 0 ? "owed " + theme::money(shownBal)
+                                                                           : "credit " + theme::money(-shownBal));
         SetHeading(del_ ? wxString::Format(L"Delete \x201C%s\x201D?", nm) : wxString::Format(L"Close \x201C%s\x201D?", nm), facts);
 
         auto* v = Content();
@@ -712,8 +715,11 @@ public:
         if (needsTransfer_) {
             v->AddSpacer(12);
             auto* row = new wxBoxSizer(wxHORIZONTAL);
-            auto* l1 = B->AddLabel(wxString::Format("&Move its %s %s to", a.type == tf::AccountType::Liability ? "debt of" : "balance of",
-                                                    theme::money(shownBal)));
+            wxString what = a.type == tf::AccountType::Liability
+                                ? (shownBal.cents >= 0 ? wxString::Format("debt of %s", theme::money(shownBal))
+                                                       : wxString::Format("credit of %s", theme::money(-shownBal)))
+                                : wxString::Format("balance of %s", theme::money(shownBal));
+            auto* l1 = B->AddLabel("&Move its " + what + " to");
             row->Add(l1, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 10);
             target_ = new PickerBox(B, "Move balance to");
             target_->SetMinSize(wxSize(190, 36));
@@ -749,7 +755,7 @@ public:
         auto targets = tf::transferTargets(L, id_);
         tf::Id best = tf::suggestTransferTarget(L, id_);
         std::vector<wxString> labels;
-        int sel = 0;
+        int sel = -1;  // no safe default (e.g. only a credit card is open): make the user choose
         for (auto* t : targets) {
             if (t->id == best) sel = static_cast<int>(targetIds_.size());
             targetIds_.push_back(t->id);
@@ -810,6 +816,7 @@ private:
         wxString err;
         tf::Id id = id_;
         if (MoveMode()) {
+            if (moveTo_->Selection() < 0) { moveTo_->SetFocus(); Fail("Choose the account that receives the transactions."); return; }
             tf::Id to = targetIds_[moveTo_->Selection()];
             wxString toName = theme::u8(L.account(to)->name);
             if (!runOp(this, ctx_, "Delete Account", [id, to](tf::Ledger& l) {
@@ -822,6 +829,7 @@ private:
             tf::Id to = tf::kNoId;
             tf::Date when;
             if (needsTransfer_) {
+                if (target_->Selection() < 0) { target_->SetFocus(); Fail("Choose the account that receives the balance."); return; }
                 to = targetIds_[target_->Selection()];
                 when = parseDate(date_->GetValue());
                 if (!when.valid()) { Body()->SetError(date_, true); Fail("Enter the transfer date as mm/dd/yyyy."); return; }
