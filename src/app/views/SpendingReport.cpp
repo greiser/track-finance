@@ -1125,6 +1125,8 @@ void SpendingReport::ExportCsv() {
     if (dlg.ShowModal() != wxID_OK) return;
     auto q = [](const wxString& s) {
         wxString t = s;
+        // Neutralize spreadsheet formula injection: category names can come from imported files.
+        if (!t.empty() && wxString("=+-@\t\r").find(t[0]) != wxString::npos) t = "'" + t;
         t.Replace("\"", "\"\"");
         return "\"" + t + "\"";
     };

@@ -65,7 +65,7 @@ wxString csvQuote(const wxString& s) {
     wxString q = s;
     // Neutralize spreadsheet formula injection: account names can come from imported bank files.
     if (!q.empty() && wxString("=+-@\t\r").find(q[0]) != wxString::npos) q = "'" + q;
-    if (q.find_first_of(",\"\n") == wxString::npos) return q;
+    if (q.find_first_of(",\"\r\n") == wxString::npos) return q;
     q.Replace("\"", "\"\"");
     return "\"" + q + "\"";
 }
