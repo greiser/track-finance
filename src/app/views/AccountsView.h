@@ -1,12 +1,17 @@
 // Chart of accounts overview.
 //
-// Header: title + key figures (net worth with this month's change, assets, liabilities owed,
-// net income for the year with savings rate).
+// Header: title + key figures laid out as the accounting identity (assets - liabilities owed =
+// net worth, with this month's change) and net income for the fiscal year with savings rate.
 // Toolbar: live filter (name, path or description), scope (all / balance sheet / income &
 // expense), expand all / collapse all, import.
 // Table: the whole account tree, grouped by root, with a trend sparkline (month-end balance for
 // balance-sheet accounts, monthly activity for income/expense), this month's change, share of
 // the section total, reconciled balance and balance. Parents roll up their subtree.
+// Sections run in accounting order (Assets, Liabilities, Equity, Income, Expenses). Everything is
+// as of "today": balance-sheet rows show balances, income/expense rows fiscal-year-to-date
+// totals. Because income and expenses are never closed into equity, Equity carries computed
+// rows (retained earnings of earlier years, net income this year; see core BalanceSheet.h) so
+// its total equals Assets - Liabilities, which a badge on the Equity row confirms.
 //
 // Keyboard: Up/Down/Home/End/PgUp/PgDn move, Left/Right collapse/expand (or go to parent/child),
 // Enter opens the register, typing jumps to the next account starting with the typed text,
