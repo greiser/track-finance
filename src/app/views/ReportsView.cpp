@@ -10,6 +10,7 @@
 #include <memory>
 
 #include "Widgets.h"
+#include "views/NetWorthReport.h"
 
 using theme::colors;
 using theme::Font;
@@ -320,14 +321,27 @@ ReportsView::ReportsView(wxWindow* parent, AppContext& ctx) : ViewBase(parent, c
     s->Add(header_, 0, wxEXPAND);
     canvas_ = new ChartCanvas(this, ctx);
     s->Add(canvas_, 1, wxEXPAND);
+    netWorth_ = new NetWorthReport(this, ctx);
+    netWorth_->onPeriodChanged = [this] { header_->SetSubtitle(netWorth_->PeriodLabel()); };
+    netWorth_->Hide();
+    s->Add(netWorth_, 1, wxEXPAND);
     SetSizer(s);
 }
 
 void ReportsView::SetKind(Kind k) {
     kind_ = k;
     seg_->SetSelection(static_cast<int>(k));
-    canvas_->Load(k);
-    header_->SetSubtitle(canvas_->PeriodLabel());
+    bool nw = k == Kind::NetWorth;
+    canvas_->Show(!nw);
+    netWorth_->Show(nw);
+    if (nw) {
+        netWorth_->Load();
+        header_->SetSubtitle(netWorth_->PeriodLabel());
+    } else {
+        canvas_->Load(k);
+        header_->SetSubtitle(canvas_->PeriodLabel());
+    }
+    Layout();
 }
 
 void ReportsView::Reload() { SetKind(kind_); }

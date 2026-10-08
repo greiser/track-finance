@@ -6,6 +6,7 @@
 class HeaderBar;
 class SegmentedControl;
 class ChartCanvas;
+class NetWorthReport;
 
 class ReportsView : public ViewBase {
 public:
@@ -20,5 +21,6 @@ private:
     HeaderBar* header_;
     SegmentedControl* seg_;
     ChartCanvas* canvas_;
+    NetWorthReport* netWorth_;
     Kind kind_ = Kind::Spending;
 };
