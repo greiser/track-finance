@@ -13,3 +13,4 @@ translog.*.log
 *.LCK
 *.LNK
 *.gnucash.*.gnucash
+shots/

@@ -1,17 +1,22 @@
-// Account register: newest-first transaction list with running balance, an always-ready
-// inline entry row at the top (Enter to save, autocomplete payee/category, payee -> category
-// autofill), click the C column to toggle cleared, double-click to edit, Delete to remove.
+// Account register: newest-first transaction list with running balance, grouped by month
+// (collapsible, with per-month in/out totals), expandable split transactions, a status filter
+// (all / uncleared / cleared / reconciled), live search, and an always-ready inline entry row
+// (Enter to save, autocomplete payee/category, payee -> category autofill). The summary band
+// shows the balance, cleared / reconciled position, this month's activity and a 12-month
+// balance sparkline with its low point. Click the status column (or press Space) to toggle
+// cleared, double-click or Enter to edit, Delete to remove.
 #pragma once
 #include <map>
 #include <vector>
 
 #include "ViewBase.h"
 
-class HeaderBar;
+class RegisterSummary;
 class RegisterGrid;
 class RegisterEntryRow;
 class RegisterColumnHeader;
-class wxTextCtrl;
+class RegisterSearchBox;
+class SegmentedControl;
 class FlatButton;
 
 // Column geometry shared by header, entry row and grid.
@@ -23,12 +28,15 @@ struct RegisterColumns {
     void layout(int width);
 };
 
+// Which clear states the grid shows.
+enum class RegisterStatusFilter { All = 0, Uncleared, Cleared, Reconciled };
+
 class RegisterView : public ViewBase {
 public:
     RegisterView(wxWindow* parent, AppContext& ctx);
     void Reload() override;
     void Navigate(const NavRequest& req) override;
-    bool ApplyState(const wxString& state) override;  // "default", "entry", "top", "bottom"
+    bool ApplyState(const wxString& state) override;  // "default", "entry", "top", "bottom", "split"
     wxString Title() const override;
 
     tf::Id AccountId() const { return account_; }
@@ -38,6 +46,7 @@ public:
     wxString CategoryLabel(tf::Id id) const;
     tf::Id CategoryFromLabel(const wxString& s) const;
     const wxArrayString& CategoryChoices() const { return categoryChoices_; }
+    tf::Date Today() const;
 
     void BeginEdit(tf::Id txnId);
     void DeleteTxn(tf::Id txnId);
@@ -45,12 +54,14 @@ public:
 
 private:
     void OnSizeChanged();
-    void UpdateHeader();
+    void UpdateSummary(const std::vector<tf::RegisterRow>& rowsAsc);
+    void Refilter();
 
     tf::Id account_ = tf::kNoId;
     RegisterColumns cols_;
-    HeaderBar* header_;
-    wxTextCtrl* search_;
+    RegisterSummary* summary_;
+    SegmentedControl* status_;
+    RegisterSearchBox* search_;
     RegisterColumnHeader* colHeader_;
     RegisterEntryRow* entry_;
     RegisterGrid* grid_;
