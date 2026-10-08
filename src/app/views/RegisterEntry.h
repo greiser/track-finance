@@ -1,0 +1,119 @@
+// Register inline entry row: the always-ready new-transaction editor at the top of the register.
+//
+// * Payee QuickFill: typing opens a suggestion panel (prefix, word-start, substring and fuzzy
+//   matches, ranked by use in this account). The highlighted payee's last category and amount
+//   are previewed as ghost text in the row; Tab/Enter fills them. The side panel shows the
+//   payee's recent history, and clicking a past amount uses it.
+// * Category completion lists categories with this month's available budget (or the transfer
+//   account's balance) right in the list.
+// * The assist strip under the row shows the effect of this entry before it is saved: the
+//   category's available budget after the payment and the register balance after it.
+// * Keyboard: Date takes +/- (day), PgUp/PgDn (month), t (today). Num takes + (next check
+//   number). Enter saves, Esc closes the list or clears the row.
+#pragma once
+#include <map>
+#include <optional>
+#include <vector>
+
+#include <wx/panel.h>
+
+#include "AppContext.h"
+#include "Budget.h"
+#include "Theme.h"
+
+class RegisterView;
+class wxTextCtrl;
+class FlatButton;
+class EntrySuggestPopup;
+
+class RegisterEntryRow : public wxPanel {
+public:
+    RegisterEntryRow(wxWindow* parent, RegisterView* view, AppContext& ctx);
+
+    void Reset();                         // after a ledger reload: rebuild payee stats, clear the row
+    void Clear();                         // empty row, today's date
+    void Load(const tf::Transaction& t);  // edit an existing two-split transaction
+    void Demo();                          // screenshot state: "ATM" typed, QuickFill list open
+    void FocusPayee();
+
+    struct PayeeStats {
+        wxString name;
+        int count = 0;  // uses in this account
+        tf::Date lastDate;
+        tf::Id lastCounter = tf::kNoId;
+        tf::Money lastAmount;  // signed, this account's side
+        wxString lastMemo;
+        tf::Money total;
+        struct Hist {
+            tf::Date date;
+            tf::Money amount;
+            tf::Id counter = tf::kNoId;
+            wxString memo;
+            int splits = 2;
+        };
+        std::vector<Hist> recent;  // newest first, at most 6
+    };
+
+private:
+    enum class Mode { None, Payee, Category };
+    enum Field { FDate, FNum, FPayee, FCat, FMemo, FOut, FIn, FCount };
+
+    wxTextCtrl* MakeField(const wxString& hint, long style = 0);
+    void Place();
+    void OnPaint(wxPaintEvent&);
+    wxRect FieldRect(int f) const;
+
+    void BuildStats();
+    void ShowPayeeSuggestions(bool force = false);
+    void ShowCategorySuggestions();
+    void HidePopup();
+    void RepositionPopup();
+    void OnSuggestSel(int i);
+    void AcceptSuggestion(int i);
+    void UpdateGhosts();
+    void UpdateAssist();
+    void OnFieldKey(int field, wxKeyEvent& e);
+    void OnDateChar(wxKeyEvent& e);
+    wxString RepeatMemo(const PayeeStats& p) const;
+
+    std::optional<tf::Money> TypedAmount() const;  // signed (this account), nullopt if empty/invalid
+    tf::Money PreviewAmount() const;               // typed, else ghost
+    tf::Id PreviewCategory() const;                // typed, else ghost
+    const tf::BudgetMonth* BudgetFor(int monthKey);
+    tf::Date EntryDate() const;
+    wxString NextCheckNumber() const;
+    void Commit();
+    void Fail(const wxString& msg);
+
+    RegisterView* view_;
+    AppContext& ctx_;
+    wxTextCtrl* f_[FCount] = {};
+    FlatButton* save_;
+    FlatButton* cancel_;
+    EntrySuggestPopup* popup_ = nullptr;
+    Mode mode_ = Mode::None;
+    int focus_ = -1;
+    tf::Id editing_ = tf::kNoId;
+    tf::Transaction editTxn_;
+
+    std::vector<PayeeStats> payees_;
+    std::map<tf::Id, int> categoryUse_;
+    std::vector<int> shownPayees_;      // popup row -> payees_ index (-1 = create row)
+    std::vector<tf::Id> shownCats_;     // popup row -> category id
+    int ghostPayee_ = -1;               // payees_ index whose QuickFill is previewed
+    tf::Money balance_;                 // register balance now
+    std::optional<tf::BudgetMonth> budget_;
+    int budgetKey_ = 0;
+    bool suppress_ = false;             // ignore text events while filling programmatically
+
+    // assist strip, drawn in OnPaint
+    struct Run {
+        wxString text;
+        theme::Font font;
+        wxColour colour;
+        bool chip = false;
+        wxColour chipBg;
+    };
+    std::vector<Run> assist_;
+    wxString balanceAfter_;
+};
