@@ -76,6 +76,10 @@ wxColour blend(const wxColour& a, const wxColour& b, double t);
 
 // Fills a rounded rect via wxGraphicsContext (anti-aliased).
 void fillRoundRect(wxDC& dc, const wxRect& r, int radius, const wxColour& fill, const wxColour& stroke = wxNullColour);
+// Keyboard focus rings on custom controls. Off in screenshot mode, where default focus would
+// otherwise decorate whichever control happens to own it.
+bool focusRings();
+void setFocusRings(bool on);
 // Draws text truncated with an ellipsis to fit `width`.
 void drawTextEllipsized(wxDC& dc, const wxString& s, int x, int y, int width);
 // Right-aligns text so it ends at `right`.

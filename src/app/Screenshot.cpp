@@ -10,9 +10,13 @@
 #include <wx/filename.h>
 #include <wx/timer.h>
 
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
+#include <functional>
 #include <vector>
 
+#include "AccountDialogs.h"
 #include "MainFrame.h"
 #include "OfxImport.h"
 #include "Theme.h"
@@ -30,6 +34,12 @@ bool resolve(const std::string& view, const std::string& stateOverride, AppConte
     else if (view == "reports_income") { r.view = ViewId::Reports; r.state = "income_expense"; }
     else if (view == "reports_networth") { r.view = ViewId::Reports; r.state = "networth"; }
     else if (view == "import") { r.view = ViewId::Import; r.state = "preview"; }
+    else if (view == "account_new" || view == "account_edit" || view == "account_close") {
+        // The Accounts screen behind a dialog (opened by run() once the screen has painted).
+        r.view = ViewId::Accounts;
+        if (view != "account_new")
+            if (auto* sav = ctx.ledger->findAccount("Assets:Savings")) r.accountId = sav->id;
+    }
     else if (view == "reconcile") {
         r.view = ViewId::Reconcile;
         // Pre-step: import the September statement so the reconcile screen shows a realistic,
@@ -89,16 +99,109 @@ wxImage captureClient(wxWindow* win) {
     return img;
 }
 
+wxImage captureWindow(wxWindow* win) {
+    HWND hwnd = static_cast<HWND>(win->GetHWND());
+    RECT rc;
+    GetWindowRect(hwnd, &rc);
+    int w = rc.right - rc.left, h = rc.bottom - rc.top;
+    if (w <= 0 || h <= 0) return wxImage();
+    HDC screen = GetDC(nullptr);
+    HDC mem = CreateCompatibleDC(screen);
+    HBITMAP bmp = CreateCompatibleBitmap(screen, w, h);
+    HGDIOBJ old = SelectObject(mem, bmp);
+    PrintWindow(hwnd, mem, 0x2);  // PW_RENDERFULLCONTENT, whole window
+    SelectObject(mem, old);
+    BITMAPINFO bi{};
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = w;
+    bi.bmiHeader.biHeight = -h;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    std::vector<unsigned char> px(static_cast<size_t>(w) * h * 4);
+    GetDIBits(mem, bmp, 0, h, px.data(), &bi, DIB_RGB_COLORS);
+    wxImage img(w, h, false);
+    unsigned char* dst = img.GetData();
+    for (size_t i = 0, n = static_cast<size_t>(w) * h; i < n; ++i) {
+        dst[i * 3 + 0] = px[i * 4 + 2];
+        dst[i * 3 + 1] = px[i * 4 + 1];
+        dst[i * 3 + 2] = px[i * 4 + 0];
+    }
+    DeleteObject(bmp);
+    DeleteDC(mem);
+    ReleaseDC(nullptr, screen);
+    return img;
+}
+
 namespace {
+// Pastes a top-level dialog onto the captured frame image where it sits on screen, the way
+// the desktop compositor shows it: rounded corners (Windows 11) and a soft drop shadow.
+void compositeDialog(wxImage& base, wxWindow* frame, wxWindow* dlg) {
+    wxImage d = captureWindow(dlg);
+    if (!d.IsOk()) return;
+    HWND fh = static_cast<HWND>(frame->GetHWND());
+    POINT o{0, 0};
+    ClientToScreen(fh, &o);
+    wxPoint p = dlg->GetScreenPosition();
+    int ox = p.x - o.x, oy = p.y - o.y;
+    const int W = base.GetWidth(), H = base.GetHeight(), dw = d.GetWidth(), dh = d.GetHeight();
+    unsigned char* b = base.GetData();
+    const unsigned char* s = d.GetData();
+    const double radius = 8.0;
+    // shadow: darken with a smooth falloff around the (rounded) card, offset downwards
+    const int spread = 22, dy = 8;
+    for (int y = oy - spread + dy; y < oy + dh + spread + dy; ++y) {
+        if (y < 0 || y >= H) continue;
+        for (int x = ox - spread; x < ox + dw + spread; ++x) {
+            if (x < 0 || x >= W) continue;
+            double cx = std::clamp<double>(x, ox + radius, ox + dw - radius);
+            double cy = std::clamp<double>(y - dy, oy + radius, oy + dh - radius);
+            double dist = std::hypot(x - cx, (y - dy) - cy) - radius;
+            if (dist < 0) dist = 0;
+            double a = 0.30 * std::exp(-(dist * dist) / (2.0 * 9.0 * 9.0));
+            if (a < 0.002) continue;
+            unsigned char* q = b + (static_cast<size_t>(y) * W + x) * 3;
+            for (int k = 0; k < 3; ++k) q[k] = static_cast<unsigned char>(q[k] * (1 - a));
+        }
+    }
+    for (int y = 0; y < dh; ++y) {
+        int by = oy + y;
+        if (by < 0 || by >= H) continue;
+        for (int x = 0; x < dw; ++x) {
+            int bx = ox + x;
+            if (bx < 0 || bx >= W) continue;
+            // coverage of the rounded rect at this pixel (1px anti-aliasing)
+            double cx = std::clamp<double>(x + 0.5, radius, dw - radius);
+            double cy = std::clamp<double>(y + 0.5, radius, dh - radius);
+            double dist = std::hypot(x + 0.5 - cx, y + 0.5 - cy);
+            double cov = std::clamp(radius + 0.5 - dist, 0.0, 1.0);
+            if (cov <= 0) continue;
+            unsigned char* q = b + (static_cast<size_t>(by) * W + bx) * 3;
+            const unsigned char* sp = s + (static_cast<size_t>(y) * dw + x) * 3;
+            for (int k = 0; k < 3; ++k) q[k] = static_cast<unsigned char>(q[k] * (1 - cov) + sp[k] * cov + 0.5);
+        }
+    }
+}
+
 class ShotTimer : public wxTimer {
 public:
     ShotTimer(MainFrame* f, std::string out, int* code) : frame_(f), out_(std::move(out)), code_(code) {}
+    std::function<wxWindow*()> pre;  // runs once the view has painted (opens a dialog); then capture later
     void Notify() override {
+        if (pre) {
+            dialog_ = pre();
+            pre = nullptr;
+            wxTheApp->ProcessPendingEvents();
+            StartOnce(700);
+            return;
+        }
         frame_->Raise();
         frame_->Refresh();
         frame_->Update();
+        if (dialog_) { dialog_->Refresh(); dialog_->Update(); }
         wxTheApp->ProcessPendingEvents();
         wxImage img = captureClient(frame_);
+        if (img.IsOk() && dialog_) compositeDialog(img, frame_, dialog_);
         bool ok = img.IsOk() && img.SaveFile(wxString::FromUTF8(out_), wxBITMAP_TYPE_PNG);
         if (ok) std::printf("shot=%s size=%dx%d\n", out_.c_str(), img.GetWidth(), img.GetHeight());
         else std::fprintf(stderr, "capture/save failed: %s\n", out_.c_str());
@@ -112,6 +215,7 @@ private:
     MainFrame* frame_;
     std::string out_;
     int* code_;
+    wxWindow* dialog_ = nullptr;
 };
 }  // namespace
 
@@ -128,6 +232,11 @@ void run(MainFrame* frame, AppContext& ctx, const std::string& view, const std::
     frame->NavigateTo(req);  // applies req.state
     frame->Layout();
     auto* t = new ShotTimer(frame, out, exitCode);
+    if (view.rfind("account_", 0) == 0) {
+        t->pre = [frame, &ctx, view] { return acctui::ShowForShot(frame, ctx, view); };
+        t->StartOnce(450);
+        return;
+    }
     t->StartOnce(600);
 }
 

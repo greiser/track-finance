@@ -15,6 +15,8 @@ namespace shot {
 bool resolve(const std::string& view, const std::string& stateOverride, AppContext& ctx, NavRequest& out);
 // Captures the client area of a top-level window. Returns an invalid image on failure.
 wxImage captureClient(wxWindow* topLevel);
+// Captures a whole top-level window (all of its window rect).
+wxImage captureWindow(wxWindow* topLevel);
 // Schedules navigate -> settle (~500 ms) -> capture -> save -> close. exitCode receives 0/1.
 void run(MainFrame* frame, AppContext& ctx, const std::string& view, const std::string& state, const std::string& out, int* exitCode);
 

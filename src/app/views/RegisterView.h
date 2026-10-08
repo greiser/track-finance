@@ -40,6 +40,7 @@ public:
     wxString Title() const override;
 
     tf::Id AccountId() const { return account_; }
+    tf::Id SelectedAccount() const override { return account_; }
     const RegisterColumns& Columns() const { return cols_; }
     bool IsCreditCard() const;
     // Category display name <-> account id (e.g. "Food:Groceries", "Transfer : Savings").

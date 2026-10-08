@@ -21,13 +21,17 @@ src/core/            ledger_core: UI-independent static library (no wx)
   Fixture.h          budget CSV import + reference fixture builder
   BalanceSheet.h     accounting identity as of a date (computed retained / current-year earnings)
   Spending.h         spending report model: payroll deductions vs out-of-pocket, budget vs actual, footed averages
+  AccountOps.h       account management: create (opening balance vs Equity:Opening Balances), edit/move, close
+                     (balance sweep) / reopen, delete (empty only), move transactions; plain-language validation
 src/app/             track-finance.exe (wxWidgets)
   App.cpp            wWinMain: headless CLI modes, then wxApp
   Cli.*              argument parsing, --fixture, --bench-import
   MainFrame.*        shell: menu, sidebar, page book, status bar, navigation
   NavSidebar.*       left navigation + account list with balances
   Theme.*            ALL colors, fonts, spacing, money/date formatting helpers
-  Widgets.*          shared custom controls: FlatButton, HeaderBar, SegmentedControl
+  Widgets.*          shared custom controls: FlatButton, HeaderBar, SegmentedControl, SimpleAccessible (MSAA names/roles)
+  Forms.*            modal card dialogs: ModalCard (dims the app), FormPanel (boxed fields), PickerBox
+  AccountDialogs.*   new / edit / close / reopen / delete account UI, shared by sidebar, File menu, Accounts view
   ViewBase.h         view contract (Reload / Navigate / ApplyState / Title)
   AppContext.h       what views get: ledger, command stack, navigate(), setStatus()
   Screenshot.*       --shot harness
@@ -133,6 +137,9 @@ track-finance.exe --bench-import <qif> --db <new.db>
 | `reports_networth`  | net worth line                                                 |                   |
 | `import`            | preview of `data/checking_sep.ofx` (16 matched, 1 new); `done` = Checking register right after the import | `empty`, `done` |
 | `reconcile`         | Checking reconcile after the Sep OFX import (balanced, #1051 outstanding) | `unbalanced` |
+| `account_new`       | New account dialog over Accounts, filled in: Joint Checking, bank, 2,500.00 as of 10/01/2026 |  |
+| `account_edit`      | Edit account dialog for Savings mid-rename to "High-Yield Savings" |  |
+| `account_close`     | Delete requested for Savings (has transactions): explains why, offers Close (balance sweep) or move-and-delete |  |
 
 Capture every view:
 
@@ -160,9 +167,29 @@ That is **7 clicks** from anywhere in the app. Ctrl+I saves one, and dropping th
 view instead of steps 1-3 leaves **3 clicks**. GnuCash needs the import assistant (about 8 pages) plus
 the reconcile dialogs, and Actual has no statement-balance reconcile prefill.
 
+## Account management: interaction count
+
+Entry points: sidebar **+ Add account**, File > **New Account...** (Ctrl+Shift+N), the Accounts view toolbar
+**+ New account**, and right-click (or the menu key) on any account in the Accounts view or the sidebar: New / Edit /
+Close or Reopen / Delete. F2 edits the selected or shown account; Delete in the Accounts tree deletes. Every operation
+is one undoable command (Edit > Undo).
+
+| Sub-task (reference task) | Ours | Actual | GnuCash |
+|---------------------------|------|--------|---------|
+| Create "Joint Checking", bank, 2,500.00 as of 10/01/2026 | Ctrl+Shift+N (or 1 click), type name, Tab Tab Tab, amount, Tab, date, Enter: **1 key + Enter** | 4 clicks + 1 key | 9 |
+| Rename it (you land in its register) | F2, type, Enter: **0 clicks, 2 keys** | 1 click + 1 key | 5 |
+| Close it (balance must go somewhere) | right-click, Close account..., Enter (target and date prefilled): **2 clicks + 1 key** | 4 clicks + 1 key | 4 (no balance handling) |
+| Delete an account with transactions | right-click, Delete account...: **2 clicks**, blocked with the reason, Close or move-then-delete offered | 3 | 4 (not blocked) |
+| Delete an empty account | right-click, Delete account: **2 clicks** (no confirmation; Ctrl+Z restores it) | 3 | 2 (no undo) |
+
+The new-account form opens with the name focused and "Bank account" selected; the opening balance is entered as the
+user reads it (money held, or amount owed for cards and loans) and posted as a cleared transaction against
+Equity:Opening Balances on the chosen date. Closed accounts disappear from the sidebar, registers and pickers but stay
+listed (dimmed, CLOSED) on the Accounts screen, where they can be reopened.
+
 ## Tests
 
-`tools\test.bat` runs these Catch2 suites (23 cases, 1063 assertions):
+`tools\test.bat` runs these Catch2 suites (32 cases, 1162 assertions):
 
 * QIF import of `data/sample.qif`
   * 511 records, 20 transfers paired, 491 transactions.
@@ -187,6 +214,11 @@ the reconcile dialogs, and Actual has no statement-balance reconcile prefill.
   identity To Budget + category balances = on-budget account balances for every month of the fixture.
 * Undo/redo: transaction add, budget assign, and the snapshot undo of a whole QIF import.
 * Balance sheet: Assets - Liabilities = Equity + retained earnings + fiscal-YTD net income, future items excluded.
+* Accounts: create with opening balance (asset and liability signs, Equity:Opening Balances), placement and type
+  checks, name validation (empty, colon, case-insensitive duplicates), edit (rename, notes, move, type change only
+  when empty, roots locked), close (transfer required for a balance, hidden from pickers, history kept), reopen,
+  delete (blocked with transactions or sub-accounts, budget rows removed), move transactions (budget merged), and
+  undo/redo of each on the fixture book.
 
 ## Conventions for builders
 

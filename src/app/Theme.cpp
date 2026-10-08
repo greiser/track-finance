@@ -120,6 +120,12 @@ void fillRoundRect(wxDC& dc, const wxRect& r, int radius, const wxColour& fill, 
     gc->DrawRoundedRectangle(r.x + inset, r.y + inset, r.width - 2 * inset, r.height - 2 * inset, radius);
 }
 
+namespace {
+bool g_focusRings = true;
+}
+bool focusRings() { return g_focusRings; }
+void setFocusRings(bool on) { g_focusRings = on; }
+
 void drawTextEllipsized(wxDC& dc, const wxString& s, int x, int y, int width) {
     if (width <= 0) return;
     dc.DrawText(wxControl::Ellipsize(s, dc, wxELLIPSIZE_END, width), x, y);

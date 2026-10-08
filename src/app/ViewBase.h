@@ -22,6 +22,9 @@ public:
     virtual void Navigate(const NavRequest& req) { (void)req; }
     virtual bool ApplyState(const wxString& state) { return state.empty() || state == "default"; }
     virtual wxString Title() const = 0;
+    // The account the user is looking at (register) or has selected (account tree), for the
+    // shell's Edit / Close / Delete Account commands. kNoId when none.
+    virtual tf::Id SelectedAccount() const { return tf::kNoId; }
 
     void EnsureFresh() {
         if (loadedRevision_ != ctx_.ledger->revision()) {

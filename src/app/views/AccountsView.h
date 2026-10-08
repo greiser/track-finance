@@ -15,7 +15,9 @@
 //
 // Keyboard: Up/Down/Home/End/PgUp/PgDn move, Left/Right collapse/expand (or go to parent/child),
 // Enter opens the register, typing jumps to the next account starting with the typed text,
-// Ctrl+F focuses the filter. Right-click offers Open register / Reconcile / expand / collapse.
+// Ctrl+F focuses the filter, F2 edits, Delete deletes (or explains why not and offers Close).
+// Right-click (or the menu key) offers Open register / Reconcile / New / Edit / Close or Reopen /
+// Delete / expand / collapse. Closed accounts stay listed, dimmed with a CLOSED tag.
 #pragma once
 #include "ViewBase.h"
 
@@ -29,6 +31,8 @@ class AccountsView : public ViewBase {
 public:
     AccountsView(wxWindow* parent, AppContext& ctx);
     void Reload() override;
+    void Navigate(const NavRequest& req) override;
+    tf::Id SelectedAccount() const override;
     bool ApplyState(const wxString& state) override;
     wxString Title() const override { return "Accounts"; }
 

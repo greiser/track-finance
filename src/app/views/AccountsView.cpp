@@ -16,6 +16,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "AccountDialogs.h"
 #include "BalanceSheet.h"
 #include "Widgets.h"
 
@@ -89,6 +90,7 @@ struct AccountRow {
     int shareTenths = 0;                    // displayed share in 0.1% steps
     tf::Date lastReconciled;
     bool computed = false;  // derived row (equity earnings), not a stored account
+    bool closed = false;    // hidden (closed) account: listed dimmed so it can be reopened
     bool hasChildren() const { return childCount > 0; }
     bool openable() const {
         return childCount == 0 && (type == tf::AccountType::Asset || type == tf::AccountType::Liability);
@@ -444,7 +446,6 @@ public:
 
         std::unordered_map<tf::Id, int> kids, desc;
         for (auto& a : accts) {
-            if (a.hidden) continue;
             if (a.parentId != tf::kNoId) kids[a.parentId]++;
             for (tf::Id p = a.parentId; p != tf::kNoId;) {
                 desc[p]++;
@@ -455,9 +456,9 @@ public:
 
         size_t equityRoot = SIZE_MAX;
         for (auto& a : accts) {
-            if (a.hidden) continue;
             AccountRow r;
             r.id = a.id;
+            r.closed = a.hidden;
             r.parentId = a.parentId;
             for (char ch : a.fullName) r.depth += (ch == ':');
             r.childCount = kids[a.id];
@@ -632,6 +633,18 @@ public:
         }
     }
     void SetScope(int s) { scope_ = s; scrollY_ = 0; Rebuild(); }
+    tf::Id SelectedId() const { return sel_ >= 0 && !visible_[sel_]->computed ? visible_[sel_]->id : tf::kNoId; }
+    // Selects an account, expanding its ancestors (after create / navigate).
+    void SelectAccount(tf::Id id) {
+        if (id == tf::kNoId) return;
+        std::unordered_map<tf::Id, tf::Id> parentOf;
+        for (auto& r : all_) parentOf[r.id] = r.parentId;
+        if (!parentOf.count(id)) return;
+        for (tf::Id p = parentOf[id]; p != tf::kNoId; p = parentOf.count(p) ? parentOf[p] : tf::kNoId) collapsed_.erase(p);
+        selId_ = id;
+        Rebuild();
+        if (sel_ >= 0) Select(sel_);
+    }
     void ExpandAll() { collapsed_.clear(); Rebuild(); }
     void CollapseAll() { collapsed_ = DefaultCollapsed(); Rebuild(); }
     void FocusFirstMatch() {
@@ -799,10 +812,12 @@ private:
     void ShowContextMenu(const wxPoint& pt) {
         if (sel_ < 0) return;
         auto& r = *visible_[sel_];
-        enum { kOpen = 1, kReconcile, kExpand, kCollapse, kExpandAll, kCollapseAll };
+        enum { kOpen = 1, kReconcile, kExpand, kCollapse, kExpandAll, kCollapseAll, kAcct = 100 };
         wxMenu m;
         m.Append(kOpen, "&Open register\tEnter")->Enable(r.openable());
-        m.Append(kReconcile, "&Reconcile...")->Enable(r.openable());
+        m.Append(kReconcile, "&Reconcile...")->Enable(r.openable() && !r.closed);
+        m.AppendSeparator();
+        acctui::AppendAccountItems(m, ctx_, r.computed ? tf::kNoId : r.id, kAcct);
         m.AppendSeparator();
         if (r.hasChildren()) {
             if (collapsed_.count(r.id)) m.Append(kExpand, "E&xpand\tRight");
@@ -812,6 +827,7 @@ private:
         m.Append(kCollapseAll, "Collapse all");
         tf::Id id = r.id;
         int choice = GetPopupMenuSelectionFromUser(m, pt);
+        if (acctui::HandleAccountItem(choice, this, ctx_, r.computed ? tf::kNoId : id, kAcct)) return;
         switch (choice) {
             case kOpen: OpenRegister(r); break;
             case kReconcile: if (ctx_.navigate) ctx_.navigate(NavRequest{ViewId::Reconcile, id}); break;
@@ -854,7 +870,21 @@ private:
                 }
                 return;
             case WXK_ESCAPE: typed_.clear(); return;
-            default: e.Skip();
+            case WXK_F2:
+                if (row && !row->computed) acctui::EditAccount(this, ctx_, row->id);
+                return;
+            case WXK_DELETE:
+                if (row && !row->computed) acctui::DeleteAccount(this, ctx_, row->id);
+                return;
+            case WXK_WINDOWS_MENU:
+                if (row) ShowContextMenu(wxPoint(CaretX(*row) + 40, kHeadH + rowY_[sel_] - scrollY_ + kRowH));
+                return;
+            default:
+                if (e.GetKeyCode() == WXK_F10 && e.ShiftDown() && row) {
+                    ShowContextMenu(wxPoint(CaretX(*row) + 40, kHeadH + rowY_[sel_] - scrollY_ + kRowH));
+                    return;
+                }
+                e.Skip();
         }
     }
     void OnChar(wxKeyEvent& e) {
@@ -1038,11 +1068,22 @@ private:
         } else {
             dc.SetFont(theme::font(root ? Font::BodyBold : Font::Body));
         }
-        dc.SetTextForeground(r.computed ? c.textMuted : c.text);
+        dc.SetTextForeground(r.computed || r.closed ? c.textMuted : c.text);
         int nameW = dc.GetTextExtent(r.name).x;
         int avail = cols.nameR - nx;
         theme::drawTextEllipsized(dc, r.name, nx, ty, avail);
         int after = nx + std::min(nameW, avail) + 10;
+        if (r.closed && after < cols.nameR - 60) {
+            dc.SetFont(theme::font(Font::SmallBold));
+            wxString chip = "CLOSED";
+            wxSize cs = dc.GetTextExtent(chip);
+            wxRect pill(after, y + (kRowH - cs.y - 4) / 2, cs.x + 12, cs.y + 4);
+            theme::fillRoundRect(dc, pill, 4, c.surfaceAlt, c.border);
+            dc.SetTextForeground(c.textMuted);
+            dc.DrawText(chip, pill.x + 6, pill.y + 2);
+            after = pill.GetRight() + 10;
+            dc.SetFont(theme::font(Font::Small));
+        }
         dc.SetFont(theme::font(Font::Small));
         int sy = ty + (th - dc.GetTextExtent("Ag").y) / 2 + 1;
         wxString extra;
@@ -1159,12 +1200,15 @@ AccountsView::AccountsView(wxWindow* parent, AppContext& ctx) : ViewBase(parent,
     auto* expand = new FlatButton(bar, "Expand all", ButtonStyle::Ghost);
     auto* collapse = new FlatButton(bar, "Collapse all", ButtonStyle::Ghost);
     auto* imp = new FlatButton(bar, "Import...", ButtonStyle::Secondary);
+    auto* add = new FlatButton(bar, "+ New account", ButtonStyle::Primary);
+    add->SetAccessibleName("New account");
     bs->Add(search_, 0, wxALIGN_CENTER_VERTICAL);
     bs->Add(scope_, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, 12);
     bs->AddStretchSpacer(1);
     bs->Add(expand, 0, wxALIGN_CENTER_VERTICAL);
     bs->Add(collapse, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, 4);
     bs->Add(imp, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, 12);
+    bs->Add(add, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, 8);
     auto* outer = new wxBoxSizer(wxVERTICAL);
     outer->Add(bs, 0, wxEXPAND | wxLEFT | wxRIGHT, theme::kPadLarge);
     bar->SetSizer(outer);
@@ -1180,6 +1224,12 @@ AccountsView::AccountsView(wxWindow* parent, AppContext& ctx) : ViewBase(parent,
     expand->onClick = [this] { canvas_->ExpandAll(); };
     collapse->onClick = [this] { canvas_->CollapseAll(); };
     imp->onClick = [this] { ctx_.navigate(NavRequest{ViewId::Import}); };
+    add->onClick = [this] {
+        tf::Id sel = canvas_->SelectedId();
+        auto* a = ctx_.ledger->account(sel);
+        bool group = a && (!ctx_.ledger->children(sel).empty() || a->parentId == tf::kNoId);
+        acctui::NewAccount(this, ctx_, group ? sel : tf::kNoId);
+    };
     canvas_->onSummary = [this] {
         auto& sm = canvas_->Summary();
         kpis_->Set(sm);
@@ -1195,6 +1245,12 @@ AccountsView::AccountsView(wxWindow* parent, AppContext& ctx) : ViewBase(parent,
 }
 
 void AccountsView::Reload() { canvas_->Load(); }
+
+void AccountsView::Navigate(const NavRequest& req) {
+    if (req.accountId != tf::kNoId) canvas_->SelectAccount(req.accountId);
+}
+
+tf::Id AccountsView::SelectedAccount() const { return canvas_->SelectedId(); }
 
 bool AccountsView::ApplyState(const wxString& state) {
     if (state.empty() || state == "default") return true;

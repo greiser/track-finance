@@ -15,7 +15,8 @@ import sys
 import time
 
 VIEWS = ["accounts", "register", "register_entry", "budget", "reports_spending",
-         "reports_income", "reports_networth", "import", "reconcile"]
+         "reports_income", "reports_networth", "import", "reconcile",
+         "account_new", "account_edit", "account_close"]
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
