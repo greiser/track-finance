@@ -177,6 +177,7 @@ the reconcile dialogs, and Actual has no statement-balance reconcile prefill.
   * After the OFX import the session is balanced immediately and check #1051 stays outstanding.
   * A manual reconcile works.
   * An out-of-balance finish throws.
+* Net worth roll-forward: the period opens at the opening balances (16,105.97, not Jan 1 after rent), and every month's change equals income - expenses.
 * Spending report: payroll deductions separated from out-of-pocket spending (spending + withheld = total expenses,
   tied to ledger activity), refunds netted, per-leaf budget vs actual, every column foots.
 * Budget: rollover, overspending absorbed into To Budget, carry-negative categories, refunds, fixture values,

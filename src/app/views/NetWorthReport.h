@@ -32,6 +32,10 @@ private:
         tf::Date asOf;
         std::vector<tf::Money> bal;   // per Row
         tf::Money assets, liabs, net;
+        // Movement since the previous column (zero for the opening column). Display signs:
+        // income earned, taxes and expenses paid, equity contributed are positive.
+        // net - prev.net == income - taxes - expense + equity, always (double entry).
+        tf::Money income, taxes, expense, equity;
     };
     struct Plot {
         double x, y, w, h, lo, hi, slot;
@@ -57,6 +61,9 @@ private:
     size_t MonthCount() const { return cols_.empty() ? 0 : cols_.size() - 1; }
     wxString ColLabel(size_t col) const;   // "Jan 1" for opening, "Jan" for months
     wxString AsOfLabel(const Col& c, bool withYear) const;
+    wxString SinceLabel() const;           // "since opening" / "since Jun 30"
+    bool hasTaxes_ = false, hasEquity_ = false;
+    bool openIsBook_ = false;              // opening column = the book's opening balances
 
     AppContext& ctx_;
     SegmentedControl* range_;
