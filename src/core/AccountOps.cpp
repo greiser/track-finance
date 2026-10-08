@@ -299,6 +299,22 @@ std::vector<const Account*> transferTargets(const Ledger& l, Id from) {
     return out;
 }
 
+std::vector<const Account*> closeTargets(const Ledger& l, Id from) {
+    const Account& f = need(l, from);
+    auto out = transferTargets(l, from);
+    if (!isBalanceSheetCash(f.type)) return out;
+    // Also allow writing the balance off: to equity (e.g. Opening Balances) or to a category,
+    // so a lone checking account never has to be swept into a credit card.
+    for (AccountType t : {AccountType::Equity, AccountType::Income, AccountType::Expense}) {
+        for (auto& a : l.accounts()) {
+            if (a.type != t || a.id == from || a.hidden || a.parentId == kNoId) continue;
+            if (!l.children(a.id).empty()) continue;
+            out.push_back(&a);
+        }
+    }
+    return out;
+}
+
 Id suggestTransferTarget(const Ledger& l, Id from) {
     const Account& f = need(l, from);
     auto targets = transferTargets(l, from);
@@ -328,7 +344,8 @@ void closeAccount(Ledger& l, Id id, Id transferTo, Date date) {
     if (closeNeedsTransfer(l, id)) {
         if (transferTo == kNoId) fail(a.name + " still holds a balance. Choose an account to move it to.");
         const Account& to = need(l, transferTo);
-        if (to.id == id || to.hidden || !isBalanceSheetCash(to.type)) fail("Choose an open bank, card or asset account to receive the balance.");
+        if (to.id == id || to.hidden || to.parentId == kNoId || !l.children(to.id).empty())
+            fail("Choose an open account or category to receive the balance.");
         if (!date.valid()) fail("Enter the date of the closing transfer.");
         Money raw = l.balance(id, std::nullopt, false);
         Transaction t;

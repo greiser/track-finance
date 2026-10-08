@@ -339,6 +339,21 @@ TEST_CASE("Close: no balance-sweep default when only an account of another type 
     CHECK(suggestTransferTarget(l, jc) == sav);
 }
 
+TEST_CASE("Close: a lone bank account can write its balance off to equity") {
+    Ledger l(":memory:");
+    Id jc = createAccount(l, jointChecking());
+    const Account* obAcct = l.findAccount("Equity:Opening Balances");
+    REQUIRE(obAcct != nullptr);
+    Id ob = obAcct->id;
+    auto targets = closeTargets(l, jc);
+    CHECK(std::any_of(targets.begin(), targets.end(), [&](const Account* a) { return a->id == ob; }));
+    for (auto* a : transferTargets(l, jc)) CHECK(a->type != AccountType::Equity);  // moving transactions stays same-class
+
+    closeAccount(l, jc, ob, Date(20261031));
+    CHECK(l.balance(jc, std::nullopt, false).isZero());
+    CHECK(l.account(jc)->hidden);
+}
+
 TEST_CASE("Undo of a transaction that created its category and payee removes both") {
     Ledger l(":memory:");
     CommandStack cs(l);

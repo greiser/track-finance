@@ -761,8 +761,17 @@ public:
             targetIds_.push_back(t->id);
             labels.push_back(pathLabel(*t));
         }
-        if (target_) target_->SetItems(labels, sel);
         if (moveTo_) moveTo_->SetItems(labels, sel);
+        if (target_) {
+            std::vector<wxString> closeLabels;
+            int closeSel = -1;
+            for (auto* t : tf::closeTargets(L, id_)) {
+                if (t->id == best) closeSel = static_cast<int>(closeIds_.size());
+                closeIds_.push_back(t->id);
+                closeLabels.push_back(pathLabel(*t));
+            }
+            target_->SetItems(closeLabels, closeSel);
+        }
 
         err_ = B->AddNote({}, c.negative);
         err_->Hide();
@@ -795,7 +804,7 @@ private:
     void Sync() {
         primary_->SetLabelText(MoveMode() ? "Move and delete" : "Close account");
         primary_->SetAccessibleName(MoveMode() ? "Move transactions and delete account" : "Close account");
-        bool enable = MoveMode() ? !targetIds_.empty() : (canClose_ && (!needsTransfer_ || !targetIds_.empty()));
+        bool enable = MoveMode() ? !targetIds_.empty() : (canClose_ && (!needsTransfer_ || !closeIds_.empty()));
         primary_->SetEnabledLook(enable);
         if (target_) target_->Enable(!MoveMode());
         if (date_) date_->Enable(!MoveMode());
@@ -807,7 +816,7 @@ private:
 
     void Submit() {
         if (!primary_->IsEnabledLook()) {
-            if (targetIds_.empty()) Fail("There is no other open account to receive it. Create one first.");
+            if (MoveMode() ? targetIds_.empty() : closeIds_.empty()) Fail("There is no other open account to receive it. Create one first.");
             else Fail(theme::u8(tf::closeBlocker(*ctx_.ledger, id_)));
             return;
         }
@@ -830,7 +839,7 @@ private:
             tf::Date when;
             if (needsTransfer_) {
                 if (target_->Selection() < 0) { target_->SetFocus(); Fail("Choose the account that receives the balance."); return; }
-                to = targetIds_[target_->Selection()];
+                to = closeIds_[target_->Selection()];
                 when = parseDate(date_->GetValue());
                 if (!when.valid()) { Body()->SetError(date_, true); Fail("Enter the transfer date as mm/dd/yyyy."); return; }
             }
@@ -860,6 +869,7 @@ private:
     bool needsTransfer_ = false, canClose_ = true;
     tf::Money raw_;
     std::vector<tf::Id> targetIds_;
+    std::vector<tf::Id> closeIds_;
     wxRadioButton* optClose_ = nullptr;
     wxRadioButton* optMove_ = nullptr;
     PickerBox* target_ = nullptr;

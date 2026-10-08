@@ -100,6 +100,9 @@ std::string closeBlocker(const Ledger& l, Id id);
 Id suggestTransferTarget(const Ledger& l, Id from);
 // Open accounts that can receive a closing balance or moved transactions from `from`.
 std::vector<const Account*> transferTargets(const Ledger& l, Id from);
+// Where a closing balance may go: transferTargets first, then equity, income and expense leaves
+// (writing the balance off).
+std::vector<const Account*> closeTargets(const Ledger& l, Id from);
 // Hides the account. If it is a balance-sheet account with a nonzero balance, `transferTo` is
 // required and a "Closing balance" transfer dated `date` brings it to zero first.
 void closeAccount(Ledger& l, Id id, Id transferTo = kNoId, Date date = Date());
