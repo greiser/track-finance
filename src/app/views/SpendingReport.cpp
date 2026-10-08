@@ -14,6 +14,7 @@
 #include <set>
 #include <unordered_map>
 
+#include "Spending.h"
 #include "Theme.h"
 #include "Widgets.h"
 
@@ -28,7 +29,6 @@ constexpr int kOtherSlot = kSlots;
 
 const char* kMonShort[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
 
-int monthsBetween(int a, int b) { return (b / 100 - a / 100) * 12 + (b % 100) - (a % 100) + 1; }
 wxString monShort(int key) { return kMonShort[(key % 100 + 11) % 12]; }
 
 wxString moneyNoSym(tf::Money m) { return theme::money(m, false); }
@@ -54,34 +54,40 @@ wxColour slotColour(int slot) {
 }
 
 // ------------------------------------------------------------------ model
+// The numbers come from tf::buildSpendingReport (src/core/Spending.h, unit tested); this adapter
+// only adds presentation state (colour slots, per-slot month stacks).
 
 struct Row {
-    tf::Id id = tf::kNoId;
+    tf::Id id = tf::kNoId;   // account id; negative for a group's "(other)" own-postings line
     wxString name;
     int depth = 0;           // 0 = group (child of Expenses), 1 = subcategory
     int parent = -1;
     std::vector<int> kids;
     std::vector<tf::Money> months;  // chart window
-    tf::Money total, last, prior;   // range total, last month of range, range minus last month
-    tf::Money budget, budgetSpent;  // budgeted leaves only
+    tf::Money total, last, avg;
+    tf::Money budget, budgetSpent, unbudgeted, payroll;
+    int overLeaves = 0, budgetedLeaves = 0;
     int slot = kOtherSlot;
 };
 
 struct Model {
+    tf::SpendingReportData d;
     int fromKey = 0, toKey = 0, chartFrom = 0;
     int rangeMonths = 1, chartMonths = 1;
     tf::Date fromDate, toDate;
     std::vector<Row> rows;
-    std::vector<int> groups;                 // positive-total groups, by total desc
-    std::vector<tf::Money> monthTotals;      // chart window
+    std::vector<int> groups;                 // table groups, by total desc
+    std::vector<int> donut;                  // groups with positive spending (donut / colour slots)
+    std::vector<tf::Money> monthTotals, monthBudgets;  // chart window
     std::vector<std::vector<tf::Money>> monthSlots;  // [month][slot 0..kSlots]
-    tf::Money total, last, prior;
+    tf::Money total, last, avg;
     tf::Money budget, budgetSpent;
     int overBudget = 0, budgetedCats = 0, txnCount = 0, otherGroups = 0;
+    bool all = false;
     bool inRange(int mi) const { return mi >= chartMonths - rangeMonths; }
 };
 
-Model buildModel(const tf::Ledger& L, tf::Date today, SpendingReport::Period p) {
+Model buildModel(const tf::Ledger& L, tf::Date today, SpendingReport::Period p, tf::SpendScope scope) {
     Model m;
     m.toKey = today.monthKey();
     tf::Date first = L.firstTransactionDate();
@@ -93,132 +99,62 @@ Model buildModel(const tf::Ledger& L, tf::Date today, SpendingReport::Period p) 
         case SpendingReport::Period::YearToDate: span = today.month(); break;
         case SpendingReport::Period::TwelveMonths: span = 12; break;
     }
-    m.fromKey = std::max(firstKey, tf::monthKeyAdd(m.toKey, -(span - 1)));
-    m.chartFrom = std::min(m.fromKey, std::max(firstKey, tf::monthKeyAdd(m.toKey, -5)));
-    m.rangeMonths = monthsBetween(m.fromKey, m.toKey);
-    m.chartMonths = monthsBetween(m.chartFrom, m.toKey);
-    m.fromDate = tf::Date(m.fromKey * 100 + 1);
-    m.toDate = std::min(tf::Date(m.toKey * 100 + 1).lastOfMonth(), today);
-
-    tf::Id root = tf::kNoId;
-    if (auto e = L.findAccount("Expenses")) root = e->id;
-
-    // account -> (group row, sub row)
-    std::unordered_map<tf::Id, std::pair<int, int>> map;
-    std::unordered_map<tf::Id, int> rowOf;
-    auto rowFor = [&](tf::Id id, int depth, int parent, const wxString& name) {
-        auto it = rowOf.find(id);
-        if (it != rowOf.end()) return it->second;
+    tf::SpendingQuery q;
+    q.fromKey = std::max(firstKey, tf::monthKeyAdd(m.toKey, -(span - 1)));
+    q.toKey = m.toKey;
+    q.chartFromKey = std::min(q.fromKey, std::max(firstKey, tf::monthKeyAdd(m.toKey, -5)));
+    q.asOf = today;
+    q.scope = scope;
+    m.d = tf::buildSpendingReport(L, q);
+    const auto& d = m.d;
+    m.all = scope == tf::SpendScope::AllExpenses;
+    m.fromKey = d.query.fromKey;
+    m.chartFrom = d.query.chartFromKey;
+    m.rangeMonths = d.rangeMonths;
+    m.chartMonths = d.chartMonths;
+    m.fromDate = d.fromDate;
+    m.toDate = d.toDate;
+    for (const auto& ln : d.lines) {
         Row r;
-        r.id = id;
-        r.name = name;
-        r.depth = depth;
-        r.parent = parent;
-        r.months.assign(m.chartMonths, tf::Money());
+        r.id = ln.ownPostings ? -ln.accountId : ln.accountId;
+        r.name = theme::u8(ln.name);
+        r.depth = ln.depth;
+        r.parent = ln.parent;
+        r.kids = ln.kids;
+        r.months = ln.months;
+        r.total = ln.total;
+        r.last = ln.last;
+        r.avg = ln.avg;
+        r.budget = ln.budget;
+        r.budgetSpent = ln.budgetedSpent;
+        r.unbudgeted = ln.unbudgetedSpent;
+        r.payroll = ln.payroll;
+        r.overLeaves = ln.overBudgetLeaves;
+        r.budgetedLeaves = ln.budgetedLeaves;
         m.rows.push_back(std::move(r));
-        int idx = static_cast<int>(m.rows.size()) - 1;
-        if (parent >= 0) m.rows[parent].kids.push_back(idx);
-        rowOf[id] = idx;
-        return idx;
-    };
-    auto resolve = [&](tf::Id id) -> std::pair<int, int> {
-        auto it = map.find(id);
-        if (it != map.end()) return it->second;
-        std::vector<const tf::Account*> chain;  // leaf .. group
-        for (auto a = L.account(id); a; a = L.account(a->parentId)) {
-            if (a->id == root) break;
-            chain.push_back(a);
-            if (a->parentId == root || a->parentId == tf::kNoId) break;
-        }
-        std::pair<int, int> res{-1, -1};
-        if (chain.empty()) {  // posted to the Expenses root itself
-            res.first = rowFor(id, 0, -1, "Uncategorized");
-        } else {
-            auto g = chain.back();
-            res.first = rowFor(g->id, 0, -1, theme::u8(g->name));
-            if (chain.size() >= 2) {
-                auto s = chain[chain.size() - 2];
-                res.second = rowFor(s->id, 1, res.first, theme::u8(s->name));
-            } else if (!L.children(g->id).empty()) {
-                // own postings on a group that also has children: show as "<group> (general)"
-                res.second = rowFor(-g->id, 1, res.first, theme::u8(g->name) + " (general)");
-            }
-        }
-        map[id] = res;
-        return res;
-    };
-
-    std::unordered_map<tf::Id, tf::Money> leafSpent;  // range spending per account
-    for (int mi = 0; mi < m.chartMonths; ++mi) {
-        int key = tf::monthKeyAdd(m.chartFrom, mi);
-        tf::Date a(key * 100 + 1);
-        tf::Date b = std::min(a.lastOfMonth(), today);
-        for (auto& [id, amt] : L.activity(a, b)) {
-            auto acc = L.account(id);
-            if (!acc || acc->type != tf::AccountType::Expense || amt.isZero()) continue;
-            auto [g, s] = resolve(id);
-            m.rows[g].months[mi] += amt;
-            if (s >= 0) m.rows[s].months[mi] += amt;
-            if (m.inRange(mi)) leafSpent[id] += amt;
-        }
     }
-    for (auto& r : m.rows) {
-        for (int mi = m.chartMonths - m.rangeMonths; mi < m.chartMonths; ++mi) r.total += r.months[mi];
-        r.last = r.months.back();
-        r.prior = r.total - r.last;
-    }
-
-    // budgets (leaf categories, months in range)
-    std::unordered_map<tf::Id, tf::Money> leafBudget;
-    for (auto& [k, amt] : L.allBudgetAssignments()) {
-        if (k.second < m.fromKey || k.second > m.toKey || amt.cents <= 0) continue;
-        leafBudget[k.first] += amt;
-    }
-    for (auto& [id, b] : leafBudget) {
-        auto acc = L.account(id);
-        if (!acc || acc->type != tf::AccountType::Expense) continue;
-        auto [g, s] = resolve(id);
-        tf::Money spent = leafSpent.count(id) ? leafSpent[id] : tf::Money();
-        for (int r : {g, s}) {
-            if (r < 0) continue;
-            m.rows[r].budget += b;
-            m.rows[r].budgetSpent += spent;
-        }
-        m.budget += b;
-        m.budgetSpent += spent;
-        m.budgetedCats++;
-        if (spent > b) m.overBudget++;
-    }
-
-    for (int i = 0; i < static_cast<int>(m.rows.size()); ++i)
-        if (m.rows[i].depth == 0 && m.rows[i].total.cents > 0) m.groups.push_back(i);
-    std::sort(m.groups.begin(), m.groups.end(), [&](int a, int b) { return m.rows[a].total > m.rows[b].total; });
-    for (size_t i = 0; i < m.groups.size(); ++i) {
+    m.groups = d.groups;
+    for (int g : m.groups)
+        if (m.rows[g].total.cents > 0) m.donut.push_back(g);
+    for (size_t i = 0; i < m.donut.size(); ++i) {
         int slot = i < static_cast<size_t>(kSlots) ? static_cast<int>(i) : kOtherSlot;
-        m.rows[m.groups[i]].slot = slot;
-        for (int k : m.rows[m.groups[i]].kids) m.rows[k].slot = slot;
-        m.total += m.rows[m.groups[i]].total;
-        m.last += m.rows[m.groups[i]].last;
-        m.prior += m.rows[m.groups[i]].prior;
+        m.rows[m.donut[i]].slot = slot;
+        for (int k : m.rows[m.donut[i]].kids) m.rows[k].slot = slot;
     }
-    m.otherGroups = std::max(0, static_cast<int>(m.groups.size()) - kSlots);
-    m.monthTotals.assign(m.chartMonths, tf::Money());
+    m.otherGroups = std::max(0, static_cast<int>(m.donut.size()) - kSlots);
+    m.total = d.total;
+    m.last = d.last;
+    m.avg = d.avg;
+    m.budget = d.budget;
+    m.budgetSpent = d.budgetedSpent;
+    m.overBudget = d.overBudget;
+    m.budgetedCats = d.budgetedCategories;
+    m.txnCount = d.transactions;
+    m.monthTotals = d.monthTotals;
+    m.monthBudgets = d.monthBudgets;
     m.monthSlots.assign(m.chartMonths, std::vector<tf::Money>(kSlots + 1));
     for (int g : m.groups)
-        for (int mi = 0; mi < m.chartMonths; ++mi) {
-            m.monthTotals[mi] += m.rows[g].months[mi];
-            m.monthSlots[mi][m.rows[g].slot] += m.rows[g].months[mi];
-        }
-
-    for (auto& t : L.transactions(m.fromDate, m.toDate)) {
-        for (auto& s : t.splits) {
-            auto acc = L.account(s.accountId);
-            if (acc && acc->type == tf::AccountType::Expense) {
-                m.txnCount++;
-                break;
-            }
-        }
-    }
+        for (int mi = 0; mi < m.chartMonths; ++mi) m.monthSlots[mi][m.rows[g].slot] += m.rows[g].months[mi];
     return m;
 }
 
@@ -236,7 +172,7 @@ wxString rangeLabel(tf::Date a, tf::Date b) {
 
 class SpendingCanvas : public wxWindow {
 public:
-    enum class SortKey { Spent, Name, Last, Avg, Budget, Used };
+    enum class SortKey { Spent, Name, Last, Avg, Budget, Left, Used };
 
     SpendingCanvas(wxWindow* parent, AppContext& ctx)
         : wxWindow(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxBORDER_NONE | wxWANTS_CHARS), ctx_(ctx) {
@@ -256,14 +192,18 @@ public:
         Bind(wxEVT_KEY_DOWN, &SpendingCanvas::OnKey, this);
     }
 
-    void Load(SpendingReport::Period p) {
+    void Load(SpendingReport::Period p, tf::SpendScope scope) {
         tf::Date today = ctx_.screenshotMode ? ctx_.today : tf::Date::today();
-        model_ = buildModel(*ctx_.ledger, today, p);
+        model_ = buildModel(*ctx_.ledger, today, p, scope);
         if (!initialized_) {
-            // First load: open the two largest groups that have subcategories.
-            int opened = 0;
+            // First load: open the groups that hold an over-budget category, so every overspend is
+            // visible without clicking; with none over, open the two largest groups.
             for (int g : model_.groups)
-                if (!model_.rows[g].kids.empty() && opened < 2) {
+                if (!model_.rows[g].kids.empty() && model_.rows[g].overLeaves > 0) expanded_.insert(model_.rows[g].id);
+            int opened = 0;
+            bool anyOver = !expanded_.empty();
+            for (int g : model_.groups)
+                if (!anyOver && !model_.rows[g].kids.empty() && opened < 2) {
                     expanded_.insert(model_.rows[g].id);
                     ++opened;
                 }
@@ -299,15 +239,17 @@ private:
     // ---------------------------------------------------------- ordering / visibility
     std::vector<int> Sorted(std::vector<int> idx) const {
         auto& R = model_.rows;
+        auto left = [&](const Row& r) { return r.budget.cents > 0 ? (r.budget - r.budgetSpent).cents : INT64_MIN; };
         auto used = [&](const Row& r) { return r.budget.cents > 0 ? static_cast<double>(r.budgetSpent.cents) / r.budget.cents : -1.0; };
         std::stable_sort(idx.begin(), idx.end(), [&](int a, int b) {
             const Row &x = R[a], &y = R[b];
             switch (sortKey_) {
                 case SortKey::Name: return sortDesc_ ? x.name.CmpNoCase(y.name) > 0 : x.name.CmpNoCase(y.name) < 0;
                 case SortKey::Last: return sortDesc_ ? x.last > y.last : x.last < y.last;
-                case SortKey::Avg:
+                case SortKey::Avg: return sortDesc_ ? x.avg > y.avg : x.avg < y.avg;
                 case SortKey::Spent: return sortDesc_ ? x.total > y.total : x.total < y.total;
                 case SortKey::Budget: return sortDesc_ ? x.budget > y.budget : x.budget < y.budget;
+                case SortKey::Left: return sortDesc_ ? left(x) > left(y) : left(x) < left(y);
                 case SortKey::Used: return sortDesc_ ? used(x) > used(y) : used(x) < used(y);
             }
             return false;
@@ -322,7 +264,7 @@ private:
             if (expanded_.count(model_.rows[g].id)) {
                 std::vector<int> kids;
                 for (int k : model_.rows[g].kids)
-                    if (!model_.rows[k].total.isZero()) kids.push_back(k);
+                    if (!model_.rows[k].total.isZero() || model_.rows[k].budget.cents > 0) kids.push_back(k);
                 for (int k : Sorted(kids)) visible_.push_back(k);
             }
         }
@@ -352,6 +294,16 @@ private:
         if (row >= 0) {
             auto& r = model_.rows[row];
             tip = r.name + ": " + theme::money(r.total, true) + " in " + rangeLabel(model_.fromDate, model_.toDate);
+            if (r.budget.cents > 0) {
+                tf::Money left = r.budget - r.budgetSpent;
+                tip += "\nBudgeted " + theme::money(r.budget, true) + ", " +
+                       (left.isNegative() ? "over by " + theme::money(-left, true) : theme::money(left, true) + " left");
+            }
+            if (r.overLeaves > 0 && r.depth == 0 && !r.kids.empty())
+                tip += wxString::Format("\n%d categor%s over budget", r.overLeaves, r.overLeaves == 1 ? "y" : "ies");
+            if (!r.unbudgeted.isZero()) tip += "\nNot budgeted: " + theme::money(r.unbudgeted, true);
+            if (!model_.all && !r.payroll.isZero())
+                tip += "\nExcludes " + theme::money(r.payroll, true) + " deducted from pay";
             if (r.depth == 0 && !r.kids.empty()) tip += "\nClick the arrow to show subcategories";
             if (r.id > 0 && (r.depth == 1 || r.kids.empty())) tip += "\nDouble-click to open its register";
         } else if (group >= 0) {
@@ -360,6 +312,7 @@ private:
         } else if (month >= 0) {
             int key = tf::monthKeyAdd(model_.chartFrom, month);
             tip = theme::u8(tf::monthKeyLabel(key, true)) + ": " + theme::money(model_.monthTotals[month], true);
+            if (model_.monthBudgets[month].cents > 0) tip += "\nBudgeted " + theme::money(model_.monthBudgets[month], true);
         }
         if (tip != lastTip_) {
             lastTip_ = tip;
@@ -596,28 +549,33 @@ private:
             dc.SetFont(theme::font(Font::Small));
             Text(dc, sub, x, r.y + 63, Font::Small, subCol);
             if (!subTail.empty()) {
+                dc.SetFont(theme::font(Font::Small));
                 int w = dc.GetTextExtent(sub).x;
                 Text(dc, subTail, x + w, r.y + 63, Font::Small, c.textMuted);
             }
         };
         wxString dot = wxString(L"  \x00B7  ");
-        cell(0, "Total spent", theme::money(m.total, true), c.text,
-             wxString::Format("%d categories", static_cast<int>(m.groups.size())) + dot + wxString::Format("%d transactions", m.txnCount),
-             c.textMuted);
+        wxString sub0 = wxString::Format("%d transactions", m.txnCount);
+        if (m.d.refunds.cents > 0) sub0 += dot + "net of " + theme::money(m.d.refunds, true) + " refunds";
+        cell(0, m.all ? "Total expenses" : "Spent from accounts", theme::money(m.total, true), c.text, sub0, c.textMuted);
 
-        tf::Money avg = divRound(m.total, m.rangeMonths);
         int hi = -1, lo = -1;
         for (int mi = m.chartMonths - m.rangeMonths; mi < m.chartMonths; ++mi) {
             if (hi < 0 || m.monthTotals[mi] > m.monthTotals[hi]) hi = mi;
             if (lo < 0 || m.monthTotals[mi] < m.monthTotals[lo]) lo = mi;
         }
         wxString avgSub = m.rangeMonths > 1 && hi >= 0
-                              ? "High " + monShort(tf::monthKeyAdd(m.chartFrom, hi)) + " " + compact(m.monthTotals[hi].toDouble()) + dot +
-                                    "Low " + monShort(tf::monthKeyAdd(m.chartFrom, lo)) + " " + compact(m.monthTotals[lo].toDouble())
-                              : wxString::Format("over %d month", m.rangeMonths);
-        cell(1, wxString::Format("Monthly average (%d mo)", m.rangeMonths), theme::money(avg, true), c.text, avgSub, c.textMuted);
+                              ? "High " + monShort(tf::monthKeyAdd(m.chartFrom, hi)) + " " + theme::money(m.monthTotals[hi], true) + dot +
+                                    "Low " + monShort(tf::monthKeyAdd(m.chartFrom, lo)) + " " + theme::money(m.monthTotals[lo], true)
+                              : wxString("Single month");
+        if (m.rangeMonths > 1) {
+            cell(1, wxString::Format("Monthly average (%d mo)", m.rangeMonths), theme::money(m.avg, true), c.text, avgSub, c.textMuted);
+        } else {
+            int days = std::max(1, m.toDate.toDays() - m.fromDate.toDays() + 1);
+            cell(1, "Daily average", theme::money(divRound(m.total, days), true), c.text, wxString::Format("over %d days", days), c.textMuted);
+        }
 
-        // last month vs the average of the months before it (within the chart window)
+        // last month vs the average of the chart months before it
         int priorN = m.chartMonths - 1;
         tf::Money priorSum;
         for (int mi = 0; mi < priorN; ++mi) priorSum += m.monthTotals[mi];
@@ -630,26 +588,29 @@ private:
             wxString arrow = up ? wxString(L"\x25B2 ") : wxString(L"\x25BC ");
             cell(2, lastLabel, theme::money(m.last, true), c.text, arrow + wxString::Format("%.1f%%", std::fabs(d)), up ? c.negative : c.positive,
                  " vs " + monShort(m.chartFrom) + wxString(L"\x2013") + monShort(tf::monthKeyAdd(m.toKey, -1)) + " avg " +
-                     compact(pavg.toDouble()));
+                     theme::money(pavg, true));
         } else {
             cell(2, lastLabel, theme::money(m.last, true), c.text, "No earlier months to compare", c.textMuted);
         }
 
         if (m.budget.cents > 0) {
             double used = 100.0 * m.budgetSpent.cents / m.budget.cents;
-            wxString sub = compact(m.budgetSpent.toDouble()) + " of " + compact(m.budget.toDouble()) + dot;
-            wxString tail = m.overBudget > 0 ? wxString::Format("%d of %d over", m.overBudget, m.budgetedCats)
-                                             : wxString::Format("all %d on track", m.budgetedCats);
-            cell(3, "Budget used (budgeted categories)", wxString::Format("%.1f%%", used), used > 100 ? c.negative : c.text, sub, c.textMuted);
-            dc.SetFont(theme::font(Font::Small));
-            int w = dc.GetTextExtent(sub).x;
-            Text(dc, tail, r.x + 3 * cw + 22 + w, r.y + 63, Font::Small, m.overBudget > 0 ? c.negative : c.positive);
-            // slim meter under the label, right side of the cell
-            int mx = r.x + 3 * cw + 22 + 118, my = r.y + 44, mw = cw - 22 - 118 - 22;
+            tf::Money left = m.budget - m.budgetSpent;
+            wxString sub = left.isNegative() ? theme::money(-left, true) + " over " + theme::money(m.budget, true) + " budgeted"
+                                             : theme::money(left, true) + " left of " + theme::money(m.budget, true);
+            cell(3, "Budget used", wxString::Format("%.1f%%", used), used > 100 ? c.negative : c.text, sub, c.textMuted);
+            int cx = r.x + 3 * cw + 22, right = r.GetRight() - 22;
+            wxString tail = m.overBudget > 0 ? wxString::Format("%d of %d categories over", m.overBudget, m.budgetedCats)
+                                             : wxString::Format("All %d categories within", m.budgetedCats);
+            TextR(dc, tail, right, r.y + 13, Font::Small, m.overBudget > 0 ? c.negative : c.positive);
+            // meter beside the value
+            dc.SetFont(theme::font(Font::Big));
+            int vx = cx + dc.GetTextExtent(wxString::Format("%.1f%%", used)).x + 14;
+            int my = r.y + 42, mw = right - vx;
             if (mw > 40) {
-                theme::fillRoundRect(dc, wxRect(mx, my, mw, 6), 3, c.border);
+                theme::fillRoundRect(dc, wxRect(vx, my, mw, 6), 3, c.border);
                 int fw = static_cast<int>(mw * std::min(1.0, used / 100.0));
-                if (fw > 0) theme::fillRoundRect(dc, wxRect(mx, my, std::max(6, fw), 6), 3, used > 100 ? c.negative : c.accent);
+                if (fw > 0) theme::fillRoundRect(dc, wxRect(vx, my, std::max(6, fw), 6), 3, used > 100 ? c.negative : c.accent);
             }
         } else {
             cell(3, "Budget used", wxString(L"\x2014"), c.textFaint, "No budgets in this period", c.textMuted);
@@ -689,7 +650,7 @@ private:
         double total = static_cast<double>(model_.total.cents);
         double a = 0;
         // "other" groups are drawn as one slice but still hit-test individually
-        const auto& order = model_.groups;
+        const auto& order = model_.donut;
         for (size_t oi = 0; oi < order.size(); ++oi) {
             int g = order[oi];
             auto& row = model_.rows[g];
@@ -732,12 +693,12 @@ private:
             wxString name = wxControl::Ellipsize(row.name, dc, wxELLIPSIZE_END, static_cast<int>(Rin * 1.6));
             TextC(dc, name, static_cast<int>(cx), static_cast<int>(cy) - th - 16, Font::Small, c.textMuted);
             TextC(dc, theme::money(row.total, true), static_cast<int>(cx), static_cast<int>(cy) - 14, Font::Title, c.text);
-            TextC(dc, wxString::Format("%.1f%% of spending", Share(row.total)), static_cast<int>(cx), static_cast<int>(cy) + 16, Font::Small,
+            TextC(dc, wxString::Format(model_.all ? "%.1f%% of expenses" : "%.1f%% of spending", Share(row.total)), static_cast<int>(cx), static_cast<int>(cy) + 16, Font::Small,
                   c.textMuted);
         } else {
-            TextC(dc, "Total spent", static_cast<int>(cx), static_cast<int>(cy) - th - 16, Font::Small, c.textMuted);
+            TextC(dc, model_.all ? "Total expenses" : "Spent from accounts", static_cast<int>(cx), static_cast<int>(cy) - th - 16, Font::Small, c.textMuted);
             TextC(dc, theme::money(model_.total, true), static_cast<int>(cx), static_cast<int>(cy) - 14, Font::Title, c.text);
-            TextC(dc, wxString::Format("%d mo", model_.rangeMonths) + wxString(L" \x00B7 ") + compact(divRound(model_.total, model_.rangeMonths).toDouble()) + "/mo",
+            TextC(dc, rangeLabel(model_.fromDate, model_.toDate),
                   static_cast<int>(cx), static_cast<int>(cy) + 16, Font::Small, c.textMuted);
         }
     }
@@ -747,10 +708,13 @@ private:
         const auto& m = model_;
         Card(dc, r);
         Text(dc, "By month", r.x + 20, r.y + 16, Font::BodyBold, c.text);
-        tf::Money avg = divRound(m.total, m.rangeMonths);
+        tf::Money avg = m.avg;
+        bool hasBudget = false;
+        for (auto& b : m.monthBudgets) hasBudget |= b.cents > 0;
 
         double maxV = 0;
         for (auto& t : m.monthTotals) maxV = std::max(maxV, t.toDouble());
+        for (auto& b : m.monthBudgets) maxV = std::max(maxV, b.toDouble());
         if (maxV <= 0) return;
         double step = std::pow(10, std::floor(std::log10(maxV / 3)));
         for (double s : {1.0, 2.0, 2.5, 5.0, 10.0})
@@ -771,11 +735,17 @@ private:
             if (fg >= 0) {
                 auto& g = m.rows[fg];
                 theme::fillRoundRect(dc, wxRect(lx, ly + 4, 8, 8), 2, slotColour(g.slot));
-                Text(dc, g.name + "  " + theme::money(divRound(g.total, m.rangeMonths), true) + "/mo avg", lx + 13, ly, Font::Small, c.text);
+                Text(dc, g.name + "  " + theme::money(g.avg, true) + "/mo avg", lx + 13, ly, Font::Small, c.text);
             } else {
                 dc.SetPen(wxPen(c.text, 1, wxPENSTYLE_SHORT_DASH));
                 dc.DrawLine(lx, ly + 8, lx + 16, ly + 8);
-                Text(dc, "Monthly average " + theme::money(avg, true), lx + 22, ly, Font::Small, c.textMuted);
+                wxString a = "Average " + theme::money(avg, true);
+                Text(dc, a, lx + 22, ly, Font::Small, c.textMuted);
+                if (hasBudget) {
+                    int bx = lx + 22 + dc.GetTextExtent(a).x + 18;
+                    theme::fillRoundRect(dc, wxRect(bx, ly + 6, 16, 3), 1, c.text);
+                    Text(dc, "Budgeted", bx + 22, ly, Font::Small, c.textMuted);
+                }
             }
         }
         TextR(dc, wxString::Format("%s %d", monShort(m.chartFrom), m.chartFrom / 100) + wxString(L" \x2013 ") +
@@ -823,6 +793,19 @@ private:
                 base += v;
             }
         }
+        // budget marker per month: a short bar wider than the column
+        if (fg < 0 && hasBudget) {
+            gc->SetPen(*wxTRANSPARENT_PEN);
+            for (int mi = 0; mi < n; ++mi) {
+                if (m.monthBudgets[mi].cents <= 0) continue;
+                double x = plot.x + slot * mi + (slot - bw) / 2 - 4;
+                double by = Y(m.monthBudgets[mi].toDouble());
+                wxColour bc = m.inRange(mi) ? c.text : theme::blend(c.text, c.surface, 0.6);
+                if (hoverMonth_ >= 0 && hoverMonth_ != mi) bc = theme::blend(bc, c.surface, 0.5);
+                gc->SetBrush(wxBrush(bc));
+                gc->DrawRectangle(x, by - 1.5, bw + 8, 3);
+            }
+        }
         // average line across the in-range span
         if (m.rangeMonths > 1) {
             double ay = Y(avg.toDouble());
@@ -840,12 +823,73 @@ private:
             bool last = mi == n - 1;
             double v = fg >= 0 ? m.rows[fg].months[mi].toDouble() : m.monthTotals[mi].toDouble();
             double top = fg >= 0 ? m.monthTotals[mi].toDouble() : v;
+            if (fg < 0) top = std::max(top, m.monthBudgets[mi].toDouble());
             wxColour lc = inR ? c.textMuted : c.textFaint;
             if (hoverMonth_ == mi) lc = c.text;
             // value labels only where they carry information: last month, hovered month, focus group
             if (last || hoverMonth_ == mi || fg >= 0)
                 TextC(dc, compact(v), cx, static_cast<int>(Y(top)) - 17, last ? Font::SmallBold : Font::Small, last ? c.text : lc);
             TextC(dc, monShort(key), cx, plot.GetBottom() + 7, last ? Font::SmallBold : Font::Small, inR ? (last ? c.text : c.textMuted) : c.textFaint);
+        }
+    }
+
+    // "Spent from accounts 43,754.43 + Deducted from pay 25,610.70 (...) = Total expenses 69,365.13"
+    std::vector<std::pair<wxString, bool>> TieOut() const {  // (text, emphasised)
+        const auto& d = model_.d;
+        std::vector<std::pair<wxString, bool>> parts;
+        wxString items;
+        for (size_t i = 0; i < d.payrollItems.size(); ++i)
+            items += (i ? ", " : "") + theme::u8(d.payrollItems[i].name) + " " + moneyNoSym(d.payrollItems[i].amount);
+        if (d.payroll.isZero()) {
+            parts.push_back({"Every expense in this period was paid from your accounts; nothing was withheld from pay.", false});
+            return parts;
+        }
+        tf::Money spent = d.allExpenses - d.payroll;
+        if (!model_.all) {
+            parts.push_back({"Spent from accounts ", false});
+            parts.push_back({moneyNoSym(spent), true});
+            parts.push_back({" + withheld from pay ", false});
+            parts.push_back({moneyNoSym(d.payroll), true});
+            parts.push_back({" (" + items + ") = total expenses ", false});
+            parts.push_back({moneyNoSym(d.allExpenses), true});
+        } else {
+            parts.push_back({"Includes ", false});
+            parts.push_back({moneyNoSym(d.payroll), true});
+            parts.push_back({" withheld from pay (" + items + "), not budgeted. Spent from accounts ", false});
+            parts.push_back({moneyNoSym(spent), true});
+        }
+        return parts;
+    }
+
+    // Name-cell chips: "1 over" when a group hides an overspent subcategory; "withheld" when the
+    // row's spending includes payroll deductions (All expenses scope).
+    std::vector<std::pair<wxString, bool>> Chips(const Row& r) const {  // (label, alert)
+        std::vector<std::pair<wxString, bool>> out;
+        if (r.overLeaves > 0 && !r.kids.empty()) out.push_back({wxString::Format("%d over", r.overLeaves), true});
+        if (model_.all && !r.payroll.isZero()) out.push_back({"withheld", false});
+        return out;
+    }
+    int ChipsWidth(wxDC& dc, const Row& r) const {
+        auto chips = Chips(r);
+        if (chips.empty()) return 0;
+        wxFont keep = dc.GetFont();
+        dc.SetFont(theme::font(Font::Small));
+        int w = 0;
+        for (auto& [t, alert] : chips) w += 8 + dc.GetTextExtent(t).x + 12;
+        dc.SetFont(keep);
+        return w;
+    }
+    void DrawChips(wxDC& dc, const Row& r, int x, int y, int rowH, bool dim) {
+        auto& c = colors();
+        dc.SetFont(theme::font(Font::Small));
+        for (auto& [t, alert] : Chips(r)) {
+            auto ts = dc.GetTextExtent(t);
+            wxRect pill(x + 8, y + rowH / 2 - 8, ts.x + 12, 16);
+            wxColour base = alert ? c.negative : c.textMuted;
+            theme::fillRoundRect(dc, pill, 8, theme::blend(base, c.surface, dim ? 0.92 : 0.87));
+            dc.SetTextForeground(dim ? theme::blend(base, c.surface, 0.4) : base);
+            dc.DrawText(t, pill.x + (pill.width - ts.x) / 2, pill.y + (pill.height - ts.y) / 2);
+            x = pill.GetRight() + 1;
         }
     }
 
@@ -856,46 +900,43 @@ private:
 
         const int x0 = card.x + 20, x1 = card.GetRight() - 20;
         // column right edges, from the right
-        const int wUsed = 108, wBudget = 84, wShare = 58, wSpent = 94, wAvg = 82, wLast = 80, wTrend = 80;
-        int rUsed = x1, rBudget = rUsed - wUsed, rShare = rBudget - wBudget, rSpent = rShare - wShare, rAvg = rSpent - wSpent,
+        const int wUsed = 96, wLeft = 80, wBudget = 88, wSpent = 92, wAvg = 80, wLast = 76, wTrend = 70;
+        int rUsed = x1, rLeft = rUsed - wUsed, rBudget = rLeft - wLeft, rSpent = rBudget - wBudget, rAvg = rSpent - wSpent,
             rLast = rAvg - wAvg, rTrend = rLast - wLast;
         int trendL = rTrend - wTrend + 12;
         int nameR = trendL - 12;
 
-        const int headerH = 40, rowH = 27, footH = 40;
+        const int headerH = 40, footH = 40, noteH = 30;
         int y = card.y;
-        // header
         int hy = y + 14;
         auto header = [&](const wxString& label, int right, SortKey key, bool leftAlign = false, int left = 0) {
             bool active = sortKey_ == key;
-            wxString s = label;
             dc.SetFont(theme::font(active ? Font::SmallBold : Font::Small));
-            int w = dc.GetTextExtent(s).x;
+            int w = dc.GetTextExtent(label).x;
             int arrowW = active ? 12 : 0;
             int tx = leftAlign ? left : right - w - arrowW;
-            Text(dc, s, tx, hy, active ? Font::SmallBold : Font::Small, active ? c.text : c.textMuted);
-            if (active) {
-                dc.SetFont(theme::font(Font::Small));
-                Text(dc, sortDesc_ ? wxString(L"\x2193") : wxString(L"\x2191"), tx + w + 3, hy, Font::Small, c.text);
-            }
+            Text(dc, label, tx, hy, active ? Font::SmallBold : Font::Small, active ? c.text : c.textMuted);
+            if (active) Text(dc, sortDesc_ ? wxString(L"\x2193") : wxString(L"\x2191"), tx + w + 3, hy, Font::Small, c.text);
             headerRects_.push_back({wxRect(tx - 4, y + 6, w + arrowW + 8, headerH - 10), key});
         };
         header("Category", 0, SortKey::Name, true, x0);
-        Text(dc, wxString::Format("%d mo trend", m.chartMonths), trendL, hy, Font::Small, c.textMuted);
+        Text(dc, wxString::Format("%d-month trend", m.chartMonths), trendL, hy, Font::Small, c.textMuted);
         header(monShort(m.toKey), rLast, SortKey::Last);
         header("Avg / mo", rAvg, SortKey::Avg);
         header("Spent", rSpent, SortKey::Spent);
-        TextR(dc, "Share", rShare, hy, Font::Small, c.textMuted);
-        header("Budget", rBudget, SortKey::Budget);
+        header("Budgeted", rBudget, SortKey::Budget);
+        header("Left", rLeft, SortKey::Left);
         header("Used", rUsed, SortKey::Used);
         y += headerH;
         dc.SetPen(wxPen(c.border));
         dc.DrawLine(card.x + 1, y - 1, card.GetRight(), y - 1);
 
-        int bodyTop = y, bodyBottom = card.GetBottom() - footH;
+        int bodyTop = y, bodyBottom = card.GetBottom() - footH - noteH;
+        // Row height adapts (24..30 px) so every visible row fits without scrolling when possible:
+        // a total row that sums rows the reader cannot see is not a total they can check.
+        int rowH = std::clamp((bodyBottom - bodyTop) / std::max<int>(1, static_cast<int>(visible_.size())), 24, 30);
         bodyRows_ = std::max(1, (bodyBottom - bodyTop) / rowH);
         ClampScroll();
-        int focusRow = FocusRow();
         int fg = FocusGroup();
         tf::Id sel = selectedId_;
         int textOff = (rowH - TextH(dc, Font::Body)) / 2;
@@ -915,7 +956,6 @@ private:
                 dc.SetPen(*wxTRANSPARENT_PEN);
                 dc.DrawRectangle(rr);
             }
-            // separator above groups (except the first)
             if (r.depth == 0 && shown > 0) {
                 dc.SetPen(wxPen(theme::blend(c.border, c.surface, 0.35)));
                 dc.DrawLine(x0, y, x1, y);
@@ -930,29 +970,37 @@ private:
             if (r.depth == 0) {
                 if (!r.kids.empty()) {
                     bool open = expanded_.count(r.id) > 0;
-                    dc.SetFont(theme::font(Font::Icon));
-                    dc.SetTextForeground(c.textMuted);
                     wxString glyph(open ? wchar_t(0xE70D) : wchar_t(0xE76C));
                     wxFont caretFont = theme::font(Font::Icon);
                     caretFont.SetPointSize(7);
                     dc.SetFont(caretFont);
+                    dc.SetTextForeground(c.textMuted);
                     auto gs = dc.GetTextExtent(glyph);
                     dc.DrawText(glyph, nx + (12 - gs.x) / 2, y + (rowH - gs.y) / 2);
                     caretRects_.push_back({wxRect(nx - 6, y, 24, rowH), idx});
                 }
                 nx += 18;
-                theme::fillRoundRect(dc, wxRect(nx, y + rowH / 2 - 5, 10, 10), 3, dimRow ? theme::blend(slotColour(r.slot), c.surface, 0.6) : slotColour(r.slot));
+                theme::fillRoundRect(dc, wxRect(nx, y + rowH / 2 - 5, 10, 10), 3,
+                                     dimRow ? theme::blend(slotColour(r.slot), c.surface, 0.6) : slotColour(r.slot));
                 nx += 18;
                 dc.SetFont(theme::font(isSel ? Font::BodyBold : Font::Body));
                 dc.SetTextForeground(txt);
-                theme::drawTextEllipsized(dc, r.name, nx, ty, nameR - nx);
+                int nameW = dc.GetTextExtent(r.name).x;
+                int chipsW = ChipsWidth(dc, r);
+                if (nx + nameW + chipsW > nameR) chipsW = 0;  // no room: the tooltip still explains
+                theme::drawTextEllipsized(dc, r.name, nx, ty, nameR - nx - chipsW);
+                if (chipsW) DrawChips(dc, r, nx + nameW, y, rowH, dimRow);
             } else {
                 nx += 36;
                 dc.SetPen(wxPen(theme::blend(slotColour(r.slot), c.surface, 0.55), 2));
                 dc.DrawLine(nx - 12, y + 6, nx - 12, y + rowH - 6);
                 dc.SetFont(theme::font(isSel ? Font::BodyBold : Font::Body));
                 dc.SetTextForeground(dimRow ? c.textFaint : c.textMuted);
-                theme::drawTextEllipsized(dc, r.name, nx, ty, nameR - nx);
+                int nameW = dc.GetTextExtent(r.name).x;
+                int chipsW = ChipsWidth(dc, r);
+                if (nx + nameW + chipsW > nameR) chipsW = 0;  // no room: the tooltip still explains
+                theme::drawTextEllipsized(dc, r.name, nx, ty, nameR - nx - chipsW);
+                if (chipsW) DrawChips(dc, r, nx + nameW, y, rowH, dimRow);
             }
 
             // trend: mini columns, last month emphasised
@@ -985,20 +1033,19 @@ private:
                 if (v.isZero()) TextR(dc, wxString(L"\x2014"), right, ty, Font::Body, c.textFaint);
                 else TextR(dc, moneyNoSym(v), right, ty, f, col);
             };
-            Font nf = r.depth == 0 ? Font::Numeric : Font::Numeric;
-            amount(r.last, rLast, num, nf);
-            amount(divRound(r.total, m.rangeMonths), rAvg, num, nf);
+            amount(r.last, rLast, num, Font::Numeric);
+            amount(r.avg, rAvg, num, Font::Numeric);
             amount(r.total, rSpent, txt, r.depth == 0 ? Font::NumericBold : Font::Numeric);
-            TextR(dc, wxString::Format("%.1f%%", Share(r.total)), rShare, ty, Font::Body, r.depth == 0 ? (dimRow ? c.textFaint : c.textMuted) : c.textFaint);
             if (r.budget.cents > 0) {
                 TextR(dc, moneyNoSym(r.budget), rBudget, ty, Font::Numeric, num);
+                tf::Money left = r.budget - r.budgetSpent;
+                bool over = left.isNegative();
+                TextR(dc, moneyNoSym(left), rLeft, ty, over ? Font::NumericBold : Font::Numeric, over ? c.negative : num);
                 double used = 100.0 * r.budgetSpent.cents / r.budget.cents;
-                bool over = used > 100.0;
                 wxString pct = wxString::Format(used > 99.5 && used < 100.5 && used != 100.0 ? "%.1f%%" : "%.0f%%", used);
-                dc.SetFont(theme::font(Font::Body));
-                int pw = 50;
-                TextR(dc, pct, rUsed, ty, over ? Font::BodyBold : Font::Body, over ? c.negative : num);
-                int mw = wUsed - pw - 16, mx = rUsed - pw - mw - 4, my = y + rowH / 2 - 2;
+                int pw = 46;
+                TextR(dc, pct, rUsed, ty + 1, over ? Font::SmallBold : Font::Small, over ? c.negative : num);
+                int mw = wUsed - pw - 18, mx = rUsed - pw - mw - 2, my = y + rowH / 2 - 2;
                 theme::fillRoundRect(dc, wxRect(mx, my, mw, 5), 2, theme::blend(c.border, c.surface, 0.1));
                 int fw = static_cast<int>(mw * std::min(1.0, used / 100.0));
                 wxColour fc = over ? c.negative : theme::blend(c.textMuted, c.surface, 0.35);
@@ -1006,38 +1053,57 @@ private:
                 if (fw > 0) theme::fillRoundRect(dc, wxRect(mx, my, std::max(4, fw), 5), 2, fc);
             } else {
                 TextR(dc, wxString(L"\x2014"), rBudget, ty, Font::Body, c.textFaint);
-                TextR(dc, "", rUsed, ty, Font::Body, c.textFaint);
+                TextR(dc, "not budgeted", rUsed, ty + 1, Font::Small, c.textFaint);
             }
             y += rowH;
             if (gc) gc->Flush();
         }
         gc.reset();
-        (void)focusRow;
 
         // scroll indicator
         int total = static_cast<int>(visible_.size());
         if (total > bodyRows_) {
             int trackH = bodyRows_ * rowH;
             int th = std::max(24, trackH * bodyRows_ / total);
-            int ty = bodyTop + (trackH - th) * scroll_ / std::max(1, total - bodyRows_);
-            theme::fillRoundRect(dc, wxRect(card.GetRight() - 7, ty, 4, th), 2, c.borderStrong);
+            int sy = bodyTop + (trackH - th) * scroll_ / std::max(1, total - bodyRows_);
+            theme::fillRoundRect(dc, wxRect(card.GetRight() - 7, sy, 4, th), 2, c.borderStrong);
         }
 
         // footer totals
-        int fy = card.GetBottom() - footH + 1;
+        int fy = card.GetBottom() - footH - noteH + 1;
         dc.SetPen(wxPen(c.border));
         dc.DrawLine(card.x + 1, fy, card.GetRight(), fy);
         int fty = fy + (footH - TextH(dc, Font::BodyBold)) / 2;
         Text(dc, "Total", x0 + 36, fty, Font::BodyBold, c.text);
-        dc.SetFont(theme::font(Font::Small));
         TextR(dc, moneyNoSym(m.last), rLast, fty, Font::NumericBold, c.text);
-        TextR(dc, moneyNoSym(divRound(m.total, m.rangeMonths)), rAvg, fty, Font::NumericBold, c.text);
+        TextR(dc, moneyNoSym(m.avg), rAvg, fty, Font::NumericBold, c.text);
         TextR(dc, moneyNoSym(m.total), rSpent, fty, Font::NumericBold, c.text);
-        TextR(dc, "100%", rShare, fty, Font::Body, c.textMuted);
         if (m.budget.cents > 0) {
             TextR(dc, moneyNoSym(m.budget), rBudget, fty, Font::NumericBold, c.text);
+            tf::Money left = m.budget - m.budgetSpent;
+            TextR(dc, moneyNoSym(left), rLeft, fty, Font::NumericBold, left.isNegative() ? c.negative : c.text);
             double used = 100.0 * m.budgetSpent.cents / m.budget.cents;
-            TextR(dc, wxString::Format("%.0f%%", used), rUsed, fty, Font::BodyBold, used > 100 ? c.negative : c.text);
+            TextR(dc, wxString::Format("%.1f%%", used), rUsed, fty, Font::BodyBold, used > 100 ? c.negative : c.text);
+        }
+
+        // tie-out to the income statement
+        int ny = card.GetBottom() - noteH + 1;
+        dc.SetPen(wxPen(c.border));
+        dc.DrawLine(card.x + 1, ny, card.GetRight(), ny);
+        int nty = ny + (noteH - TextH(dc, Font::Small)) / 2 - 1;
+        int nx = x0;
+        for (auto& [t, bold] : TieOut()) {
+            Font f = bold ? Font::SmallBold : Font::Small;
+            dc.SetFont(theme::font(f));
+            int w = dc.GetTextExtent(t).x;
+            if (nx + w > x1) {
+                dc.SetFont(theme::font(f));
+                dc.SetTextForeground(bold ? c.text : c.textMuted);
+                theme::drawTextEllipsized(dc, t, nx, nty, x1 - nx);
+                break;
+            }
+            Text(dc, t, nx, nty, f, bold ? c.text : c.textMuted);
+            nx += w;
         }
     }
 
@@ -1077,6 +1143,15 @@ SpendingReport::SpendingReport(wxWindow* parent, AppContext& ctx) : wxPanel(pare
     periodSeg_->SetSelection(static_cast<int>(period_));
     periodSeg_->onChange = [this](int i) { SetPeriod(static_cast<Period>(i)); };
     bar->Add(periodSeg_, 0, wxALIGN_CENTER_VERTICAL);
+    scopeSeg_ = new SegmentedControl(this, {"Spent from accounts", "All expenses"});
+    scopeSeg_->SetSelection(0);
+    scopeSeg_->SetToolTip("Spent from accounts leaves out payroll deductions (taxes and benefits withheld from pay).\n"
+                          "All expenses includes them, as on an income statement.");
+    scopeSeg_->onChange = [this](int i) {
+        allExpenses_ = i == 1;
+        Load();
+    };
+    bar->Add(scopeSeg_, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, theme::kGap * 2);
     bar->AddStretchSpacer(1);
     expandBtn_ = new FlatButton(this, "Collapse all", ButtonStyle::Ghost);
     expandBtn_->onClick = [this] {
@@ -1102,7 +1177,7 @@ void SpendingReport::UpdateExpandLabel() {
 }
 
 void SpendingReport::Load() {
-    canvas_->Load(period_);
+    canvas_->Load(period_, allExpenses_ ? tf::SpendScope::AllExpenses : tf::SpendScope::OutOfPocket);
     UpdateExpandLabel();
     if (onChanged) onChanged();
 }
@@ -1113,9 +1188,15 @@ void SpendingReport::SetPeriod(Period p) {
     Load();
 }
 
+void SpendingReport::SetAllExpenses(bool all) {
+    allExpenses_ = all;
+    scopeSeg_->SetSelection(all ? 1 : 0);
+    Load();
+}
+
 wxString SpendingReport::PeriodLabel() const {
     const auto& m = canvas_->model();
-    return "Spending " + rangeLabel(m.fromDate, m.toDate);
+    return (m.all ? "All expenses " : "Spending ") + rangeLabel(m.fromDate, m.toDate);
 }
 
 void SpendingReport::ExportCsv() {
@@ -1133,19 +1214,30 @@ void SpendingReport::ExportCsv() {
     wxString out = "Group,Category";
     int firstMi = m.chartMonths - m.rangeMonths;
     for (int mi = firstMi; mi < m.chartMonths; ++mi) out += "," + theme::u8(tf::monthKeyLabel(tf::monthKeyAdd(m.chartFrom, mi)));
-    out += ",Total,Average per month,Share %,Budget\n";
+    out += ",Total,Average per month,Share %,Budgeted,Left,Deducted from pay\n";
+    auto money = [](tf::Money v) { return theme::u8(v.toPlain()); };
     auto line = [&](const Row& r, const wxString& group) {
         out += q(group) + "," + q(r.depth == 0 ? wxString() : r.name);
-        for (int mi = firstMi; mi < m.chartMonths; ++mi) out += "," + theme::u8(r.months[mi].toPlain());
+        for (int mi = firstMi; mi < m.chartMonths; ++mi) out += "," + money(r.months[mi]);
         double share = m.total.cents > 0 ? 100.0 * r.total.cents / m.total.cents : 0.0;
-        out += "," + theme::u8(r.total.toPlain()) + "," + theme::u8(divRound(r.total, m.rangeMonths).toPlain()) +
-               wxString::Format(",%.2f,", share) + (r.budget.cents > 0 ? theme::u8(r.budget.toPlain()) : wxString()) + "\n";
+        out += "," + money(r.total) + "," + money(r.avg) + wxString::Format(",%.2f,", share);
+        out += r.budget.cents > 0 ? money(r.budget) + "," + money(r.budget - r.budgetSpent) : wxString(",");
+        out += "," + (r.payroll.isZero() ? wxString() : money(r.payroll)) + "\n";
     };
     for (int g : m.groups) {
         line(m.rows[g], m.rows[g].name);
         for (int k : m.rows[g].kids)
-            if (!m.rows[k].total.isZero()) line(m.rows[k], m.rows[g].name);
+            if (!m.rows[k].total.isZero() || m.rows[k].budget.cents > 0) line(m.rows[k], m.rows[g].name);
     }
+    out += q("Total") + ",";
+    for (int mi = firstMi; mi < m.chartMonths; ++mi) out += "," + money(m.monthTotals[mi]);
+    out += "," + money(m.total) + "," + money(m.avg) + ",100.00," + money(m.budget) + "," + money(m.budget - m.budgetSpent) + "," +
+           money(m.d.payroll) + "\n";
+    out += "\n" + q(m.all ? "Scope: all expenses, including payroll deductions" : "Scope: spent from accounts; payroll deductions excluded") + "\n";
+    out += q("Spent from accounts") + "," + money(m.d.allExpenses - m.d.payroll) + "\n";
+    out += q("Deducted from pay") + "," + money(m.d.payroll) + "\n";
+    out += q("Total expenses") + "," + money(m.d.allExpenses) + "\n";
+    out += q("Refunds netted") + "," + money(m.d.refunds) + "\n";
     wxFFile f(dlg.GetPath(), "wb");
     if (!f.IsOpened() || !f.Write(out, wxConvUTF8)) {
         if (ctx_.setStatus) ctx_.setStatus("Could not write " + dlg.GetPath());

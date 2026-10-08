@@ -367,6 +367,10 @@ bool ReportsView::ApplyState(const wxString& state) {
                              : state == "spending_3m"  ? SpendingReport::Period::ThreeMonths
                                                        : SpendingReport::Period::TwelveMonths);
     }
+    else if (state == "spending_all") {
+        SetKind(Kind::Spending);
+        spending_->SetAllExpenses(true);
+    }
     else if (state == "income_expense") SetKind(Kind::IncomeExpense);
     else if (state == "networth") SetKind(Kind::NetWorth);
     else return false;

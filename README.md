@@ -20,6 +20,7 @@ src/core/            ledger_core: UI-independent static library (no wx)
   Commands.h         undo/redo: fine-grained commands + whole-DB snapshot command
   Fixture.h          budget CSV import + reference fixture builder
   BalanceSheet.h     accounting identity as of a date (computed retained / current-year earnings)
+  Spending.h         spending report model: payroll deductions vs out-of-pocket, budget vs actual, footed averages
 src/app/             track-finance.exe (wxWidgets)
   App.cpp            wWinMain: headless CLI modes, then wxApp
   Cli.*              argument parsing, --fixture, --bench-import
@@ -127,7 +128,7 @@ track-finance.exe --bench-import <qif> --db <new.db>
 | `register`          | Checking register, newest first, entry row empty               | `top`, `bottom`, `entry` |
 | `register_entry`    | Checking register with a half-typed new transaction            |                   |
 | `budget`            | September 2026 envelope budget                                 | `edit`, `yyyymm` |
-| `reports_spending`  | spending by category (donut + ranked bars)                     |                   |
+| `reports_spending`  | spending by category: KPIs, donut, monthly stacks with budget markers, budget-vs-actual table, tie-out to total expenses | `spending_month`, `spending_3m`, `spending_12m`, `spending_all` |
 | `reports_income`    | income vs expense by month                                     |                   |
 | `reports_networth`  | net worth line                                                 |                   |
 | `import`            | preview of `data/checking_sep.ofx` (16 matched, 1 new)         | `empty`, `done` |
@@ -176,6 +177,8 @@ the reconcile dialogs, and Actual has no statement-balance reconcile prefill.
   * After the OFX import the session is balanced immediately and check #1051 stays outstanding.
   * A manual reconcile works.
   * An out-of-balance finish throws.
+* Spending report: payroll deductions separated from out-of-pocket spending (spending + withheld = total expenses,
+  tied to ledger activity), refunds netted, per-leaf budget vs actual, every column foots.
 * Budget: rollover, overspending absorbed into To Budget, carry-negative categories, refunds, fixture values,
   payroll withholding netted into take-home pay (not overspending), opening balances as funds, and the cash
   identity To Budget + category balances = on-budget account balances for every month of the fixture.
