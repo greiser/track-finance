@@ -65,6 +65,7 @@ set(TF_APP_SOURCES
   src/app/Widgets.cpp
   src/app/views/AccountsView.cpp
   src/app/views/RegisterView.cpp
+  src/app/views/RegisterEntry.cpp
   src/app/views/BudgetView.cpp
   src/app/views/ReportsView.cpp
   src/app/views/ImportView.cpp
