@@ -70,4 +70,6 @@ TEST_CASE("cleanBankPayee") {
     CHECK(cleanBankPayee("DEBIT WALGREENS #4412") == "Walgreens");
     CHECK(cleanBankPayee("COMCAST XFINITY 800-266-2278") == "Comcast Xfinity");
     CHECK(cleanBankPayee("ROSE CITY CLIMBING ACH") == "Rose City Climbing");
+    CHECK(cleanBankPayee("ATM FEE REBATE") == "ATM Fee Rebate");
+    CHECK(cleanBankPayee("ATMOSPHERE CAFE") == "Atmosphere Cafe");
 }

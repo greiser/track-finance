@@ -1,0 +1,15 @@
+{
+  "flow": "import OFX statement + reconcile Checking to the statement balance",
+  "ours_interactions": 7,
+  "gnucash_interactions": 55,
+  "actual_interactions": "6-8",
+  "steps": [
+    "Sidebar Import (Ctrl+I skips the next step)",
+    "Choose file...",
+    "Pick checking_sep.ofx in the file dialog (double-click = 2)",
+    "Import 17 (account auto-mapped, duplicates skipped by FITID, register items matched)",
+    "Reconcile now (statement date + ending balance prefilled from LEDGERBAL, bank items pre-checked, difference 0.00)",
+    "Finish reconcile"
+  ],
+  "notes": "Ctrl+I gives 6; dropping the .ofx on the Import view gives 3. The bank-to-book proof (statement - outstanding + in transit = register balance) is computed live, no extra interaction."
+}

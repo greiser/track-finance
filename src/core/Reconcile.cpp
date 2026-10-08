@@ -63,6 +63,29 @@ Money ReconcileSession::checkedWithdrawals() const {
     return m;
 }
 
+Money ReconcileSession::outstandingDeposits() const {
+    Money m;
+    for (auto& it : items_)
+        if (!it.checked && !it.afterStatement && it.amount.cents > 0) m += it.amount;
+    return m;
+}
+
+Money ReconcileSession::outstandingWithdrawals() const {
+    Money m;
+    for (auto& it : items_)
+        if (!it.checked && !it.afterStatement && it.amount.cents < 0) m += it.amount;
+    return m;
+}
+
+int ReconcileSession::outstandingCount(bool deposits) const {
+    int n = 0;
+    for (auto& it : items_)
+        if (!it.checked && !it.afterStatement && (deposits ? it.amount.cents > 0 : it.amount.cents < 0)) ++n;
+    return n;
+}
+
+Money ReconcileSession::bookBalance() const { return ledger_.balance(account_, date_, false); }
+
 void ReconcileSession::finish(bool force) {
     if (!balanced() && !force) throw std::logic_error("reconcile is out of balance by " + difference().format(true));
     DbTxn tx(ledger_.db());
