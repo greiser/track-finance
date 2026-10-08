@@ -1,0 +1,15 @@
+{
+  "import_clicks": 5,
+  "reconcile_clicks": 2,
+  "total_clicks": 7,
+  "baselines": {"gnucash": 55, "actual": "6-8"},
+  "steps": [
+    "Sidebar Import (1 click; Ctrl+I skips step 2)",
+    "Choose file... (1 click)",
+    "Double-click checking_sep.ofx in the file dialog (2 clicks)",
+    "Review screen: account auto-mapped by account number, 16 matched + 1 new pre-selected, category proposed, cleared-after-import already equals statement balance; click 'Import 17 transactions' (1 click, or Ctrl+Enter)",
+    "Reconcile now: statement date and ending balance prefilled from LEDGERBAL, matched items pre-checked, difference 0.00 (1 click)",
+    "Finish reconcile (1 click)"
+  ],
+  "shortcuts": "Drag-and-drop the .ofx onto the Import view replaces steps 1-3: 3 clicks total"
+}

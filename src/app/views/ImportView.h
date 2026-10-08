@@ -1,10 +1,15 @@
 // Import flow (one screen, three states):
 //   Empty   -> drop zone / "Choose file..."
-//   Preview -> OFX: target account (auto-mapped), per-item Match/New/Duplicate with proposed
-//              payee+category; QIF: summary. One click "Import".
+//   Preview -> OFX review: a summary strip (target account, statement balance, projected cleared
+//              balance after import, register balance) above one table grouped into
+//              New / Matched / Already imported / In register but not on the statement.
+//              Every bank item has an include checkbox; New items have a category picker; the
+//              account is a picker too. One click "Import N transactions".
+//              QIF: summary card.
 //   Done    -> result summary + "Reconcile now" (prefilled from the statement's ledger balance).
 #pragma once
 #include <memory>
+#include <vector>
 
 #include "OfxImport.h"
 #include "ViewBase.h"
@@ -12,11 +17,41 @@
 class HeaderBar;
 class FlatButton;
 class ImportCanvas;
-class wxChoice;
 
 class ImportView : public ViewBase {
 public:
     enum class Stage { Empty, PreviewOfx, PreviewQif, Done };
+
+    // One display row of the OFX review table (built from the plan + ledger, not in paint).
+    struct Row {
+        enum class Kind { New, Match, Duplicate, Outstanding };
+        Kind kind = Kind::New;
+        int item = -1;             // index into plan items; -1 for Outstanding register items
+        tf::Date date;
+        wxString payee;
+        wxString bank;             // bank's NAME (+ memo)
+        wxString category;         // proposed (New) or the register's category (Match)
+        wxString match;            // how it matched: "same day", "#1049", ...
+        tf::Money amount;
+        bool include = false;
+        bool toggleable = false;
+    };
+    // Balance projection for the summary strip.
+    struct Summary {
+        wxString accountName;
+        wxString accountHow;       // why this account was chosen
+        bool accountRecognised = false;
+        tf::Date stmtDate;
+        bool hasStmtBalance = false;
+        tf::Money stmtBalance;
+        tf::Money clearedNow;      // cleared+reconciled through stmtDate, today
+        tf::Money clearedAfter;    // ... after applying the plan as currently selected
+        tf::Money registerNow, registerAfter;
+        int newIncluded = 0, matchIncluded = 0, outstanding = 0;
+        tf::Money outstandingSum;
+        tf::Money deposits, withdrawals;   // included bank items
+    };
+
     ImportView(wxWindow* parent, AppContext& ctx);
     void Reload() override;
     bool ApplyState(const wxString& state) override;  // "default"/"preview" (sample OFX), "empty", "done"
@@ -26,25 +61,36 @@ public:
     void ChooseFile();
     void DoImport();
 
+    // Review-table actions (called by the canvas).
+    void ToggleInclude(int item);
+    void SetSectionIncluded(Row::Kind kind, bool on);
+    void PickCategory(int item, const wxPoint& screenPos);
+    void PickAccount(const wxPoint& screenPos);
+
     Stage GetStage() const { return stage_; }
     const tf::OfxPlan* Plan() const { return plan_.get(); }
     const wxString& FilePath() const { return path_; }
     const wxString& ResultText() const { return result_; }
+    const std::vector<Row>& Rows() const { return rows_; }
+    const Summary& Sum() const { return sum_; }
+    int IncludedCount() const;
 
 private:
     void UpdateChrome();
-    void FillAccountChoice();
-    void Replan();
+    void Replan(tf::Id account);
+    void BuildModel();
+    void TidyPayees();
+    wxString CategoryLabel(tf::Id accountId) const;
 
     Stage stage_ = Stage::Empty;
     wxString path_;
     wxString result_;
     std::unique_ptr<tf::OfxPlan> plan_;
     std::vector<tf::OfxStatement> stmts_;
-    std::vector<tf::Id> choiceIds_;
+    std::vector<Row> rows_;
+    Summary sum_;
     tf::Id lastAccount_ = tf::kNoId;
     HeaderBar* header_;
-    wxChoice* account_;
     FlatButton* choose_;
     FlatButton* import_;
     FlatButton* reconcile_;
