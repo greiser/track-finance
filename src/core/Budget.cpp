@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <map>
+#include <set>
 #include <unordered_map>
 
 namespace tf {
@@ -22,6 +23,16 @@ int BudgetEngine::firstMonth() const {
     return first;
 }
 
+namespace {
+
+struct MonthFunds {
+    Money gross, withheld, starting, offBudget;
+    std::map<Id, Money> withheldBy, incomeBy;
+    Money total() const { return gross - withheld + starting + offBudget; }
+};
+
+}  // namespace
+
 BudgetMonth BudgetEngine::month(int monthKey) const {
     BudgetMonth out;
     out.monthKey = monthKey;
@@ -29,38 +40,107 @@ BudgetMonth BudgetEngine::month(int monthKey) const {
     int start = firstMonth();
     if (start == 0 || start > monthKey) start = monthKey;
 
-    // activity per (category, month) and income per month, in one query each.
-    std::map<std::pair<Id, int>, Money> act;
-    std::map<int, Money> income;
+    // ---- classify every split of every transaction that touches budget cash
+    std::map<std::pair<Id, int>, Money> act;  // envelope activity per (category, month)
+    std::map<int, MonthFunds> funds;
+    std::set<Id> envelopeUse;                 // categories with envelope activity at any date
+    Money cash;                               // budget cash at the end of monthKey
     {
+        struct S { Id acct; AccountType type; bool onBudget; Money amount; };
         auto st = const_cast<Ledger&>(ledger_).db().prepare(
-            "SELECT s.account_id, t.date/100 AS mk, a.type, SUM(s.amount) FROM splits s JOIN transactions t ON t.id=s.txn_id "
-            "JOIN accounts a ON a.id=s.account_id WHERE a.type IN (2,3) AND t.date/100 BETWEEN ? AND ? GROUP BY s.account_id, mk");
-        st.bindAll(start, monthKey);
+            "SELECT s.txn_id, t.date/100, s.account_id, a.type, a.on_budget, s.amount FROM splits s "
+            "JOIN transactions t ON t.id=s.txn_id JOIN accounts a ON a.id=s.account_id ORDER BY s.txn_id");
+        std::vector<S> txn;
+        Id cur = kNoId;
+        int curMonth = 0;
+        auto flush = [&]() {
+            if (txn.empty()) return;
+            bool touchesCash = false, paycheck = false;
+            for (auto& s : txn) {
+                bool isCash = (s.type == AccountType::Asset || s.type == AccountType::Liability) && s.onBudget;
+                touchesCash |= isCash;
+                paycheck |= s.type == AccountType::Income;
+            }
+            if (touchesCash) {
+                bool inRange = curMonth <= monthKey;
+                MonthFunds* f = inRange ? &funds[curMonth] : nullptr;
+                for (auto& s : txn) {
+                    switch (s.type) {
+                        case AccountType::Asset:
+                        case AccountType::Liability:
+                            if (s.onBudget) { if (inRange) cash += s.amount; }
+                            else if (f) f->offBudget += -s.amount;
+                            break;
+                        case AccountType::Income:
+                            if (f) { f->gross += -s.amount; f->incomeBy[s.acct] += -s.amount; }
+                            break;
+                        case AccountType::Equity:
+                            if (f) f->starting += -s.amount;
+                            break;
+                        case AccountType::Expense:
+                            if (paycheck) {
+                                if (f) { f->withheld += s.amount; f->withheldBy[s.acct] += s.amount; }
+                            } else {
+                                envelopeUse.insert(s.acct);
+                                if (inRange) act[{s.acct, curMonth}] += -s.amount;
+                            }
+                            break;
+                    }
+                }
+            }
+            txn.clear();
+        };
         while (st.step()) {
-            Money v(st.i64(3));
-            if (static_cast<AccountType>(st.i32(2)) == AccountType::Income) income[st.i32(1)] += -v;
-            else act[{st.i64(0), st.i32(1)}] = -v;
+            Id id = st.i64(0);
+            if (id != cur) { flush(); cur = id; curMonth = st.i32(1); }
+            txn.push_back({st.i64(2), static_cast<AccountType>(st.i32(3)), st.i32(4) != 0, Money(st.i64(5))});
         }
+        flush();
     }
+    out.budgetCash = cash;
+
     auto assignedAll = ledger_.allBudgetAssignments();
+    // Envelopes: categories that were ever budgeted or ever had (non-withholding) spending, plus
+    // never-used categories (so a new category can be budgeted). Withholding-only ones are not.
+    std::set<Id> withheldOnly;
+    for (auto& [k, f] : funds)
+        for (auto& [id, v] : f.withheldBy) withheldOnly.insert(id);
+    for (auto& [k, v] : assignedAll) withheldOnly.erase(k.first);
+    for (auto id : envelopeUse) withheldOnly.erase(id);
+    std::vector<const Account*> envs;
+    for (auto c : cats)
+        if (!withheldOnly.count(c->id)) envs.push_back(c);
+
     std::unordered_map<Id, bool> carryNeg;
-    for (auto c : cats) carryNeg[c->id] = ledger_.carryNegative(c->id);
+    for (auto c : envs) carryNeg[c->id] = ledger_.carryNegative(c->id);
 
     std::unordered_map<Id, Money> avail;  // available at end of previous month
-    Money cumIncome, cumAssigned, cumOverspent;
+    Money cumFunds, cumAssigned, cumOverspent;
     Money overspentLast;
     for (int k = start; k <= monthKey; k = monthKeyAdd(k, 1)) {
         Money overspentThis;
         bool last = (k == monthKey);
-        cumIncome += income[k];
+        if (last) out.carriedIn = cumFunds - cumAssigned - cumOverspent;
+        auto& f = funds[k];
+        cumFunds += f.total();
         cumOverspent += overspentLast;
         if (last) {
-            out.income = income[k];
+            out.income = f.total();
+            out.grossIncome = f.gross;
+            out.withheld = f.withheld;
+            out.startingBalances = f.starting;
+            out.offBudget = f.offBudget;
+            for (auto& [id, v] : f.withheldBy)
+                if (!v.isZero()) out.withheldBy.push_back({id, v});
+            for (auto& [id, v] : f.incomeBy)
+                if (!v.isZero()) out.incomeBy.push_back({id, v});
+            auto bigFirst = [](auto& a, auto& b) { return a.amount > b.amount; };
+            std::stable_sort(out.withheldBy.begin(), out.withheldBy.end(), bigFirst);
+            std::stable_sort(out.incomeBy.begin(), out.incomeBy.end(), bigFirst);
             out.overspentPrev = overspentLast;
         }
         std::unordered_map<Id, Money> next;
-        for (auto c : cats) {
+        for (auto c : envs) {
             Money prev = avail[c->id];
             Money carry = (prev.cents > 0 || carryNeg[c->id]) ? prev : Money();
             Money a;
@@ -104,7 +184,7 @@ BudgetMonth BudgetEngine::month(int monthKey) const {
         avail = std::move(next);
         overspentLast = overspentThis;
     }
-    out.toBudget = cumIncome - cumAssigned - cumOverspent;
+    out.toBudget = cumFunds - cumAssigned - cumOverspent;
     return out;
 }
 
