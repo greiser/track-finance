@@ -162,7 +162,7 @@ the reconcile dialogs, and Actual has no statement-balance reconcile prefill.
 
 ## Tests
 
-`tools\test.bat` runs these Catch2 suites (15 cases, 195 assertions):
+`tools\test.bat` runs these Catch2 suites (23 cases, 1063 assertions):
 
 * QIF import of `data/sample.qif`
   * 511 records, 20 transfers paired, 491 transactions.
