@@ -295,6 +295,7 @@ public:
         Bind(wxEVT_PAINT, &AccountTreeCanvas::OnPaint, this);
         Bind(wxEVT_SIZE, [this](wxSizeEvent& e) { UpdateScroll(); Refresh(); e.Skip(); });
         Bind(wxEVT_MOTION, [this](wxMouseEvent& e) {
+            if (ctx_.screenshotMode) return;  // a stray desktop cursor must not tint rows in shots
             int r = RowAt(e.GetPosition());
             if (r != hover_) {
                 hover_ = r;
