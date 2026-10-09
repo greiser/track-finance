@@ -16,6 +16,10 @@ src/core/            ledger_core: UI-independent static library (no wx)
   Budget.h           envelope math: assigned / activity / available with rollover, To Budget
   QifImport.h        multi-account QIF, transfers paired, splits, category creation
   OfxImport.h        OFX 1.x/2.x parse -> plan (Match / New / Duplicate by FITID) -> apply
+  CsvImport.h        CSV / delimited bank exports: encoding, delimiter, quoting, junk lines, header, column roles,
+                     date order, number and negative styles detected; parse with per-cell errors and a running
+                     balance check; rows -> bank items with stable ids; duplicate matching (date window + amount +
+                     payee + check number); mapping profiles keyed by header signature
   Reconcile.h        reconcile session (opening, cleared, difference, finish)
   Commands.h         undo/redo: fine-grained commands + whole-DB snapshot command
   Fixture.h          budget CSV import + reference fixture builder
@@ -52,7 +56,8 @@ src/app/             track-finance.exe (wxWidgets)
   views/RegisterView.*   register + inline entry row
   views/BudgetView.*     envelope budget month
   views/ReportsView.*    charts (spending, income vs expense, net worth) via wxGraphicsContext
-  views/ImportView.*     import flow (OFX preview/match, QIF)
+  views/ImportView.*     import flow (OFX / CSV review and match, QIF, the register after an import)
+  views/CsvMapPanel.*    CSV column mapping screen (role per column over a live parsed preview) + profiles dialog
   views/ReconcileView.*  reconcile screen
   views/FindView.*       Find across all accounts (Ctrl+Shift+F): criteria card, live totals, results register, saved searches
 tests/               Catch2 tests for ledger_core
@@ -163,6 +168,8 @@ track-finance.exe --bench-import <qif> --db <new.db>
 | `find`              | Find with the reference criteria filled in: "insurance", amount between 10.00 and 200.00, 2026 year to date, all accounts; live totals and the 18 results with the words marked | |
 | `find_results`      | The same search with the criteria folded into one line: totals in the header, the 18 results, a totals row, the newest selected with its actions | |
 | `find_saved`        | Four saved searches in the sidebar, "Uncleared over 100" open and re-run live (16 results in Checking and the card, net +1,896.74) | |
+| `csv_map`           | `data/chase_checking_sep.csv` (Chase checking export, newest first) on the mapping screen: Details and Type ignored, Posting Date / Description / Amount / Balance (check) / Check # mapped, every date and amount parsed, balance column agreeing on all 20 rows, totals | `csv_map=<file>` maps any file |
+| `csv_review`        | the same file reviewed against the fixture's Checking (opened from its register): 3 new (payee and category learned from history), 16 matched (shows 10 + "Show 6 more"), 2 already in register (reconciled in August), #1051 outstanding; cleared after import = the file's closing balance 14,753.35 | `csv_review=<file>`, `csv_done` (after the import) |
 | `holding_sell`      | After the reference buys, price and dividend (in memory): selling 5 AAPL at 180.00 on 10/07/2026, showing proceeds, FIFO cost basis 752.48 and realized gain +147.52 | |
 
 Capture every view:
@@ -190,6 +197,64 @@ The path is: OFX statement, then matched against the register, then reconciled t
 That is **7 clicks** from anywhere in the app. Ctrl+I saves one, and dropping the file onto the Import
 view instead of steps 1-3 leaves **3 clicks**. GnuCash needs the import assistant (about 8 pages) plus
 the reconcile dialogs, and Actual has no statement-balance reconcile prefill.
+
+## CSV import: model and interaction count
+
+File > **Import Statement, CSV or QIF...** (Ctrl+I) takes `.csv` and `.txt` beside OFX/QFX/QIF (a `.txt` is sniffed:
+OFX, QIF or CSV); files can also be dropped on the Import screen. `CsvImport.h` detects everything about the file:
+
+* **Text**: UTF-8, UTF-8 with BOM, UTF-16 with BOM, else Windows-1252; delimiter `,` `;` tab `|`; `"` or `'` quoting
+  (quoted delimiters, doubled quotes and line breaks inside a field); blank lines; junk lines before the table (bank
+  name, period) and after it ("Total", closing balance) are skipped and shown struck through.
+* **Columns**: the header row is found under any preamble; each column's role comes from its name (English, German,
+  French, Dutch, Spanish, Italian: "Transaction Date", "Buchungstag", "Soll"/"Haben", "Montant"...) and is checked
+  against its contents; a file without a header is mapped from the values alone (date column, money columns, a
+  CR/DR column, the longest text as payee). Roles: Date, Payee, Amount (signed), Debit, Credit, Memo, Category,
+  Check #, Balance (check only), CR/DR, Ignore. A second date column ("Post Date") is ignored.
+* **Values**: date order MDY / DMY / YMD with `/ - .` or no separator, 2-digit years, month names in six languages,
+  times dropped; when every day is 12 or less the reading that keeps the file in date order wins and the screen
+  says so. Numbers `1,234.56` or `1.234,56`; negatives `-12.34`, `(12.34)`, `12.34-`, `12.34 DR`, a CR/DR column,
+  or separate debit and credit columns. A cell in the wrong style is an error, never a silent 100x.
+* **Balance column**: each row's balance must equal the previous one plus its amount (newest-first files are walked
+  backwards); if the amounts only agree flipped, Flip signs is set. When it agrees on every row, its closing balance
+  is the statement balance, so the review ties the import to the bank and Reconcile is prefilled.
+
+A file whose format is recognised with confidence (header names matched, dates unambiguous, every row reads, the
+balance column agrees), or whose header signature has a stored **profile**, goes straight to the review. Anything
+else opens the **mapping screen**: a role picker over every column, each row as it will import (raw date
+`30.09.2026 -> 09/30/2026`, signed coloured amounts, ignored columns greyed, bad cells in red with the reason as a
+tooltip, an "Imports as" column when debit/credit or a flip decide the sign) and the totals, all re-parsed on every
+change. Into account, profile name, date format, number style, delimiter, encoding, lines to skip, header row and
+Flip signs sit above it. Keyboard: Tab through the fields and the column pickers, Up/Down or a letter changes a
+picker (D Date, P Payee, A Amount, I Ignore...), Space opens it, Enter goes on to the review.
+
+The **review** is the OFX review: New (payee cleaned up, title case only for ALL-CAPS bank text; category learned
+from the payee's history, else the file's category column, which names an existing category or creates it; money
+in with nothing to go on is Income > Uncategorized), Matched to register (an uncleared hand-entered item with the
+same amount within 5 days and a similar payee, or within 2 days, or the same check number: import clears it and
+stamps the row's id), Already in register (the row's id is already there, or a reconciled / bank-confirmed item
+matches it: skipped), and register items the file does not have. Each row has an include checkbox (Space), new rows
+a category picker (Enter); the account is a picker too (Home, Enter). The summary shows the file's balance, the
+cleared balance after import and the register balance after it. Ctrl+Enter imports; the whole import is one undo
+step (Ctrl+Z, or Undo import). "Edit mapping" (Ctrl+M) goes back to the columns. Importing again what is already
+there does nothing.
+
+Every row gets a stable id from its date, amount, description, memo, check number and how many identical rows came
+before it in the file (two identical coffees on one day are two items), so re-importing a file, or an overlapping
+export of the same account, adds nothing twice. A new format's account defaults to an account named in the file
+name, else the account in view unless another format already goes there, else a bank account no format goes to
+yet. The **profile** (mapping and account) is saved when the import is committed, before the undoable import, so
+undoing an import keeps the mapping; profiles are renamed and deleted (undoably) in File > CSV Import Profiles...
+or the mapping screen's Profiles... button. Profiles live in the book (`csv_profiles`; older books gain the table
+when opened).
+
+| Sub-task (reference task) | Ours | Actual | GnuCash |
+|---|---|---|---|
+| First import of a recognised bank file, from its account | Ctrl+I, pick the file, Ctrl+Enter: **3** | 3 | 64 (no column guessing, 36 for categories) |
+| ... when the account in view is another one | + click the account, pick the right one (or Home, Enter, arrows, Enter): **5** | 3 (imports where it was opened) | 64 |
+| Next file in the same format (new rows) | Ctrl+I, pick, Ctrl+Enter, mapping and account from the profile: **3** | 3 | 12 (profile chosen by hand) |
+| Re-import of the same file | Ctrl+I, pick: **2** (every row "Already in register", nothing to import) | 3 | 12 (re-clears) |
+| A new format that needs mapping | Ctrl+I, pick, one key per column to change, Enter, Ctrl+Enter: **4 + changes** | 3 + 2 per field | 20+ |
 
 ## Account management: interaction count
 
@@ -324,7 +389,7 @@ revision: 10,000 transactions build in well under a second and filter in millise
 
 ## Tests
 
-`tools\test.bat` runs these Catch2 suites (84 cases, 4476 assertions):
+`tools\test.bat` runs these Catch2 suites (100 cases, 4734 assertions):
 
 * QIF import of `data/sample.qif`
   * 511 records, 20 transfers paired, 491 transactions.
@@ -367,6 +432,16 @@ revision: 10,000 transactions build in well under a second and filter in millise
   checked against independent SQL on the fixture; saved searches persist across reopening, re-run live, are undoable
   (save, rename, delete) and an older book gains the table; bulk recategorize / mark cleared / delete with undo; speed
   on 10,000 transactions.
+* CSV import: records (quoted commas, doubled quotes, embedded newlines, CRLF, blank lines), encodings (BOM,
+  UTF-16, Windows-1252), delimiter and quote detection, every date form (orders, separators, 2-digit years, month
+  names, times) and ambiguity, number and negative styles, detection of the Chase sample (roles, balance column,
+  newest first) and of a European file (preamble, `;`, Debit/Credit, Windows-1252, trailing junk), a headerless
+  CR/DR file, sign flip from the balance column, per-cell errors, mapping round trip; the tester's scenario end to
+  end (new book, two formats, re-import = all duplicates, same header again uses the profile and learned
+  categories, undo restores the balances and keeps the profile); duplicate matching on the fixture (2 reconciled
+  duplicates, 16 matched, 3 new; cleared = closing 14,753.35), identical rows, opening balances never matching,
+  ids from other imports; profiles (save, signature lookup, rename, delete, distinct names) and migration of an
+  older book.
 * Investments: fixed-point shares and prices (128-bit rounding), securities (offline names, validation, rename follows the
   holding account), the reference task (buys with commission, manual price, dividend, FIFO sale: cash 5,025.05, AAPL
   basis 752.47, realized 147.52 posted to Income:Capital Gains, market value and unrealized gain, balance sheet identity),

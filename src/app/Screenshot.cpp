@@ -41,6 +41,7 @@ bool resolve(const std::string& view, const std::string& stateOverride, AppConte
     else if (view == "reports_income") { r.view = ViewId::Reports; r.state = "income_expense"; }
     else if (view == "reports_networth") { r.view = ViewId::Reports; r.state = "networth"; }
     else if (view == "import") { r.view = ViewId::Import; r.state = "preview"; }
+    else if (view == "csv_map" || view == "csv_review") { r.view = ViewId::Import; r.state = view; }
     else if (view == "account_new" || view == "account_edit" || view == "account_close") {
         // The Accounts screen behind a dialog (opened by run() once the screen has painted).
         r.view = ViewId::Accounts;

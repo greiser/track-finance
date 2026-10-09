@@ -27,6 +27,7 @@ struct OfxTxn {
     std::string checkNum;
     std::string name;
     std::string memo;
+    std::string category;  // CSV only: the bank's category text (may name a category to use or create)
 };
 
 struct OfxStatement {
@@ -66,6 +67,9 @@ struct OfxPlanItem {
     Id counterAccountId = kNoId; // New: proposed category
     std::string payee;           // New: proposed (cleaned) payee name
     bool include = true;         // user can untick New items in preview
+    // New, CSV only: no category matched the bank's category text, so applying creates this one
+    // ("Expenses:Groceries"); counterAccountId stays kNoId.
+    std::string newCategoryPath;
 };
 
 struct OfxPlan {
@@ -95,5 +99,33 @@ OfxApplyResult applyOfxImport(Ledger& ledger, const OfxPlan& plan);
 
 // "DEBIT WALGREENS #4412" -> "Walgreens"; used for payee proposals.
 std::string cleanBankPayee(const std::string& raw);
+
+// Significant upper-case words of a bank description or payee ("WALGREENS", not "DEBIT"/"POS").
+std::vector<std::string> payeeTokens(const std::string& s);
+// Number of words of `a` that are like a word of `b` (equal, or one a prefix of the other).
+int payeeSimilarity(const std::vector<std::string>& a, const std::vector<std::string>& b);
+
+// Proposes a payee and category for a new bank item from the book's history: the closest known
+// payee (token match) and the category last used with it, else a category whose name matches the
+// description ("ATM FEE REBATE" -> Bank Fees), else none. Shared by OFX and CSV import.
+class PayeeSuggester {
+public:
+    explicit PayeeSuggester(const Ledger& ledger);
+    struct Suggestion {
+        std::string payee;             // a known payee, else the cleaned bank text
+        bool knownPayee = false;
+        Id counterAccountId = kNoId;   // from the payee's history (or a name match when allowNameMatch)
+        bool fromHistory = false;
+    };
+    Suggestion suggest(const std::string& name, const std::string& memo, Id accountId, bool allowNameMatch = true) const;
+
+private:
+    struct Hist {
+        std::string name;
+        std::vector<std::string> toks;
+    };
+    const Ledger& ledger_;
+    std::vector<Hist> hist_;
+};
 
 }  // namespace tf

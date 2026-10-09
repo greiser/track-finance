@@ -92,6 +92,47 @@ int tokenScore(const std::vector<std::string>& a, const std::vector<std::string>
 
 }  // namespace
 
+std::vector<std::string> payeeTokens(const std::string& s) { return tokens(s); }
+int payeeSimilarity(const std::vector<std::string>& a, const std::vector<std::string>& b) { return tokenScore(a, b); }
+
+PayeeSuggester::PayeeSuggester(const Ledger& ledger) : ledger_(ledger) {
+    for (auto& p : ledger.payees()) hist_.push_back({p, tokens(p)});
+}
+
+PayeeSuggester::Suggestion PayeeSuggester::suggest(const std::string& name, const std::string& memo, Id accountId,
+                                                   bool allowNameMatch) const {
+    Suggestion out;
+    auto toks = tokens(name + " " + memo);
+    int bestP = 0;
+    const Hist* bp = nullptr;
+    for (auto& h : hist_) {
+        int s = tokenScore(toks, h.toks);
+        // single-word payees ("Geico") match on one token; longer names need two
+        int need = std::min<int>(2, static_cast<int>(h.toks.size()));
+        if (s >= std::max(1, need) && s > bestP) { bestP = s; bp = &h; }
+    }
+    if (bp) {
+        out.payee = bp->name;
+        out.knownPayee = true;
+        if (auto c = ledger_.lastCounterAccountForPayee(bp->name, accountId)) {
+            out.counterAccountId = *c;
+            out.fromHistory = true;
+        }
+    } else {
+        out.payee = cleanBankPayee(name);
+    }
+    if (out.counterAccountId == kNoId && allowNameMatch) {
+        // category name token match ("ATM FEE REBATE" -> Expenses:Bank Fees)
+        int bestC = 0;
+        for (auto& a : ledger_.accounts()) {
+            if ((a.type != AccountType::Expense && a.type != AccountType::Income) || a.placeholder) continue;
+            int s = tokenScore(toks, tokens(a.name));
+            if (s > bestC) { bestC = s; out.counterAccountId = a.id; }
+        }
+    }
+    return out;
+}
+
 std::string cleanBankPayee(const std::string& raw) {
     std::string s = trim(raw);
     // strip leading noise prefixes
@@ -269,12 +310,7 @@ OfxPlan planOfxImport(const Ledger& ledger, Id accountId, const OfxStatement& st
     }
 
     // payee/category history for New items
-    struct PayeeHist {
-        std::string name;
-        std::vector<std::string> toks;
-    };
-    std::vector<PayeeHist> hist;
-    for (auto& p : ledger.payees()) hist.push_back({p, tokens(p)});
+    PayeeSuggester suggester(ledger);
 
     for (auto& t : st.txns) {
         OfxPlanItem it;
@@ -312,30 +348,9 @@ OfxPlan planOfxImport(const Ledger& ledger, Id accountId, const OfxStatement& st
         }
         // new: propose payee + category
         it.action = OfxAction::New;
-        auto toks = tokens(t.name + " " + t.memo);
-        int bestP = 0;
-        const PayeeHist* bp = nullptr;
-        for (auto& h : hist) {
-            int s = tokenScore(toks, h.toks);
-            // single-word payees ("Geico") match on one token; longer names need two
-            int need = std::min<int>(2, static_cast<int>(h.toks.size()));
-            if (s >= std::max(1, need) && s > bestP) { bestP = s; bp = &h; }
-        }
-        if (bp) {
-            it.payee = bp->name;
-            if (auto c = ledger.lastCounterAccountForPayee(bp->name, accountId)) it.counterAccountId = *c;
-        } else {
-            it.payee = cleanBankPayee(t.name);
-        }
-        if (it.counterAccountId == kNoId) {
-            // category name token match ("ATM FEE REBATE" -> Expenses:Bank Fees)
-            int bestC = 0;
-            for (auto& a : ledger.accounts()) {
-                if ((a.type != AccountType::Expense && a.type != AccountType::Income) || a.placeholder) continue;
-                int s = tokenScore(toks, tokens(a.name));
-                if (s > bestC) { bestC = s; it.counterAccountId = a.id; }
-            }
-        }
+        auto sug = suggester.suggest(t.name, t.memo, accountId);
+        it.payee = sug.payee;
+        it.counterAccountId = sug.counterAccountId;
         plan.items.push_back(it);
     }
     return plan;
@@ -371,8 +386,11 @@ OfxApplyResult applyOfxImport(Ledger& ledger, const OfxPlan& plan) {
                 a.state = ClearState::Cleared;
                 a.fitid = it.src.fitid;
                 Split c;
-                c.accountId = it.counterAccountId != kNoId ? it.counterAccountId
-                                                           : ledger.ensureAccount("Expenses:Uncategorized", AccountType::Expense);
+                if (it.counterAccountId != kNoId) c.accountId = it.counterAccountId;
+                else if (!it.newCategoryPath.empty())
+                    c.accountId = ledger.ensureAccount(it.newCategoryPath, it.newCategoryPath.rfind("Income:", 0) == 0 ? AccountType::Income
+                                                                                                                      : AccountType::Expense);
+                else c.accountId = ledger.ensureAccount("Expenses:Uncategorized", AccountType::Expense);
                 c.amount = -it.src.amount;
                 t.splits = {a, c};
                 ledger.addTransaction(t);

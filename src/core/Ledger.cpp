@@ -196,6 +196,19 @@ CREATE TABLE IF NOT EXISTS saved_searches(
   spec TEXT NOT NULL,
   sort_order INTEGER NOT NULL DEFAULT 0);
 )SQL");
+    // CSV import profiles (CsvImport.h): one per bank file format, found again by the file's
+    // header signature. Older books gain the table when opened; the mapping is stored as text, so
+    // new mapping options need no migration.
+    db_.exec(R"SQL(
+CREATE TABLE IF NOT EXISTS csv_profiles(
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  signature TEXT NOT NULL UNIQUE,
+  mapping TEXT NOT NULL,
+  account_id INTEGER NOT NULL DEFAULT 0,
+  last_used INTEGER NOT NULL DEFAULT 0,
+  use_count INTEGER NOT NULL DEFAULT 0);
+)SQL");
     if (meta("schema_version").empty()) {
         DbTxn tx(db_);
         setMeta("schema_version", std::to_string(kSchemaVersion));
