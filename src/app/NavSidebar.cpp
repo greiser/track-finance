@@ -158,6 +158,7 @@ void NavSidebar::Reload() {
     items_.push_back({Item::Nav, "Budget", wxString(theme::icon::Budget), ViewId::Budget});
     items_.push_back({Item::Nav, "Reports", wxString(theme::icon::Reports), ViewId::Reports});
     items_.push_back({Item::Nav, "All Accounts", wxString(theme::icon::Accounts), ViewId::Accounts});
+    items_.push_back({Item::Nav, "Categories", wxString(theme::icon::Categories), ViewId::Categories});
     items_.push_back({Item::Nav, "Import", wxString(theme::icon::Import), ViewId::Import});
     items_.push_back({Item::Section, "ACCOUNTS"});
     auto bal = ctx_.ledger->allBalances();

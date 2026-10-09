@@ -23,6 +23,8 @@ src/core/            ledger_core: UI-independent static library (no wx)
   Spending.h         spending report model: payroll deductions vs out-of-pocket, budget vs actual, footed averages
   AccountOps.h       account management: create (opening balance vs Equity:Opening Balances), edit/move, close
                      (balance sweep) / reopen, delete (empty only), move transactions; plain-language validation
+  CategoryOps.h      income/expense categories: create (parent, description, tax flag), rename / edit / move,
+                     merge, hide / unhide, delete with a mandatory replacement (splits and budget amounts move)
 src/app/             track-finance.exe (wxWidgets)
   App.cpp            wWinMain: headless CLI modes, then wxApp
   Cli.*              argument parsing, --fixture, --bench-import
@@ -32,10 +34,12 @@ src/app/             track-finance.exe (wxWidgets)
   Widgets.*          shared custom controls: FlatButton, HeaderBar, SegmentedControl, SimpleAccessible (MSAA names/roles)
   Forms.*            modal card dialogs: ModalCard (dims the app), FormPanel (boxed fields), PickerBox
   AccountDialogs.*   new / edit / close / reopen / delete account UI, shared by sidebar, File menu, Accounts view
+  CategoryDialogs.*  new / edit / move / merge / hide / delete category UI, shared by Categories, Budget, Register
   ViewBase.h         view contract (Reload / Navigate / ApplyState / Title)
   AppContext.h       what views get: ledger, command stack, navigate(), setStatus()
   Screenshot.*       --shot harness
   views/AccountsView.*   chart of accounts tree
+  views/CategoriesView.* category list (Tools > Category List, Ctrl+Shift+C): tree, usage, actions panel
   views/RegisterView.*   register + inline entry row
   views/BudgetView.*     envelope budget month
   views/ReportsView.*    charts (spending, income vs expense, net worth) via wxGraphicsContext
@@ -140,6 +144,9 @@ track-finance.exe --bench-import <qif> --db <new.db>
 | `account_new`       | New account dialog over Accounts, filled in: Joint Checking, bank, 2,500.00 as of 10/01/2026 |  |
 | `account_edit`      | Edit account dialog for Savings mid-rename to "High-Yield Savings" |  |
 | `account_close`     | Delete requested for Savings (has transactions): explains why, offers Close (balance sweep) or move-and-delete |  |
+| `categories`        | Category list: Food expanded, Groceries selected, actions panel | `reference` (default), `expanded` |
+| `category_new`      | New category form: "Vet" as a subcategory of a new "Pets" expense category | |
+| `category_delete`   | Deleting Groceries (80 transactions, budgeted): choose where they go, Dining Out picked | |
 
 Capture every view:
 
@@ -190,9 +197,37 @@ read-only (no entry row, no new or edited transactions) until it is reopened. Th
 preselects an account of the same type; otherwise the user must choose. F2 opens Edit with the whole name selected,
 so typing replaces it. Ctrl+Z / Ctrl+Y report what they undid or redid in the status bar.
 
+## Category management: interaction count
+
+Entry points: sidebar **Categories**, Tools > **Category List** (Ctrl+Shift+C, as in Quicken), View > Categories (Ctrl+6),
+Tools > **New Category...** (Ctrl+Shift+G, from anywhere), the Budget's **+ Add category** link, the "+" on a budget group
+row, right-click on budget rows, and the register's category field (create on the fly). In the list: Insert = new,
+Shift+Insert = new subcategory of the selection, F2/Enter = edit or rename, Ctrl+M = merge, Ctrl+H or Space = hide/show,
+Delete = delete, type-ahead jumps to a category, the menu key opens the context menu. The side panel repeats every action
+as a button. Every operation is one undoable command (Edit > Undo).
+
+| Sub-task (reference task, from the main window) | Ours | Quicken | Actual |
+|---|---|---|---|
+| Open the category list | Ctrl+Shift+C: **1** | 2 | 0 (it is the budget) |
+| Expense category "Pets" | Insert, type, Enter: **2 keys** | 6 | 1 click + 1 key |
+| Subcategory "Vet" of Pets (Pets is selected after creating it) | Shift+Insert, type, Enter: **2 keys** | 9 | 1 click + 1 key (group/category only) |
+| Income category "Side Gig" | Insert, type, Tab, I, Enter: **4 keys** | 6 | 1 click + 1 key (after scrolling) |
+| New category while entering a transaction ("Gym Membership") | type it, Enter (the first suggestion is "New expense category"): **1 key**, the row keeps everything typed | 5 | not supported |
+| Rename Pets to Pet Care | F2, type, Enter: **2 keys** | 6 | 2 clicks + 2 keys |
+| Delete a category with transactions | Delete, type part of the replacement, Enter: **2 keys** (the replacement is mandatory; splits and budget amounts move) | 7 | 3 clicks + 1 key |
+| Merge two categories | Ctrl+M, type part of the target, Enter: **2 keys** | 7 | no merge (delete with transfer) |
+| Hide a category | Ctrl+H (or Space, or the Hide checkbox): **1 key** | 4 | 2 clicks |
+
+Deleting an empty category needs no confirmation (Ctrl+Z restores it). Deleting a parent deletes its subcategories and
+moves all their transactions to the replacement; a subcategory's parent is preselected when it would become a leaf.
+Merge is for a single category (a group's subcategories must be merged or moved first). Hidden categories leave the
+register pickers and the budget list, keep their history, and still count in the budget while they hold money (so
+To Budget never changes when you hide one); "Show hidden" in the list shows them dimmed so they can be shown again.
+In the register, "Parent:Child" creates a subcategory, and "Choose type and parent..." (Ctrl+Enter) opens the full form.
+
 ## Tests
 
-`tools\test.bat` runs these Catch2 suites (34 cases, 1175 assertions):
+`tools\test.bat` runs these Catch2 suites (45 cases, 1323 assertions):
 
 * QIF import of `data/sample.qif`
   * 511 records, 20 transfers paired, 491 transactions.
@@ -217,6 +252,11 @@ so typing replaces it. Ctrl+Z / Ctrl+Y report what they undid or redid in the st
   identity To Budget + category balances = on-budget account balances for every month of the fixture.
 * Undo/redo: transaction add, budget assign, and the snapshot undo of a whole QIF import.
 * Balance sheet: Assets - Liabilities = Equity + retained earnings + fiscal-YTD net income, future items excluded.
+* Categories: create (expense, income, subcategory, tax flag, validation), path creation, rename and move (history and
+  budget kept, type change only when unused), delete empty, delete with transactions (replacement required, every split
+  and budget amount reassigned, nothing orphaned, budget identity holds), delete a parent with subcategories, parent
+  suggestion, merge (splits and budget amounts summed, income into income), hide/unhide (subtree, parents, hidden money
+  still in the budget), and undo/redo of each through snapshot commands on the fixture book.
 * Accounts: create with opening balance (asset and liability signs, Equity:Opening Balances), placement and type
   checks, name validation (empty, colon, case-insensitive duplicates), edit (rename, notes, move, type change only
   when empty, roots locked), close (transfer required for a balance, hidden from pickers, history kept), reopen,

@@ -128,6 +128,9 @@ CREATE TABLE IF NOT EXISTS budget(
 CREATE TABLE IF NOT EXISTS budget_category(
   account_id INTEGER PRIMARY KEY REFERENCES accounts(id),
   carry_negative INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS category_meta(
+  account_id INTEGER PRIMARY KEY REFERENCES accounts(id),
+  tax_related INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS reconciliations(
   id INTEGER PRIMARY KEY,
   account_id INTEGER NOT NULL REFERENCES accounts(id),
@@ -284,10 +287,10 @@ Id Ledger::ensureAccount(const std::string& fullName, AccountType type, AccountK
     return parent;
 }
 
-std::vector<const Account*> Ledger::budgetCategories() const {
+std::vector<const Account*> Ledger::budgetCategories(bool includeHidden) const {
     std::vector<const Account*> out;
     for (auto& a : accounts_) {
-        if (a.type != AccountType::Expense || a.placeholder || a.hidden) continue;
+        if (a.type != AccountType::Expense || a.placeholder || (a.hidden && !includeHidden)) continue;
         bool hasChild = false;
         for (auto& b : accounts_)
             if (b.parentId == a.id) { hasChild = true; break; }

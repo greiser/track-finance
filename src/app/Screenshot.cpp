@@ -17,6 +17,8 @@
 #include <vector>
 
 #include "AccountDialogs.h"
+#include "CategoryDialogs.h"
+#include "CategoryOps.h"
 #include "MainFrame.h"
 #include "OfxImport.h"
 #include "Theme.h"
@@ -39,6 +41,18 @@ bool resolve(const std::string& view, const std::string& stateOverride, AppConte
         r.view = ViewId::Accounts;
         if (view != "account_new")
             if (auto* sav = ctx.ledger->findAccount("Assets:Savings")) r.accountId = sav->id;
+    }
+    else if (view == "categories" || view == "category_delete") {
+        r.view = ViewId::Categories;
+        r.state = "reference";  // Food expanded, Groceries selected
+    } else if (view == "category_new") {
+        // Pre-step: an expense category "Pets" (in-memory copy only), selected, so the form adds
+        // "Vet" as its subcategory.
+        r.view = ViewId::Categories;
+        tf::CategorySpec pets;
+        pets.name = "Pets";
+        pets.description = "Food, vet and supplies";
+        if (!ctx.ledger->findAccount("Expenses:Pets")) r.accountId = tf::createCategory(*ctx.ledger, pets);
     }
     else if (view == "reconcile") {
         r.view = ViewId::Reconcile;
@@ -232,6 +246,11 @@ void run(MainFrame* frame, AppContext& ctx, const std::string& view, const std::
     frame->NavigateTo(req);  // applies req.state
     frame->Layout();
     auto* t = new ShotTimer(frame, out, exitCode);
+    if (view == "category_new" || view == "category_delete") {
+        t->pre = [frame, &ctx, view] { return catui::ShowForShot(frame, ctx, view); };
+        t->StartOnce(450);
+        return;
+    }
     if (view.rfind("account_", 0) == 0) {
         t->pre = [frame, &ctx, view] { return acctui::ShowForShot(frame, ctx, view); };
         t->StartOnce(450);

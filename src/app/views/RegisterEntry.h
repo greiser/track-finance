@@ -85,6 +85,9 @@ private:
     wxString NextCheckNumber() const;
     void Commit();
     void Fail(const wxString& msg);
+    // Popup rows that create the typed category (ids in shownCats_).
+    static constexpr tf::Id kCreateExpense = -11, kCreateIncome = -12, kCreateChoose = -13;
+    void CreateCategoryHere(tf::Id code);
 
     RegisterView* view_;
     AppContext& ctx_;

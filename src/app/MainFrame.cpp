@@ -9,10 +9,12 @@
 #include <wx/statusbr.h>
 
 #include "AccountDialogs.h"
+#include "CategoryDialogs.h"
 #include "NavSidebar.h"
 #include "Theme.h"
 #include "views/AccountsView.h"
 #include "views/BudgetView.h"
+#include "views/CategoriesView.h"
 #include "views/ImportView.h"
 #include "views/ReconcileView.h"
 #include "views/RegisterView.h"
@@ -31,6 +33,9 @@ enum MenuIds {
     ID_ACCT_EDIT,
     ID_ACCT_CLOSE,
     ID_ACCT_DELETE,
+    ID_VIEW_CATEGORIES,
+    ID_CAT_LIST,
+    ID_CAT_NEW,
 };
 }
 
@@ -60,6 +65,7 @@ MainFrame::MainFrame(AppContext& ctx, const wxSize& clientSize)
     add(ViewId::Register, new RegisterView(book_, ctx_));
     add(ViewId::Import, new ImportView(book_, ctx_));
     add(ViewId::Reconcile, new ReconcileView(book_, ctx_));
+    add(ViewId::Categories, new CategoriesView(book_, ctx_));
     root->Add(book_, 1, wxEXPAND);
     SetSizer(root);
 
@@ -95,10 +101,15 @@ void MainFrame::BuildMenu() {
     view->Append(ID_VIEW_ACCOUNTS, "&Accounts\tCtrl+3");
     view->Append(ID_VIEW_REPORTS, "R&eports\tCtrl+4");
     view->Append(ID_VIEW_IMPORT, "&Import\tCtrl+5");
+    view->Append(ID_VIEW_CATEGORIES, "&Categories\tCtrl+6");
+    auto* tools = new wxMenu;
+    tools->Append(ID_CAT_LIST, "&Category List\tCtrl+Shift+C");
+    tools->Append(ID_CAT_NEW, "&New Category...\tCtrl+Shift+G");
     auto* bar = new wxMenuBar;
     bar->Append(file, "&File");
     bar->Append(edit, "&Edit");
     bar->Append(view, "&View");
+    bar->Append(tools, "&Tools");
     SetMenuBar(bar);
 
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { Close(); }, wxID_EXIT);
@@ -110,20 +121,49 @@ void MainFrame::BuildMenu() {
         NavigateTo(r);
     }, ID_RECONCILE);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) {
+        if (current_ == ViewId::Categories) { static_cast<CategoriesView*>(View(ViewId::Categories))->NewCategory(false); return; }
         tf::Id sel = SelectedAccount();
         auto* a = ctx_.ledger->account(sel);
         bool group = a && CurrentView() == View(ViewId::Accounts) && (!ctx_.ledger->children(sel).empty() || a->parentId == tf::kNoId);
         acctui::NewAccount(this, ctx_, group ? sel : tf::kNoId);
     }, ID_ACCT_NEW);
-    Bind(wxEVT_MENU, [this](wxCommandEvent&) { acctui::EditAccount(this, ctx_, SelectedAccount()); }, ID_ACCT_EDIT);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) {
+        if (current_ == ViewId::Categories) {
+            catui::EditCategory(this, ctx_, static_cast<CategoriesView*>(View(ViewId::Categories))->SelectedCategory());
+            return;
+        }
+        acctui::EditAccount(this, ctx_, SelectedAccount());
+    }, ID_ACCT_EDIT);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) {
+        if (current_ == ViewId::Categories) {
+            catui::ToggleHidden(this, ctx_, static_cast<CategoriesView*>(View(ViewId::Categories))->SelectedCategory());
+            return;
+        }
         tf::Id id = SelectedAccount();
         auto* a = ctx_.ledger->account(id);
         if (a && a->hidden) acctui::ReopenAccount(this, ctx_, id);
         else acctui::CloseAccount(this, ctx_, id);
     }, ID_ACCT_CLOSE);
-    Bind(wxEVT_MENU, [this](wxCommandEvent&) { acctui::DeleteAccount(this, ctx_, SelectedAccount()); }, ID_ACCT_DELETE);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) {
+        if (current_ == ViewId::Categories) {
+            catui::DeleteCategory(this, ctx_, static_cast<CategoriesView*>(View(ViewId::Categories))->SelectedCategory());
+            return;
+        }
+        acctui::DeleteAccount(this, ctx_, SelectedAccount());
+    }, ID_ACCT_DELETE);
     auto acctUi = [this](wxUpdateUIEvent& e) {
+        if (current_ == ViewId::Categories) {
+            // On the Categories screen the account commands act on the selected category.
+            tf::Id id = static_cast<CategoriesView*>(View(ViewId::Categories))->SelectedCategory();
+            auto* a = ctx_.ledger->account(id);
+            bool cat = a && a->parentId != tf::kNoId;
+            e.Enable(cat);
+            wxString nm = a ? theme::u8(a->name) : wxString("Category");
+            if (e.GetId() == ID_ACCT_EDIT) e.SetText("&Edit " + nm + "...\tF2");
+            if (e.GetId() == ID_ACCT_CLOSE) e.SetText(a && a->hidden ? "S&how " + nm : "&Hide " + nm);
+            if (e.GetId() == ID_ACCT_DELETE) e.SetText("&Delete " + nm + "...");
+            return;
+        }
         tf::Id id = SelectedAccount();
         auto* a = ctx_.ledger->account(id);
         e.Enable(a != nullptr && (e.GetId() == ID_ACCT_EDIT || a->parentId != tf::kNoId));
@@ -159,6 +199,16 @@ void MainFrame::BuildMenu() {
     Bind(wxEVT_MENU, nav(ViewId::Accounts), ID_VIEW_ACCOUNTS);
     Bind(wxEVT_MENU, nav(ViewId::Reports), ID_VIEW_REPORTS);
     Bind(wxEVT_MENU, nav(ViewId::Import), ID_VIEW_IMPORT);
+    Bind(wxEVT_MENU, nav(ViewId::Categories), ID_VIEW_CATEGORIES);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { NavigateTo(NavRequest{ViewId::Categories}); }, ID_CAT_LIST);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) {
+        if (current_ == ViewId::Categories) { static_cast<CategoriesView*>(View(ViewId::Categories))->NewCategory(false); return; }
+        tf::Id made = catui::NewCategory(this, ctx_);
+        if (made != tf::kNoId) NavigateTo(NavRequest{ViewId::Categories, made});
+    }, ID_CAT_NEW);
+    Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) {
+        e.SetText(current_ == ViewId::Categories ? wxString("New &Category...\tCtrl+Shift+N") : wxString("New &Account...\tCtrl+Shift+N"));
+    }, ID_ACCT_NEW);
 }
 
 ViewBase* MainFrame::View(ViewId id) const {

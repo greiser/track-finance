@@ -64,8 +64,8 @@ public:
     void updateAccount(const Account& a);
     // Standard roots (created on new file): Assets, Liabilities, Income, Expenses, Equity
     static const char* rootName(AccountType t);
-    // Leaf expense accounts (budget categories), in display order.
-    std::vector<const Account*> budgetCategories() const;
+    // Leaf expense accounts (budget categories), in display order. Hidden ones only on request.
+    std::vector<const Account*> budgetCategories(bool includeHidden = false) const;
 
     // ---- transactions ----
     // Inserts t (and its splits); fills ids. If t.id != 0 the id is reused (undo/redo).

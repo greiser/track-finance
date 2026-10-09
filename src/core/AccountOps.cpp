@@ -397,7 +397,8 @@ void deleteAccount(Ledger& l, Id id) {
     if (auto why = deleteBlocker(l, id); !why.empty()) fail(why);
     DbTxn tx(l.db());
     for (const char* sql : {"DELETE FROM budget WHERE account_id=?", "DELETE FROM budget_category WHERE account_id=?",
-                            "DELETE FROM reconciliations WHERE account_id=?", "DELETE FROM accounts WHERE id=?"}) {
+                            "DELETE FROM category_meta WHERE account_id=?", "DELETE FROM reconciliations WHERE account_id=?",
+                            "DELETE FROM accounts WHERE id=?"}) {
         auto st = l.db().prepare(sql);
         st.bind(1, id);
         st.run();

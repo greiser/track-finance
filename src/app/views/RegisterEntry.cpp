@@ -7,6 +7,9 @@
 #include <functional>
 #include <map>
 
+#include "CategoryDialogs.h"
+#include "CategoryOps.h"
+#include "Commands.h"
 #include "Widgets.h"
 #include "views/RegisterView.h"
 
@@ -151,6 +154,8 @@ public:
         wxString right;
         wxColour rightColour;
         bool create = false;
+        wxString createLabel;  // "New expense category" (default: "New payee")
+        wxString createNote;   // muted, right-aligned: "in Expenses"
     };
     struct Detail {
         bool valid = false;
@@ -350,7 +355,7 @@ private:
         for (int i = 0; i < Count(); ++i) {
             auto& it = items_[i];
             wxRect r = rowRects_[i];
-            if (it.create) {
+            if (it.create && (i == 0 || !items_[i - 1].create)) {
                 dc.SetPen(wxPen(c.border));
                 dc.DrawLine(card.x + 1, r.y - 3, listRight, r.y - 3);
             }
@@ -368,12 +373,20 @@ private:
                 dc.DrawText("+", r.x + 12, ty);
                 dc.SetFont(theme::font(Font::Body));
                 dc.SetTextForeground(c.textMuted);
-                wxString pre = "New payee  ";
+                wxString pre = (it.createLabel.empty() ? wxString("New payee") : it.createLabel) + "  ";
                 dc.DrawText(pre, r.x + 30, ty);
                 int px = r.x + 30 + dc.GetTextExtent(pre).x;
+                int noteW = 0;
+                if (!it.createNote.empty()) {
+                    dc.SetFont(theme::font(Font::Small));
+                    noteW = dc.GetTextExtent(it.createNote).x + 16;
+                    dc.SetTextForeground(c.textFaint);
+                    theme::drawTextRight(dc, it.createNote, r.GetRight() - 12, r.y + (r.height - dc.GetTextExtent("Ag").y) / 2);
+                }
                 dc.SetFont(theme::font(Font::BodyBold));
                 dc.SetTextForeground(c.text);
-                theme::drawTextEllipsized(dc, wxString(L"\x201C") + it.title + wxString(L"\x201D"), px, ty, r.GetRight() - px - 8);
+                if (!it.title.empty())
+                    theme::drawTextEllipsized(dc, wxString(L"\x201C") + it.title + wxString(L"\x201D"), px, ty, r.GetRight() - px - 8 - noteW);
                 continue;
             }
             int rightW = 0;
@@ -931,10 +944,48 @@ void RegisterEntryRow::ShowCategorySuggestions() {
         items.push_back(std::move(it));
         shownCats_.push_back(cd.id);
     }
+    // Typed a category that does not exist: offer to create it right here (expense or income,
+    // "Parent:Child" makes a subcategory, or open the form to pick the parent).
+    wxString typedCat = f_[FCat]->GetValue().Strip(wxString::both);
+    bool exact = false;
+    for (auto& label : view_->CategoryChoices())
+        if (label.CmpNoCase(typedCat) == 0) exact = true;
+    if (!q.empty() && !exact && !typedCat.StartsWith("Transfer")) {
+        wxString leaf = typedCat.AfterLast(':').Strip(wxString::both);
+        wxString parentPath = typedCat.Contains(":") ? typedCat.BeforeLast(':').Strip(wxString::both) : wxString();
+        bool deposit = !f_[FIn]->GetValue().Strip(wxString::both).empty() && f_[FOut]->GetValue().Strip(wxString::both).empty();
+        auto where = [&](bool income) {
+            if (parentPath.empty()) return wxString();  // top level: the label already says which kind
+            wxString pp = parentPath;
+            pp.Replace(":", wxString(L" \x203A "));
+            return "in " + pp;
+        };
+        auto addCreate = [&](tf::Id code, const wxString& label, const wxString& note, const wxString& title) {
+            EntrySuggestPopup::Item it;
+            it.create = true;
+            it.title = title;
+            it.createLabel = label;
+            it.createNote = note;
+            items.push_back(std::move(it));
+            shownCats_.push_back(code);
+        };
+        if (!leaf.empty()) {
+            if (deposit) {
+                addCreate(kCreateIncome, "New income category", where(true), leaf);
+                addCreate(kCreateExpense, "New expense category", where(false), leaf);
+            } else {
+                addCreate(kCreateExpense, "New expense category", where(false), leaf);
+                addCreate(kCreateIncome, "New income category", where(true), leaf);
+            }
+            addCreate(kCreateChoose, wxString(L"Choose type and parent\x2026"), "Ctrl+Enter", wxString());
+        }
+    }
+    int firstSel = 0;
+    if (cands.empty() && !shownCats_.empty()) firstSel = 0;
     mode_ = Mode::Category;
     wxString month = theme::u8(tf::monthKeyLabel(d.monthKey()));
     popup_->Set(q.empty() ? wxString("MOST USED CATEGORIES") : wxString("CATEGORIES"), "AVAILABLE " + upper(month).BeforeFirst(' '),
-                std::move(items), false, 0, wxString());
+                std::move(items), false, firstSel, wxString());
     popup_->SetDetail({});
     RepositionPopup();
     if (!popup_->IsShown()) popup_->Show();
@@ -1075,6 +1126,10 @@ void RegisterEntryRow::AcceptSuggestion(int i) {
         f_[target]->SelectAll();
     } else if (mode_ == Mode::Category) {
         if (i < 0 || i >= static_cast<int>(shownCats_.size())) return;
+        if (shownCats_[i] < 0) {
+            CreateCategoryHere(shownCats_[i]);
+            return;
+        }
         suppress_ = true;
         f_[FCat]->ChangeValue(view_->CategoryLabel(shownCats_[i]));
         suppress_ = false;
@@ -1193,6 +1248,9 @@ void RegisterEntryRow::OnFieldKey(int field, wxKeyEvent& e) {
         Refresh();
         return;
     }
+    if (field == FCat && (k == WXK_RETURN || k == WXK_NUMPAD_ENTER) && e.ControlDown() &&
+        !f_[FCat]->GetValue().Strip(wxString::both).empty() && view_->CategoryFromLabel(f_[FCat]->GetValue()) == tf::kNoId)
+        return CreateCategoryHere(kCreateChoose);
     if (popupHere) {
         if (k == WXK_DOWN) return popup_->MoveSel(1);
         if (k == WXK_UP) return popup_->MoveSel(-1);
@@ -1335,6 +1393,64 @@ void RegisterEntryRow::OnPaint(wxPaintEvent&) {
 }
 
 // ---------------------------------------------------------------- save
+
+// Creates the typed category without leaving the row: an undoable "New Category" step of its own,
+// after which every field of the entry is put back (the ledger change reloads the register).
+void RegisterEntryRow::CreateCategoryHere(tf::Id code) {
+    wxString typed = f_[FCat]->GetValue().Strip(wxString::both);
+    if (typed.empty()) return;
+    wxString vals[FCount];
+    for (int k = 0; k < FCount; ++k) vals[k] = f_[k]->GetValue();
+    tf::Id editing = editing_;
+    tf::Transaction editTxn = editTxn_;
+    HidePopup();
+    tf::Id made = tf::kNoId;
+    wxString err;
+    if (code == kCreateChoose) {
+        bool deposit = !vals[FIn].Strip(wxString::both).empty() && vals[FOut].Strip(wxString::both).empty();
+        tf::AccountType t = deposit ? tf::AccountType::Income : tf::AccountType::Expense;
+        tf::Id parent = tf::kNoId;
+        if (typed.Contains(":")) {
+            wxString root = deposit ? "Income:" : "Expenses:";
+            if (auto* p = ctx_.ledger->findAccount(theme::s8(root + typed.BeforeLast(':')))) parent = p->id;
+        }
+        made = catui::NewCategory(this, ctx_, t, parent, typed.AfterLast(':').Strip(wxString::both));
+    } else {
+        tf::AccountType t = code == kCreateIncome ? tf::AccountType::Income : tf::AccountType::Expense;
+        std::string path = theme::s8(typed);
+        try {
+            ctx_.run(tf::makeSnapshot("New Category", [t, path, &made](tf::Ledger& l) { made = tf::ensureCategoryPath(l, t, path); }));
+        } catch (const std::exception& ex) {
+            ctx_.ledger->reload();
+            err = theme::u8(ex.what());
+        }
+        if (made != tf::kNoId && ctx_.setStatus)
+            ctx_.setStatus(wxString::Format(L"Created %s category %s.  Ctrl+Z undoes this.", t == tf::AccountType::Income ? "income" : "expense",
+                                            catui::PathLabel(*ctx_.ledger, made)));
+    }
+    // put the row back as it was (a reload clears it), with the new category filled in
+    suppress_ = true;
+    for (int k = 0; k < FCount; ++k) f_[k]->ChangeValue(vals[k]);
+    if (editing != tf::kNoId) {
+        editing_ = editing;
+        editTxn_ = editTxn;
+        save_->SetLabelText("Save");
+    }
+    if (made != tf::kNoId) f_[FCat]->ChangeValue(view_->CategoryLabel(made));
+    suppress_ = false;
+    UpdateGhosts();
+    UpdateAssist();
+    Place();
+    if (!err.empty()) Fail(err);
+    if (made != tf::kNoId) {
+        int next = f_[FOut]->GetValue().empty() && f_[FIn]->GetValue().empty() ? FOut : FMemo;
+        f_[next]->SetFocus();
+    } else {
+        f_[FCat]->SetFocus();
+        f_[FCat]->SetInsertionPointEnd();
+    }
+    Refresh();
+}
 
 void RegisterEntryRow::Fail(const wxString& m) {
     if (ctx_.setStatus) ctx_.setStatus(m);

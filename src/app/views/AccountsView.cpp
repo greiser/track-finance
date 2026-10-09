@@ -892,7 +892,7 @@ private:
         wxChar ch = e.GetUnicodeKey();
         if (ch == WXK_NONE || ch < 32 || e.ControlDown() || e.AltDown()) { e.Skip(); return; }
         wxLongLong now = wxGetLocalTimeMillis();
-        if ((now - lastType_).ToLong() > 900) typed_.clear();
+        if ((now - lastType_).GetValue() > 900) typed_.clear();
         lastType_ = now;
         typed_ += wxString(ch).Lower();
         int n = static_cast<int>(visible_.size());
