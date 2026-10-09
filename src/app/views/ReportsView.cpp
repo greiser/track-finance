@@ -9,6 +9,7 @@
 #include <map>
 #include <memory>
 
+#include "Invest.h"
 #include "Widgets.h"
 #include "views/SpendingReport.h"
 #include "views/NetWorthReport.h"
@@ -78,6 +79,7 @@ public:
         std::sort(spending_.begin(), spending_.end(), [](auto& a, auto& b) { return a.second > b.second; });
         months_ = ctx_.ledger->incomeExpenseByMonth(fromKey_, toKey_);
         netWorth_ = ctx_.ledger->netWorthByMonth(fromKey_, toKey_);
+        for (auto& [k, m] : netWorth_) m += tf::unrealizedGain(*ctx_.ledger, tf::Date(k * 100 + 1).lastOfMonth());  // at market
         Refresh();
     }
 

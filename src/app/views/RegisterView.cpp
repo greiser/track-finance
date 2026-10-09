@@ -931,6 +931,7 @@ void RegisterView::Reload() {
     categoryByLabel_.clear();
     for (auto& a : ctx_.ledger->accounts()) {
         if (a.placeholder || a.hidden || a.id == account_ || a.parentId == tf::kNoId) continue;
+        if (a.kind == tf::AccountKind::Security) continue;  // holdings move only through investment actions
         auto label = CategoryLabel(a.id);
         categoryChoices_.Add(label);
         categoryByLabel_[label.Lower()] = a.id;

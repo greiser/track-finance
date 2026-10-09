@@ -1,0 +1,56 @@
+// Investment account overview: what the account holds and what happened in it.
+//
+// Summary band: account total (cash + market value) as the hero number, then Cash, Holdings
+// (market value and cost), Unrealized gain, Realized gain and income this year, and a value
+// history sparkline.
+// Holdings table: one row per security held (symbol and name, shares, latest price and its
+// date, market value, cost basis, gain/loss in $ and %, % of account with a bar), then the
+// Cash row and the Total row. Enter opens the security (name, type, price history, lots).
+// Transactions table: every investment action, newest first, with action chips, shares, price,
+// amount, realized gain and the running cash balance. Enter/F2 edits, Delete deletes (Ctrl+Z
+// restores it), Insert starts a new one.
+//
+// Keys anywhere in the view: B buy, S sell, D dividend, P update prices, N new transaction
+// (any action); each starts from the selected holding. All actions are also toolbar buttons and
+// context-menu items, and every mutation is one undoable command.
+#pragma once
+#include "Invest.h"
+#include "ViewBase.h"
+
+class HoldingsSummary;
+class HoldingsTable;
+class InvTxnTable;
+class FlatButton;
+class wxStaticText;
+
+class HoldingsView : public ViewBase {
+public:
+    HoldingsView(wxWindow* parent, AppContext& ctx);
+    void Reload() override;
+    void Navigate(const NavRequest& req) override;
+    bool ApplyState(const wxString& state) override;
+    wxString Title() const override;
+    tf::Id SelectedAccount() const override { return account_; }
+    tf::Id AccountId() const { return account_; }
+
+    // Opens the transaction form for `a`, starting from the selected holding when it applies.
+    void StartAction(tf::InvAction a);
+    void UpdatePrices();
+    void EditSelectedSecurity();
+    void EditTxn(tf::Id txnId);
+    void DeleteTxn(tf::Id txnId);
+    tf::Id SelectedSecurity() const;
+
+private:
+    void Layout_();
+    bool HandleKey(wxKeyEvent& e);
+
+    tf::Id account_ = tf::kNoId;
+    tf::Portfolio port_;
+    HoldingsSummary* summary_ = nullptr;
+    wxStaticText* holdTitle_ = nullptr;
+    HoldingsTable* holdings_ = nullptr;
+    InvTxnTable* txns_ = nullptr;
+    FlatButton* buy_ = nullptr;
+    FlatButton* sell_ = nullptr;
+};

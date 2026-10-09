@@ -5,7 +5,9 @@
 #include <sstream>
 #include <vector>
 
+#include "AccountOps.h"
 #include "CategoryOps.h"
+#include "Invest.h"
 #include "QifImport.h"
 
 namespace tf {
@@ -23,6 +25,77 @@ std::vector<std::string> splitCsv(const std::string& line) {
     out.push_back(cur);
     return out;
 }
+// A brokerage account with cash, five holdings, trades, dividends and month-end prices, so the
+// holdings screen has real data. Off budget; funded by an opening balance, so no existing
+// account's balance changes.
+void addBrokerage(Ledger& l) {
+    NewAccountSpec b;
+    b.name = "Brokerage";
+    b.type = AccountType::Asset;
+    b.kind = AccountKind::Investment;
+    b.onBudget = false;
+    b.description = "Fidelity individual brokerage ...7731";
+    b.openingBalance = Money(2000000);
+    b.openingDate = Date(20260102);
+    Id acct = createAccount(l, b);
+    auto sec = [&](const char* sym, SecurityType t) {
+        Security s;
+        s.symbol = sym;
+        s.type = t;
+        return createSecurity(l, s);
+    };
+    Id vti = sec("VTI", SecurityType::ETF), bnd = sec("BND", SecurityType::ETF), msft = sec("MSFT", SecurityType::Stock),
+       vxus = sec("VXUS", SecurityType::ETF), nvda = sec("NVDA", SecurityType::Stock);
+    auto q = [](const char* s) { return *parseQty(s); };
+    auto px = [](const char* s) { return *parsePrice(s); };
+    auto trade = [&](InvAction a, Id s, const char* qty, const char* price, int64_t comm, int ymd) {
+        InvTxn t;
+        t.accountId = acct;
+        t.action = a;
+        t.securityId = s;
+        t.qty = q(qty);
+        t.price = px(price);
+        t.commission = Money(comm);
+        t.date = Date(ymd);
+        recordInvTxn(l, t);
+    };
+    auto cash = [&](InvAction a, Id s, int64_t cents, int ymd, const char* price = nullptr) {
+        InvTxn t;
+        t.accountId = acct;
+        t.action = a;
+        t.securityId = s;
+        t.amount = Money(cents);
+        t.date = Date(ymd);
+        if (price) t.price = px(price);
+        recordInvTxn(l, t);
+    };
+    trade(InvAction::Buy, vti, "30", "268.40", 0, 20260106);
+    trade(InvAction::Buy, bnd, "40", "72.15", 0, 20260106);
+    trade(InvAction::Buy, msft, "12", "412.30", 495, 20260210);
+    {
+        InvTxn t;  // moved in from an old 401(k) rollover: shares with their basis, no cash
+        t.accountId = acct;
+        t.action = InvAction::AddShares;
+        t.securityId = vxus;
+        t.qty = q("25");
+        t.price = px("62.10");
+        t.amount = Money(155250);
+        t.date = Date(20260302);
+        recordInvTxn(l, t);
+    }
+    cash(InvAction::Dividend, vti, 2790, 20260331);
+    trade(InvAction::Buy, nvda, "8", "108.20", 495, 20260415);
+    cash(InvAction::Reinvest, vti, 3120, 20260630, "289.10");
+    cash(InvAction::Dividend, bnd, 2136, 20260630);
+    trade(InvAction::Sell, bnd, "15", "73.40", 0, 20260715);
+    trade(InvAction::Sell, msft, "4", "498.00", 495, 20260912);
+    cash(InvAction::Dividend, vti, 2940, 20260929);
+    for (auto [s, p] : {std::pair{vti, "301.15"}, {bnd, "73.62"}, {msft, "507.40"}, {vxus, "57.80"}, {nvda, "181.70"}}) {
+        setPrice(l, s, Date(20260831), px(p) - px("4.00"));
+        setPrice(l, s, Date(20260929), px(p));
+    }
+}
+
 }  // namespace
 
 int importBudgetCsv(Ledger& ledger, const std::string& path, int year) {
@@ -68,6 +141,7 @@ FixtureInfo buildFixture(const std::string& dbPath, const std::string& dataDir) 
     };
     for (auto& m : map)
         if (auto* a = l.findAccount(m[0])) setCategoryTaxLine(l, a->id, m[1]);
+    addBrokerage(l);
     l.setMeta("fixture", "sample.qif+budget_2026.csv");
     l.db().exec("PRAGMA wal_checkpoint(TRUNCATE)");
     return info;

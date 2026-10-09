@@ -55,7 +55,7 @@ const std::vector<PresetInfo>& accountPresets() {
          "Physical money you carry. Track it to see where cash goes.",
          AccountType::Asset, AccountKind::Cash, true, true},
         {AccountPreset::Investment, "Investment", "Brokerage, 401(k), IRA",
-         "Savings you invest. Usually off budget: it counts toward net worth, not spending money.",
+         "Cash plus the stocks, ETFs and funds it holds. Enter the cash now, then buy or add holdings. Usually off budget: it counts toward net worth.",
          AccountType::Asset, AccountKind::Investment, false, true},
         {AccountPreset::Property, "Property", "House, car, other asset",
          "Something valuable you own. Record its value; update it when the value changes.",
@@ -292,7 +292,8 @@ std::vector<const Account*> transferTargets(const Ledger& l, Id from) {
     std::vector<const Account*> out;
     for (auto& a : l.accounts()) {
         if (a.id == from || a.hidden || a.parentId == kNoId) continue;
-        if (!l.children(a.id).empty()) continue;  // post to leaves only
+        if (a.kind == AccountKind::Security) continue;  // holdings move only through investment actions
+        if (!l.children(a.id).empty() && a.kind != AccountKind::Investment) continue;  // leaves (and investment cash)
         bool sameClass = isBalanceSheetCash(f.type) ? isBalanceSheetCash(a.type) : a.type == f.type;
         if (sameClass) out.push_back(&a);
     }

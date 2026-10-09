@@ -6,6 +6,10 @@
 // belong to equity are computed: everything before the start of the fiscal year containing
 // `asOf` is retained earnings, everything from that start through `asOf` is current-year net
 // income. Transactions dated after `asOf` are ignored. For a balanced book imbalance() is zero.
+//
+// Investment holdings count in assets at MARKET value (shares x latest price on asOf, see
+// Invest.h). Their ledger balance is cost basis, so the difference is shown as a computed
+// equity line, unrealized gains, and the identity still holds.
 #pragma once
 #include "Ledger.h"
 
@@ -20,10 +24,11 @@ struct BalanceSheetSummary {
     Money retainedEarnings;  // net income of all periods before fiscalYearStart
     Money incomeYtd;         // fiscalYearStart..asOf, positive = earned
     Money expenseYtd;        // fiscalYearStart..asOf, positive = spent
+    Money unrealizedGains;   // market value - cost basis of all holdings on asOf
 
     Money netIncomeYtd() const { return incomeYtd - expenseYtd; }
     Money netWorth() const { return assets - liabilities; }
-    Money totalEquity() const { return equityAccounts + retainedEarnings + netIncomeYtd(); }
+    Money totalEquity() const { return equityAccounts + retainedEarnings + netIncomeYtd() + unrealizedGains; }
     Money imbalance() const { return netWorth() - totalEquity(); }
 };
 

@@ -34,8 +34,10 @@ private:
         tf::Money assets, liabs, net;
         // Movement since the previous column (zero for the opening column). Display signs:
         // income earned, taxes and expenses paid, equity contributed are positive.
-        // net - prev.net == income - taxes - expense + equity, always (double entry).
-        tf::Money income, taxes, expense, equity;
+        // net - prev.net == income - taxes - expense + equity + market, always (double entry,
+        // plus the change in unrealized gains: holdings count at market value).
+        tf::Money income, taxes, expense, equity, market;
+        tf::Money unrealized;         // market value - cost basis of all holdings at asOf
     };
     struct Plot {
         double x, y, w, h, lo, hi, slot;
@@ -62,7 +64,7 @@ private:
     wxString ColLabel(size_t col) const;   // "Jan 1" for opening, "Jan" for months
     wxString AsOfLabel(const Col& c, bool withYear) const;
     wxString SinceLabel() const;           // "since opening" / "since Jun 30"
-    bool hasTaxes_ = false, hasEquity_ = false;
+    bool hasTaxes_ = false, hasEquity_ = false, hasMarket_ = false;
     bool openIsBook_ = false;              // opening column = the book's opening balances
 
     AppContext& ctx_;

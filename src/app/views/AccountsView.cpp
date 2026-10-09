@@ -1,5 +1,7 @@
 #include "views/AccountsView.h"
 
+#include "Invest.h"
+
 #include <wx/dcbuffer.h>
 #include <wx/graphics.h>
 #include <wx/menu.h>
@@ -66,7 +68,7 @@ int sectionRank(tf::AccountType t) {
     return 5;
 }
 // Ids of the computed equity rows (never real account ids, which are positive).
-constexpr tf::Id kRetainedId = -2, kNetIncomeId = -3;
+constexpr tf::Id kRetainedId = -2, kNetIncomeId = -3, kUnrealizedId = -4;
 
 wxString monthShort(int key) {
     static const char* n[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
@@ -93,7 +95,9 @@ struct AccountRow {
     bool closed = false;    // hidden (closed) account: listed dimmed so it can be reopened
     bool hasChildren() const { return childCount > 0; }
     bool openable() const {
-        return childCount == 0 && (type == tf::AccountType::Asset || type == tf::AccountType::Liability);
+        // an investment account opens as its holdings even though its holdings are sub-accounts
+        return !computed && (childCount == 0 || kind == tf::AccountKind::Investment) &&
+               (type == tf::AccountType::Asset || type == tf::AccountType::Liability);
     }
 };
 
@@ -425,7 +429,7 @@ public:
             st.bind(1, today.ymd);
             while (st.step()) recOwn[st.i64(0)] = tf::Money(st.i64(1));
         }
-        auto tot = L.rollUp(L.allBalances(today));
+        auto tot = L.rollUp(tf::valuedBalances(L, today));  // holdings at market value
         auto ytd = L.rollUp(ytdOwn);
         auto rec = L.rollUp(recOwn);
 
@@ -489,6 +493,37 @@ public:
             all_.push_back(std::move(r));
         }
 
+        // Holdings count at market value: add market value - cost basis to their month-end series
+        // (and their ancestors'); the book-wide total becomes the computed unrealized-gains row.
+        std::vector<int64_t> adjTotal(nm, 0);
+        if (nm && std::any_of(accts.begin(), accts.end(), [](const tf::Account& a) { return tf::isSecurityAccount(a); })) {
+            std::unordered_map<tf::Id, std::vector<int64_t>> adj;
+            for (size_t i = 0; i < nm; ++i) {
+                tf::Date end = tf::Date(months_[i] * 100 + 1).lastOfMonth();
+                if (end > today) end = today;
+                auto mv = tf::marketValues(L, end);
+                auto ob = L.allBalances(end);
+                for (auto& [id, v] : mv) {
+                    int64_t d = (v - ob[id]).cents;
+                    if (!d) continue;
+                    adjTotal[i] += d;
+                    for (tf::Id p = id; p != tf::kNoId;) {
+                        auto& vec = adj[p];
+                        if (vec.size() != nm) vec.assign(nm, 0);
+                        vec[i] += d;
+                        auto pi = idx.find(p);
+                        p = pi == idx.end() ? tf::kNoId : accts[pi->second].parentId;
+                    }
+                }
+            }
+            for (auto& r : all_) {
+                auto it = adj.find(r.id);
+                if (it == adj.end()) continue;
+                for (size_t i = 0; i < nm; ++i) r.series[i] += it->second[i];
+                r.change += tf::Money(it->second[nm - 1] - (nm >= 2 ? it->second[nm - 2] : 0));
+            }
+        }
+
         // Income and expenses are never closed into equity in this book, so (like a balance-sheet
         // report) the Equity section shows the earnings that belong to it as computed rows:
         // retained earnings of earlier fiscal years and net income of this one. With them the
@@ -531,6 +566,9 @@ public:
             if (anyRetained)
                 make(kRetainedId, "Retained earnings", wxString(L"Net income of earlier fiscal years \x00B7 computed"),
                      bs.retainedEarnings, ret, false);
+            if (!bs.unrealizedGains.isZero() || std::any_of(adjTotal.begin(), adjTotal.end(), [](int64_t x) { return x != 0; }))
+                make(kUnrealizedId, "Unrealized gains", wxString(L"Holdings at market value \x2212 cost basis \x00B7 computed"),
+                     bs.unrealizedGains, adjTotal, false);
             make(kNetIncomeId, wxString::Format("Net income %d", bs.fiscalYearStart.year()),
                  wxString(L"Income \x2212 Expenses since ") + theme::date(bs.fiscalYearStart) + wxString(L" \x00B7 computed"),
                  bs.netIncomeYtd(), cur, true);

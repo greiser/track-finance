@@ -27,6 +27,9 @@ src/core/            ledger_core: UI-independent static library (no wx)
                      rename / edit / move, merge, hide / unhide, delete with a mandatory replacement (splits and
                      budget amounts move), tax summary by form line
   TaxLines.h         US tax form lines a category maps to (W-2 boxes, 1040, Schedules 1/A/B/C/D/E, 2441)
+  Invest.h           investments: securities (offline ticker names), manual price history, holding sub-accounts
+                     with share quantities, buy / sell (FIFO or a chosen lot) / dividend / reinvest / interest / fee /
+                     transfer / add and remove shares / split, lots replayed from history, market value, portfolio
 src/app/             track-finance.exe (wxWidgets)
   App.cpp            wWinMain: headless CLI modes, then wxApp
   Cli.*              argument parsing, --fixture, --bench-import
@@ -37,11 +40,13 @@ src/app/             track-finance.exe (wxWidgets)
   Forms.*            modal card dialogs: ModalCard (dims the app), FormPanel (boxed fields), PickerBox
   AccountDialogs.*   new / edit / close / reopen / delete account UI, shared by sidebar, File menu, Accounts view
   CategoryDialogs.*  new / edit / move / merge / hide / delete category UI, shared by Categories, Budget, Register
+  InvestDialogs.*    investment transaction form (all actions, live summary and postings), update prices, security editor
   ViewBase.h         view contract (Reload / Navigate / ApplyState / Title)
   AppContext.h       what views get: ledger, command stack, navigate(), setStatus()
   Screenshot.*       --shot harness
   views/AccountsView.*   chart of accounts tree
   views/CategoriesView.* category list (Tools > Category List, Ctrl+Shift+C): tree, usage, actions panel
+  views/HoldingsView.*   investment account: summary, holdings table (cash and total rows), investment transactions
   views/RegisterView.*   register + inline entry row
   views/BudgetView.*     envelope budget month
   views/ReportsView.*    charts (spending, income vs expense, net worth) via wxGraphicsContext
@@ -150,6 +155,9 @@ track-finance.exe --bench-import <qif> --db <new.db>
 | `category_new`      | New category form: "Advertising" under a new "Side Gig Costs" expense category, 75.00 a month, Schedule C line 8 | |
 | `category_delete`   | Deleting Groceries (80 transactions, budgeted): choose where they go, Dining Out picked | |
 | `tax_summary`       | Tax summary dialog: 2026 to date, totals by form line (W-2, Schedule A, Schedule B) | |
+| `holdings`          | The fixture's Brokerage account: total, cash, holdings value, unrealized and realized gain, value sparkline; holdings table (5 positions, cash, total) and its transactions | `selected` |
+| `holding_buy`       | Buy form filled with the reference purchase: 10 AAPL (new security, name filled in) at 150.00 + 4.95 on 10/01/2026, with the summary and postings | |
+| `holding_sell`      | After the reference buys, price and dividend (in memory): selling 5 AAPL at 180.00 on 10/07/2026, showing proceeds, FIFO cost basis 752.48 and realized gain +147.52 | |
 
 Capture every view:
 
@@ -243,9 +251,43 @@ or Tools > Tax Summary..., Ctrl+Shift+T) totals every tax-related category by fo
 date or last year; Copy puts it on the clipboard as tab-separated text. Merging keeps the target's line (or takes the
 source's when the target has none). Older books gain the tax-line column when opened.
 
+## Investments: model and interaction count
+
+An investment account (New account > Investment, "Opening cash") holds **cash** (its own splits) and one sub-account per
+security it holds, kind Security, whose splits carry share quantities; a holding's money balance is its remaining cost
+basis. Every action is one balanced transaction plus a row in `inv_txn` that keeps what was entered; the postings are
+derived from it (see `Invest.h`). Buy commissions are added to the cost basis, sell commissions come off the proceeds,
+and a sale's realized gain (net proceeds - cost basis) is posted to Income:Capital Gains. Cost basis is **first in, first
+out** by default, or a lot chosen on the sell form. Lots are replayed from the history, so editing or deleting any
+transaction re-derives every later sale and split; a change that would leave a later sale without shares is refused.
+Prices are entered by hand (with dates, as a history) and each trade also records its price; market value is shares x
+the latest price. Net worth, the sidebar, the Accounts screen (a computed "Unrealized gains" equity row keeps Equity =
+Assets - Liabilities) and the net worth report (an "Investment gains, unrealized" line in the roll-forward) count
+holdings at market value. Books made before investments existed gain the new columns and tables when opened.
+
+Entry points: the account in the sidebar or Accounts opens its holdings; the Investments menu (Buy Ctrl+B, Sell
+Ctrl+Shift+B, Dividend Ctrl+Shift+D, Other Ctrl+T, Update Prices Ctrl+Shift+P); toolbar buttons; right-click on a
+holding or transaction; and keys on the tables: B, S, D, P, Enter (open the holding / edit the transaction), Delete,
+Insert. The form's action tabs switch with Left/Right. Typing an unknown symbol creates the security with the
+transaction (name and type filled from a built-in ticker list). Selling more than is held is refused; a transaction that
+leaves cash negative says so and the button reads "Buy anyway". Every save is one undoable command (Ctrl+Z).
+
+| Sub-task (reference task, keyboard, from the Brokerage holdings) | Ours | Empower | GnuCash |
+|---|---|---|---|
+| Create "Brokerage" with 10,000.00 cash | Ctrl+Shift+N, name, Tab, Right Right (Investment), Tab Tab, 10000, Tab, date, Enter: **1 click-equivalent + Enter** | 4 clicks | 8 |
+| Add AAPL and buy 10 at 150.00 + 4.95 on 10/01 | Ctrl+B, AAPL, Tab x3 (name and type prefilled), 10, Tab, 150, Tab, 4.95, Tab, date, Enter: **1 key + Enter** | 3 (no buy: holding only, no price, date or cash) | 16 + 18 |
+| AAPL price 175.00 on 10/05 | Ctrl+Shift+P, 175 in AAPL's field, date, Enter: **1 key + Enter** | not possible for a public ticker | 7 |
+| 30.00 dividend from VTI | Ctrl+Shift+D, VTI, Tab, 30, Enter: **1 key + Enter** | not supported | 21 |
+| Sell 5 AAPL at 180.00 (gain computed) | Ctrl+Shift+B, AAPL, Tab, 5, Tab, 180, Enter: **1 key + Enter**; basis 752.48 and gain 147.52 shown before saving | not supported | 25 (gain typed by hand) |
+| Edit the VTI purchase to 25 shares | select it, Enter, change shares, Enter: **2** | 2 (shares only) | 6 |
+| Delete the dividend | select it, Delete: **2** (Ctrl+Z restores it) | 2 | 3 (no undo) |
+
+Result (as GnuCash's): cash 3,895.05, AAPL 5 shares (basis 752.47, value 900.00), VTI 25 shares (5,500.00), realized
+gain 147.52, account total 10,295.05.
+
 ## Tests
 
-`tools\test.bat` runs these Catch2 suites (53 cases, 3865 assertions):
+`tools\test.bat` runs these Catch2 suites (67 cases, 4068 assertions):
 
 * QIF import of `data/sample.qif`
   * 511 records, 20 transfers paired, 491 transactions.
@@ -281,6 +323,15 @@ source's when the target has none). Older books gain the tax-line column when op
   when empty, roots locked), close (transfer required for a balance, hidden from pickers, history kept), reopen,
   delete (blocked with transactions or sub-accounts, budget rows removed), move transactions (budget merged), and
   undo/redo of each on the fixture book.
+
+* Investments: fixed-point shares and prices (128-bit rounding), securities (offline names, validation, rename follows the
+  holding account), the reference task (buys with commission, manual price, dividend, FIFO sale: cash 5,025.05, AAPL
+  basis 752.47, realized 147.52 posted to Income:Capital Gains, market value and unrealized gain, balance sheet identity),
+  edit and delete with recalculation (GnuCash's end state 10,295.05), FIFO across lots with commissions on both sides,
+  a specific lot, overselling refused (also when an edit or delete would break a later sale), re-derived gains after an
+  earlier purchase changes, split / reinvest / interest / fee / transfers / add and remove shares, the negative-cash
+  warning, price history, undo/redo through snapshot commands, the investment register, migration of a pre-investment
+  book, and the fixture brokerage (other balances unchanged); every test checks that the books balance.
 
 ## Conventions for builders
 

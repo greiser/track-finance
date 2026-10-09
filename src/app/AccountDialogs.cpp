@@ -484,7 +484,7 @@ private:
 
         bool showBal = !id_ && info.hasBalance;
         bool owe = info.type == tf::AccountType::Liability;
-        balLabel_->SetLabel(owe ? "Amount &owed" : "Opening &balance");
+        balLabel_->SetLabel(owe ? "Amount &owed" : info.preset == tf::AccountPreset::Investment ? "Opening &cash" : "Opening &balance");
         for (wxWindow* w : std::initializer_list<wxWindow*>{balLabel_, amount_, asOf_, date_}) w->Show(showBal);
         if (!showBal) balErr_->Hide();
         budgetLabel_->Show(info.hasBalance);

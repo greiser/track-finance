@@ -1,5 +1,7 @@
 #include "BalanceSheet.h"
 
+#include "Invest.h"
+
 namespace tf {
 
 Date fiscalYearStart(Date d, int fyStartMonth) {
@@ -31,6 +33,8 @@ BalanceSheetSummary balanceSheet(const Ledger& ledger, Date asOf, int fyStartMon
         else if (a->type == AccountType::Expense) s.expenseYtd += raw;
     }
     s.retainedEarnings = (incomeAll - expenseAll) - s.netIncomeYtd();
+    s.unrealizedGains = unrealizedGain(ledger, asOf);
+    s.assets += s.unrealizedGains;
     return s;
 }
 

@@ -1,5 +1,7 @@
 #include "NavSidebar.h"
 
+#include "Invest.h"
+
 #include <wx/dcbuffer.h>
 
 #include <algorithm>
@@ -161,7 +163,7 @@ void NavSidebar::Reload() {
     items_.push_back({Item::Nav, "Categories", wxString(theme::icon::Categories), ViewId::Categories});
     items_.push_back({Item::Nav, "Import", wxString(theme::icon::Import), ViewId::Import});
     items_.push_back({Item::Section, "ACCOUNTS"});
-    auto bal = ctx_.ledger->allBalances();
+    auto bal = tf::valuedBalances(*ctx_.ledger);  // holdings at market value
     tf::Money total;
     int shownAccounts = 0;
     for (auto& a : ctx_.ledger->accounts()) {
@@ -171,9 +173,13 @@ void NavSidebar::Reload() {
         // leaf (a property just added) is
         if (a.kind == tf::AccountKind::Generic && ctx_.ledger->splitCount(a.id) == 0 && !ctx_.ledger->children(a.id).empty()) continue;
         if (a.parentId == tf::kNoId) continue;
+        if (tf::isSecurityAccount(a)) continue;  // shown inside its investment account
         ++shownAccounts;
         Item it{Item::Account, theme::u8(a.name), {}, ViewId::Register, a.id};
         it.balance = bal[a.id];  // raw: liabilities show negative (owed), like a bank app
+        if (tf::isInvestmentAccount(a))  // cash + market value of the holdings
+            for (auto* ch : ctx_.ledger->children(a.id))
+                if (tf::isSecurityAccount(*ch)) it.balance += bal[ch->id];
         total += it.balance;
         items_.push_back(it);
     }
@@ -235,7 +241,7 @@ void NavSidebar::OnPaint(wxPaintEvent&) {
         auto& it = items_[i];
         bool sel = (it.kind == Item::Nav && it.view == curView_ && curView_ != ViewId::Register) ||
                    (it.kind == Item::Account && curAccount_ == it.accountId &&
-                    (curView_ == ViewId::Register || curView_ == ViewId::Reconcile));
+                    (curView_ == ViewId::Register || curView_ == ViewId::Reconcile || curView_ == ViewId::Holdings));
         bool hov = static_cast<int>(i) == hover_;
         if (sel) theme::fillRoundRect(dc, it.rect, theme::kRadius, c.sidebarSelected);
         else if (hov) theme::fillRoundRect(dc, it.rect, theme::kRadius, c.sidebarHover);

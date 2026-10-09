@@ -377,6 +377,10 @@ ModalCard::ModalCard(wxWindow* parent, const wxString& title, const wxString& su
             if (onAccept) onAccept();
             return;
         }
+        // Ctrl+A selects the whole field (single-line edit controls do not do it themselves)
+        if (k == 'A' && e.GetModifiers() == wxMOD_CONTROL) {
+            if (auto* t = dynamic_cast<wxTextCtrl*>(FindFocus())) { t->SelectAll(); return; }
+        }
         if (k == WXK_SPACE && !e.HasAnyModifiers()) {
             if (auto* b = dynamic_cast<FlatButton*>(FindFocus())) { b->Click(); return; }
         }

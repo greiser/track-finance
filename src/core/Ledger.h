@@ -44,7 +44,7 @@ public:
     explicit Ledger(const std::string& path);
     ~Ledger();
 
-    Db& db() { return db_; }
+    Db& db() const { return db_; }  // db_ is mutable: read-only queries from const code
     const std::string& path() const { return path_; }
     uint64_t revision() const { return revision_; }
     void touch() { ++revision_; }
