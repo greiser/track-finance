@@ -147,6 +147,46 @@ CREATE TABLE IF NOT EXISTS reconciliations(
             if (cols.str(1) == "tax_line") hasTaxLine = true;
         if (!hasTaxLine) db_.exec("ALTER TABLE category_meta ADD COLUMN tax_line TEXT NOT NULL DEFAULT ''");
     }
+    {
+        // Investments. Books made before holdings existed gain these columns and tables when
+        // opened: every old split gets quantity 0 and every old account security 0, which is
+        // exactly what they were.
+        auto hasCol = [&](const char* table, const char* col) {
+            auto cols = db_.prepare(std::string("PRAGMA table_info(") + table + ")");
+            while (cols.step())
+                if (cols.str(1) == col) return true;
+            return false;
+        };
+        if (!hasCol("splits", "quantity")) db_.exec("ALTER TABLE splits ADD COLUMN quantity INTEGER NOT NULL DEFAULT 0");
+        if (!hasCol("accounts", "security_id")) db_.exec("ALTER TABLE accounts ADD COLUMN security_id INTEGER NOT NULL DEFAULT 0");
+        db_.exec(R"SQL(
+CREATE TABLE IF NOT EXISTS securities(
+  id INTEGER PRIMARY KEY,
+  symbol TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  name TEXT NOT NULL DEFAULT '',
+  type INTEGER NOT NULL DEFAULT 0,
+  notes TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS prices(
+  security_id INTEGER NOT NULL REFERENCES securities(id),
+  date INTEGER NOT NULL,
+  price INTEGER NOT NULL,
+  PRIMARY KEY(security_id, date));
+CREATE TABLE IF NOT EXISTS inv_txn(
+  txn_id INTEGER PRIMARY KEY REFERENCES transactions(id),
+  account_id INTEGER NOT NULL,
+  action INTEGER NOT NULL,
+  security_id INTEGER NOT NULL DEFAULT 0,
+  qty INTEGER NOT NULL DEFAULT 0,
+  price INTEGER NOT NULL DEFAULT 0,
+  commission INTEGER NOT NULL DEFAULT 0,
+  amount INTEGER NOT NULL DEFAULT 0,
+  other_account_id INTEGER NOT NULL DEFAULT 0,
+  split_num INTEGER NOT NULL DEFAULT 0,
+  split_den INTEGER NOT NULL DEFAULT 0,
+  lot_txn_id INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS inv_acct ON inv_txn(account_id);
+)SQL");
+    }
     if (meta("schema_version").empty()) {
         DbTxn tx(db_);
         setMeta("schema_version", std::to_string(kSchemaVersion));
@@ -169,7 +209,7 @@ void Ledger::loadAccounts() {
     accounts_.clear();
     accountIndex_.clear();
     auto st = db_.prepare(
-        "SELECT id,parent_id,name,type,kind,description,ofx_acct_id,placeholder,hidden,on_budget,sort_order FROM accounts");
+        "SELECT id,parent_id,name,type,kind,description,ofx_acct_id,placeholder,hidden,on_budget,sort_order,security_id FROM accounts");
     std::unordered_map<Id, Account> byId;
     while (st.step()) {
         Account a;
@@ -184,6 +224,7 @@ void Ledger::loadAccounts() {
         a.hidden = st.i32(8) != 0;
         a.onBudget = st.i32(9) != 0;
         a.sortOrder = st.i32(10);
+        a.securityId = st.i64(11);
         byId[a.id] = a;
     }
     std::function<std::string(Id)> full = [&](Id id) -> std::string {
@@ -249,12 +290,12 @@ std::vector<Id> Ledger::descendants(Id id, bool includeSelf) const {
 
 Id Ledger::addAccount(const Account& a) {
     auto st = db_.prepare(
-        "INSERT INTO accounts(parent_id,name,type,kind,description,ofx_acct_id,placeholder,hidden,on_budget,sort_order) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?)");
+        "INSERT INTO accounts(parent_id,name,type,kind,description,ofx_acct_id,placeholder,hidden,on_budget,sort_order,security_id) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?)");
     if (a.parentId == kNoId) st.bindNull(1); else st.bind(1, a.parentId);
     st.bind(2, a.name).bind(3, static_cast<int>(a.type)).bind(4, static_cast<int>(a.kind)).bind(5, a.description)
         .bind(6, a.ofxAcctId).bind(7, a.placeholder ? 1 : 0).bind(8, a.hidden ? 1 : 0).bind(9, a.onBudget ? 1 : 0)
-        .bind(10, a.sortOrder);
+        .bind(10, a.sortOrder).bind(11, a.securityId);
     st.run();
     Id id = db_.lastInsertId();
     loadAccounts();
@@ -264,12 +305,12 @@ Id Ledger::addAccount(const Account& a) {
 
 void Ledger::updateAccount(const Account& a) {
     auto st = db_.prepare(
-        "UPDATE accounts SET parent_id=?,name=?,type=?,kind=?,description=?,ofx_acct_id=?,placeholder=?,hidden=?,on_budget=?,sort_order=? "
-        "WHERE id=?");
+        "UPDATE accounts SET parent_id=?,name=?,type=?,kind=?,description=?,ofx_acct_id=?,placeholder=?,hidden=?,on_budget=?,sort_order=?,"
+        "security_id=? WHERE id=?");
     if (a.parentId == kNoId) st.bindNull(1); else st.bind(1, a.parentId);
     st.bind(2, a.name).bind(3, static_cast<int>(a.type)).bind(4, static_cast<int>(a.kind)).bind(5, a.description)
         .bind(6, a.ofxAcctId).bind(7, a.placeholder ? 1 : 0).bind(8, a.hidden ? 1 : 0).bind(9, a.onBudget ? 1 : 0)
-        .bind(10, a.sortOrder).bind(11, a.id);
+        .bind(10, a.sortOrder).bind(11, a.securityId).bind(12, a.id);
     st.run();
     loadAccounts();
     ++revision_;
@@ -331,13 +372,14 @@ Id Ledger::payeeId(const std::string& name) {
 
 void Ledger::insertSplits(const Transaction& t) {
     auto st = db_.prepare(
-        "INSERT INTO splits(id,txn_id,account_id,amount,memo,state,reconcile_date,fitid,position) VALUES(?,?,?,?,?,?,?,?,?)");
+        "INSERT INTO splits(id,txn_id,account_id,amount,memo,state,reconcile_date,fitid,position,quantity) VALUES(?,?,?,?,?,?,?,?,?,?)");
     int pos = 0;
     for (auto& s : t.splits) {
         if (!account(s.accountId)) throw DbError("split references unknown account " + std::to_string(s.accountId));
         if (s.id) st.bind(1, s.id); else st.bindNull(1);
         st.bind(2, t.id).bind(3, s.accountId).bind(4, s.amount.cents).bind(5, s.memo)
-            .bind(6, std::string(1, static_cast<char>(s.state))).bind(7, s.reconcileDate.ymd).bind(8, s.fitid).bind(9, pos++);
+            .bind(6, std::string(1, static_cast<char>(s.state))).bind(7, s.reconcileDate.ymd).bind(8, s.fitid).bind(9, pos++)
+            .bind(10, s.quantity);
         st.run();
     }
 }
@@ -390,6 +432,9 @@ void Ledger::deleteTransaction(Id id) {
     auto a = db_.prepare("DELETE FROM splits WHERE txn_id=?");
     a.bind(1, id);
     a.run();
+    auto c = db_.prepare("DELETE FROM inv_txn WHERE txn_id=?");  // its investment action, if any
+    c.bind(1, id);
+    c.run();
     auto b = db_.prepare("DELETE FROM transactions WHERE id=?");
     b.bind(1, id);
     b.run();
@@ -409,7 +454,7 @@ std::optional<Transaction> Ledger::transaction(Id id) const {
     t.payee = st.str(3);
     t.memo = st.str(4);
     auto ss = db_.prepare(
-        "SELECT id,account_id,amount,memo,state,reconcile_date,fitid FROM splits WHERE txn_id=? ORDER BY position,id");
+        "SELECT id,account_id,amount,memo,state,reconcile_date,fitid,quantity FROM splits WHERE txn_id=? ORDER BY position,id");
     ss.bind(1, id);
     while (ss.step()) {
         Split s;
@@ -422,6 +467,7 @@ std::optional<Transaction> Ledger::transaction(Id id) const {
         s.state = static_cast<ClearState>(stt.empty() ? 'n' : stt[0]);
         s.reconcileDate = Date(ss.i32(5));
         s.fitid = ss.str(6);
+        s.quantity = ss.i64(7);
         t.splits.push_back(std::move(s));
     }
     return t;
@@ -445,7 +491,7 @@ std::vector<Transaction> Ledger::transactions(Date from, Date to) const {
         out.push_back(std::move(t));
     }
     auto ss = db_.prepare(
-        "SELECT s.id,s.txn_id,s.account_id,s.amount,s.memo,s.state,s.reconcile_date,s.fitid FROM splits s "
+        "SELECT s.id,s.txn_id,s.account_id,s.amount,s.memo,s.state,s.reconcile_date,s.fitid,s.quantity FROM splits s "
         "JOIN transactions t ON t.id=s.txn_id WHERE t.date BETWEEN ? AND ? ORDER BY s.txn_id,s.position,s.id");
     ss.bindAll(from.ymd, to.ymd);
     while (ss.step()) {
@@ -459,6 +505,7 @@ std::vector<Transaction> Ledger::transactions(Date from, Date to) const {
         s.state = static_cast<ClearState>(stt.empty() ? 'n' : stt[0]);
         s.reconcileDate = Date(ss.i32(6));
         s.fitid = ss.str(7);
+        s.quantity = ss.i64(8);
         out[idx[s.txnId]].splits.push_back(std::move(s));
     }
     return out;

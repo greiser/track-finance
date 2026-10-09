@@ -25,7 +25,10 @@ constexpr Id kNoId = 0;
 enum class AccountType : int { Asset = 0, Liability = 1, Income = 2, Expense = 3, Equity = 4 };
 
 // UI/behavior hint within a type (bank vs credit card vs cash...).
-enum class AccountKind : int { Generic = 0, Bank = 1, Cash = 2, CreditCard = 3, Investment = 4, Loan = 5 };
+// Investment: a brokerage/retirement account. Its own splits are its CASH; each security it holds
+// is a child account of kind Security (see Invest.h) whose splits carry share quantities and
+// whose money balance is the remaining cost basis.
+enum class AccountKind : int { Generic = 0, Bank = 1, Cash = 2, CreditCard = 3, Investment = 4, Loan = 5, Security = 6 };
 
 const char* accountTypeName(AccountType t);  // "Asset", ...
 std::optional<AccountType> accountTypeFromName(const std::string& s);
@@ -48,6 +51,7 @@ struct Account {
     bool hidden = false;
     bool onBudget = true;      // asset/liability: participates in envelope budget ("on budget" in Actual)
     int sortOrder = 0;
+    Id securityId = kNoId;     // kind Security: the security this holding account holds
 };
 
 struct Split {
@@ -59,6 +63,7 @@ struct Split {
     ClearState state = ClearState::Uncleared;
     Date reconcileDate;     // set when state == Reconciled
     std::string fitid;      // bank transaction id (OFX), for duplicate detection
+    int64_t quantity = 0;   // share units (1/10000 share) on a Security account; 0 elsewhere
 };
 
 struct Transaction {

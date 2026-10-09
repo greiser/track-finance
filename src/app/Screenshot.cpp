@@ -19,6 +19,8 @@
 #include "AccountDialogs.h"
 #include "CategoryDialogs.h"
 #include "CategoryOps.h"
+#include "Invest.h"
+#include "InvestDialogs.h"
 #include "MainFrame.h"
 #include "OfxImport.h"
 #include "Theme.h"
@@ -55,6 +57,44 @@ bool resolve(const std::string& view, const std::string& stateOverride, AppConte
         gig.name = "Side Gig Costs";
         gig.description = "Weekend photography business";
         if (!ctx.ledger->findAccount("Expenses:Side Gig Costs")) r.accountId = tf::createCategory(*ctx.ledger, gig);
+    }
+    else if (view == "holdings" || view == "holding_buy" || view == "holding_sell") {
+        // The fixture's brokerage account. holding_sell first records the reference task up to
+        // the sale (in memory only): buy 10 AAPL at 150.00 + 4.95, 20 VTI at 220.00, AAPL priced
+        // 175.00 on 10/05, a 30.00 VTI dividend.
+        r.view = ViewId::Holdings;
+        auto* found = ctx.ledger->findAccount("Assets:Brokerage");
+        if (!found) return false;
+        const tf::Id acct = found->id;  // (account pointers do not survive adding accounts)
+        r.accountId = acct;
+        if (view == "holding_sell" && !tf::findSecurity(*ctx.ledger, "AAPL")) {
+            auto& L = *ctx.ledger;
+            tf::Security s;
+            s.symbol = "AAPL";
+            tf::Id aapl = tf::createSecurity(L, s);
+            tf::Id vti = tf::findSecurity(L, "VTI")->id;
+            auto trade = [&](tf::Id sec, const char* q, const char* p, int64_t comm, int ymd) {
+                tf::InvTxn t;
+                t.accountId = acct;
+                t.action = tf::InvAction::Buy;
+                t.securityId = sec;
+                t.qty = *tf::parseQty(q);
+                t.price = *tf::parsePrice(p);
+                t.commission = tf::Money(comm);
+                t.date = tf::Date(ymd);
+                tf::recordInvTxn(L, t, true);
+            };
+            trade(aapl, "10", "150.00", 495, 20261001);
+            trade(vti, "20", "220.00", 0, 20261002);
+            tf::setPrice(L, aapl, tf::Date(20261005), *tf::parsePrice("175.00"));
+            tf::InvTxn d;
+            d.accountId = acct;
+            d.action = tf::InvAction::Dividend;
+            d.securityId = vti;
+            d.amount = tf::Money(3000);
+            d.date = tf::Date(20261006);
+            tf::recordInvTxn(L, d, true);
+        }
     }
     else if (view == "reconcile") {
         r.view = ViewId::Reconcile;
@@ -250,6 +290,11 @@ void run(MainFrame* frame, AppContext& ctx, const std::string& view, const std::
     auto* t = new ShotTimer(frame, out, exitCode);
     if (view == "category_new" || view == "category_delete" || view == "tax_summary") {
         t->pre = [frame, &ctx, view] { return catui::ShowForShot(frame, ctx, view); };
+        t->StartOnce(450);
+        return;
+    }
+    if (view == "holding_buy" || view == "holding_sell") {
+        t->pre = [frame, &ctx, view] { return invui::ShowForShot(frame, ctx, view); };
         t->StartOnce(450);
         return;
     }

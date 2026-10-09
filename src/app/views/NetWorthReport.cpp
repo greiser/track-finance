@@ -12,6 +12,7 @@
 #include <map>
 #include <memory>
 
+#include "Invest.h"
 #include "Theme.h"
 #include "Widgets.h"
 
@@ -176,7 +177,9 @@ void NetWorthReport::Load() {
 
     for (auto& a : L->accounts()) {
         if (a.type != tf::AccountType::Asset && a.type != tf::AccountType::Liability) continue;
-        if (a.hidden || !L->children(a.id).empty() || L->splitCount(a.id) == 0) continue;
+        if (tf::isSecurityAccount(a)) continue;  // inside its investment account's row
+        bool inv = tf::isInvestmentAccount(a);
+        if (a.hidden || (!L->children(a.id).empty() && !inv) || (L->splitCount(a.id) == 0 && !inv)) continue;
         Row r;
         r.id = a.id;
         r.name = theme::u8(a.name);
@@ -212,9 +215,11 @@ void NetWorthReport::Load() {
         Col c;
         c.monthKey = key;
         c.asOf = asOf;
+        auto mv = tf::marketValues(*L, asOf);
         for (auto& a : L->accounts()) {
             auto it = own.find(a.id);
             tf::Money v = it == own.end() ? tf::Money() : it->second;
+            if (auto m = mv.find(a.id); m != mv.end()) c.unrealized += m->second - v;
             if (a.type == tf::AccountType::Asset) c.assets += v;
             else if (a.type == tf::AccountType::Liability) c.liabs -= v;
             if (!prev) continue;
@@ -228,10 +233,16 @@ void NetWorthReport::Load() {
                 default: break;
             }
         }
+        c.assets += c.unrealized;
         c.net = c.assets - c.liabs;
         for (auto& r : rows_) {
             auto it = own.find(r.id);
             tf::Money m = it == own.end() ? tf::Money() : it->second;
+            for (auto* ch : L->children(r.id))  // an investment account: cash + holdings at market
+                if (tf::isSecurityAccount(*ch)) {
+                    if (auto x = mv.find(ch->id); x != mv.end()) m += x->second;
+                    else if (auto y = own.find(ch->id); y != own.end()) m += y->second;
+                }
             c.bal.push_back(r.liability ? -m : m);
         }
         return c;
@@ -243,16 +254,18 @@ void NetWorthReport::Load() {
     Bal prev = L->balancesBroughtForward(start);
     tf::Date openAsOf = openIsBook_ ? first : start.addDays(-1);
     cols_.push_back(makeCol(0, openAsOf, prev, nullptr));
-    hasTaxes_ = hasEquity_ = false;
+    hasTaxes_ = hasEquity_ = hasMarket_ = false;
     for (int k = fromKey; k <= toKey; k = tf::monthKeyAdd(k, 1)) {
         tf::Date end = tf::Date(k * 100 + 1).lastOfMonth();
         if (end > today && k == today.monthKey()) end = today;
         Bal own = L->allBalances(end);
         cols_.push_back(makeCol(k, end, own, &prev));
         auto& c = cols_.back();
+        c.market = c.unrealized - cols_[cols_.size() - 2].unrealized;
         hasTaxes_ |= !c.taxes.isZero();
         hasEquity_ |= !c.equity.isZero();
-        assert(c.net - cols_[cols_.size() - 2].net == c.income - c.taxes - c.expense + c.equity);
+        hasMarket_ |= !c.market.isZero();
+        assert(c.net - cols_[cols_.size() - 2].net == c.income - c.taxes - c.expense + c.equity + c.market);
         prev = std::move(own);
     }
     sel_ = static_cast<int>(MonthCount()) - 1;
@@ -296,7 +309,7 @@ int NetWorthReport::TableHeight() const {
     int nAssets = 0, nLiabs = 0;
     for (auto& r : rows_) (r.liability ? nLiabs : nAssets)++;
     // groups + accounts, net worth, then the roll-forward: income, [taxes], expenses, [equity], change
-    int lines = 1 + nAssets + (nLiabs ? 1 + nLiabs : 0) + 1 + 3 + (hasTaxes_ ? 1 : 0) + (hasEquity_ ? 1 : 0);
+    int lines = 1 + nAssets + (nLiabs ? 1 + nLiabs : 0) + 1 + 3 + (hasTaxes_ ? 1 : 0) + (hasEquity_ ? 1 : 0) + (hasMarket_ ? 1 : 0);
     return kTableHead + kColHead + lines * kRowH + 14;
 }
 
@@ -776,7 +789,8 @@ void NetWorthReport::DrawTable(wxGraphicsContext& gc, const wxRect& r) {
     if (hasTaxes_) flowRow("Taxes withheld and paid", [](const Col& cl) { return cl.taxes; }, -1, false);
     flowRow(hasTaxes_ ? "Expenses (excluding taxes)" : "Expenses", [](const Col& cl) { return cl.expense; }, -1, false);
     if (hasEquity_) flowRow("Opening balances and equity", [](const Col& cl) { return cl.equity; }, 1, false);
-    flowRow("Change in net worth", [](const Col& cl) { return cl.income - cl.taxes - cl.expense + cl.equity; }, 1, true);
+    if (hasMarket_) flowRow("Investment gains, unrealized", [](const Col& cl) { return cl.market; }, 1, false);
+    flowRow("Change in net worth", [](const Col& cl) { return cl.income - cl.taxes - cl.expense + cl.equity + cl.market; }, 1, true);
 }
 
 void NetWorthReport::OnMotion(wxMouseEvent& e) {
@@ -885,7 +899,8 @@ void NetWorthReport::ExportCsv() {
     if (hasTaxes_) flow("Taxes", [](const Col& cl) { return tf::Money(-cl.taxes.cents); });
     flow(hasTaxes_ ? "Expenses excluding taxes" : "Expenses", [](const Col& cl) { return tf::Money(-cl.expense.cents); });
     if (hasEquity_) flow("Opening balances and equity", [](const Col& cl) { return cl.equity; });
-    flow("Change in net worth", [](const Col& cl) { return cl.income - cl.taxes - cl.expense + cl.equity; });
+    if (hasMarket_) flow("Investment gains, unrealized", [](const Col& cl) { return cl.market; });
+    flow("Change in net worth", [](const Col& cl) { return cl.income - cl.taxes - cl.expense + cl.equity + cl.market; });
     wxFFile f(dlg.GetPath(), "wb");
     auto utf8 = out.utf8_str();
     bool ok = f.IsOpened() && f.Write(utf8.data(), utf8.length()) == utf8.length();

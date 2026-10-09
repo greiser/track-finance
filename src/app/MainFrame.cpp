@@ -10,11 +10,14 @@
 
 #include "AccountDialogs.h"
 #include "CategoryDialogs.h"
+#include "InvestDialogs.h"
+#include "Invest.h"
 #include "NavSidebar.h"
 #include "Theme.h"
 #include "views/AccountsView.h"
 #include "views/BudgetView.h"
 #include "views/CategoriesView.h"
+#include "views/HoldingsView.h"
 #include "views/ImportView.h"
 #include "views/ReconcileView.h"
 #include "views/RegisterView.h"
@@ -37,6 +40,11 @@ enum MenuIds {
     ID_CAT_LIST,
     ID_TAX_SUMMARY,
     ID_CAT_NEW,
+    ID_INV_BUY,
+    ID_INV_SELL,
+    ID_INV_DIV,
+    ID_INV_PRICES,
+    ID_INV_NEW,
 };
 }
 
@@ -67,6 +75,7 @@ MainFrame::MainFrame(AppContext& ctx, const wxSize& clientSize)
     add(ViewId::Import, new ImportView(book_, ctx_));
     add(ViewId::Reconcile, new ReconcileView(book_, ctx_));
     add(ViewId::Categories, new CategoriesView(book_, ctx_));
+    add(ViewId::Holdings, new HoldingsView(book_, ctx_));
     root->Add(book_, 1, wxEXPAND);
     SetSizer(root);
 
@@ -107,10 +116,18 @@ void MainFrame::BuildMenu() {
     tools->Append(ID_CAT_LIST, "&Category List\tCtrl+Shift+C");
     tools->Append(ID_CAT_NEW, "&New Category...\tCtrl+Shift+G");
     tools->Append(ID_TAX_SUMMARY, "&Tax Summary...\tCtrl+Shift+T");
+    auto* inv = new wxMenu;
+    inv->Append(ID_INV_BUY, "&Buy...\tCtrl+B");
+    inv->Append(ID_INV_SELL, "&Sell...\tCtrl+Shift+B");
+    inv->Append(ID_INV_DIV, "&Dividend...\tCtrl+Shift+D");
+    inv->Append(ID_INV_NEW, "Other &Transaction...\tCtrl+T");
+    inv->AppendSeparator();
+    inv->Append(ID_INV_PRICES, "&Update Prices...\tCtrl+Shift+P");
     auto* bar = new wxMenuBar;
     bar->Append(file, "&File");
     bar->Append(edit, "&Edit");
     bar->Append(view, "&View");
+    bar->Append(inv, "&Investments");
     bar->Append(tools, "&Tools");
     SetMenuBar(bar);
 
@@ -211,6 +228,36 @@ void MainFrame::BuildMenu() {
     Bind(wxEVT_MENU, [this](wxCommandEvent&) {
         if (catui::ShowTaxSummary(this, ctx_)) NavigateTo(NavRequest{ViewId::Categories});
     }, ID_TAX_SUMMARY);
+    // Investments: act on the shown investment account (or the first one, opened first).
+    auto invAct = [this](int which) {
+        return [this, which](wxCommandEvent&) {
+            tf::Id acct = tf::investmentAccountOf(*ctx_.ledger, currentAccount_);
+            if (current_ != ViewId::Holdings || acct == tf::kNoId) {
+                if (acct == tf::kNoId)
+                    for (auto& a : ctx_.ledger->accounts())
+                        if (tf::isInvestmentAccount(a) && !a.hidden) { acct = a.id; break; }
+                if (acct == tf::kNoId) {
+                    if (wxMessageBox("There is no investment account yet. Create one now?", "Investments", wxYES_NO | wxICON_QUESTION, this) == wxYES)
+                        acctui::NewAccount(this, ctx_);
+                    return;
+                }
+                NavigateTo(NavRequest{ViewId::Holdings, acct});
+            }
+            auto* hv = static_cast<HoldingsView*>(View(ViewId::Holdings));
+            switch (which) {
+                case 0: hv->StartAction(tf::InvAction::Buy); break;
+                case 1: hv->StartAction(tf::InvAction::Sell); break;
+                case 2: hv->StartAction(tf::InvAction::Dividend); break;
+                case 3: hv->UpdatePrices(); break;
+                default: hv->StartAction(tf::InvAction::Reinvest); break;
+            }
+        };
+    };
+    Bind(wxEVT_MENU, invAct(0), ID_INV_BUY);
+    Bind(wxEVT_MENU, invAct(1), ID_INV_SELL);
+    Bind(wxEVT_MENU, invAct(2), ID_INV_DIV);
+    Bind(wxEVT_MENU, invAct(3), ID_INV_PRICES);
+    Bind(wxEVT_MENU, invAct(4), ID_INV_NEW);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) {
         e.SetText(current_ == ViewId::Categories ? wxString("New &Category...\tCtrl+Shift+N") : wxString("New &Account...\tCtrl+Shift+N"));
     }, ID_ACCT_NEW);
@@ -231,6 +278,19 @@ tf::Id MainFrame::SelectedAccount() const {
 
 void MainFrame::NavigateTo(const NavRequest& req) {
     NavRequest r = req;
+    // an investment account (or one of its holdings) opens as its holdings overview
+    if (r.view == ViewId::Register || r.view == ViewId::Holdings) {
+        tf::Id inv = tf::investmentAccountOf(*ctx_.ledger, r.accountId);
+        if (inv != tf::kNoId) {
+            r.view = ViewId::Holdings;
+            r.accountId = inv;
+        } else if (r.view == ViewId::Holdings) {
+            r.accountId = tf::kNoId;
+            for (auto& a : ctx_.ledger->accounts())
+                if (tf::isInvestmentAccount(a)) { r.accountId = a.id; break; }
+            if (r.accountId == tf::kNoId) r.view = ViewId::Accounts;
+        }
+    }
     if ((r.view == ViewId::Register || r.view == ViewId::Reconcile) && r.accountId == tf::kNoId) {
         // default to the first bank account
         for (auto& a : ctx_.ledger->accounts())
@@ -244,14 +304,14 @@ void MainFrame::NavigateTo(const NavRequest& req) {
     v->Navigate(r);
     if (!r.state.empty()) v->ApplyState(r.state);
     book_->ChangeSelection(static_cast<size_t>(pageIndex_[r.view]));
-    sidebar_->SetCurrent(r.view, r.view == ViewId::Register || r.view == ViewId::Reconcile ? r.accountId : tf::kNoId);
+    sidebar_->SetCurrent(r.view, r.view == ViewId::Register || r.view == ViewId::Reconcile || r.view == ViewId::Holdings ? r.accountId : tf::kNoId);
     UpdateTitle();
 }
 
 void MainFrame::OnLedgerChanged() {
     sidebar_->Reload();
     // the shown register's account may have been deleted (or un-created by undo)
-    if ((current_ == ViewId::Register || current_ == ViewId::Reconcile) && !ctx_.ledger->account(currentAccount_)) {
+    if ((current_ == ViewId::Register || current_ == ViewId::Reconcile || current_ == ViewId::Holdings) && !ctx_.ledger->account(currentAccount_)) {
         currentAccount_ = tf::kNoId;
         NavigateTo(NavRequest{ViewId::Accounts});
     }

@@ -51,6 +51,7 @@ add_library(ledger_core STATIC
   src/core/AccountOps.cpp
   src/core/CategoryOps.cpp
   src/core/TaxLines.cpp
+  src/core/Invest.cpp
 )
 target_include_directories(ledger_core PUBLIC src/core)
 target_link_libraries(ledger_core PUBLIC unofficial::sqlite3::sqlite3)
@@ -71,11 +72,13 @@ set(TF_APP_SOURCES
   src/app/Forms.cpp
   src/app/AccountDialogs.cpp
   src/app/CategoryDialogs.cpp
+  src/app/InvestDialogs.cpp
   src/app/views/AccountsView.cpp
   src/app/views/RegisterView.cpp
   src/app/views/RegisterEntry.cpp
   src/app/views/BudgetView.cpp
   src/app/views/CategoriesView.cpp
+  src/app/views/HoldingsView.cpp
   src/app/views/ReportsView.cpp
   src/app/views/SpendingReport.cpp
   src/app/views/NetWorthReport.cpp
@@ -102,6 +105,7 @@ add_executable(ledger_tests
   tests/test_spending.cpp
   tests/test_accounts.cpp
   tests/test_categories.cpp
+  tests/test_invest.cpp
 )
 target_link_libraries(ledger_tests PRIVATE ledger_core Catch2::Catch2WithMain)
 target_compile_definitions(ledger_tests PRIVATE TF_DATA_DIR="${CMAKE_SOURCE_DIR}/data")
