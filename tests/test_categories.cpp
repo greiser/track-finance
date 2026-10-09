@@ -124,6 +124,35 @@ TEST_CASE("ensureCategoryPath creates missing levels and reuses existing ones") 
     CHECK_THROWS_AS(ensureCategoryPath(l, AccountType::Expense, " : "), std::invalid_argument);
 }
 
+TEST_CASE("findCategoryPath finds existing (and hidden) categories; ensureCategoryPath unhides them undoably") {
+    Ledger l(":memory:");
+    CommandStack cs(l);
+    Id gig = ensureCategoryPath(l, AccountType::Income, "Side Gig");
+    Id gear = ensureCategoryPath(l, AccountType::Expense, "Hobbies:Camera Gear");
+    CHECK(findCategoryPath(l, AccountType::Income, "side gig") == gig);
+    CHECK(findCategoryPath(l, AccountType::Expense, " hobbies : CAMERA GEAR ") == gear);
+    CHECK(findCategoryPath(l, AccountType::Expense, "Side Gig") == kNoId);       // other type
+    CHECK(findCategoryPath(l, AccountType::Expense, "Hobbies:Lenses") == kNoId);  // missing leaf
+    CHECK(findCategoryPath(l, AccountType::Expense, "Camera Gear") == kNoId);     // not top level
+    CHECK(findCategoryPath(l, AccountType::Expense, " : ") == kNoId);
+    CHECK(findCategoryPath(l, AccountType::Asset, "Side Gig") == kNoId);
+
+    setCategoryHidden(l, gig, true);
+    REQUIRE(l.account(gig)->hidden);
+    CHECK(findCategoryPath(l, AccountType::Income, "Side Gig") == gig);  // hidden still found
+    size_t before = l.accounts().size();
+    Id made = kNoId;
+    cs.run(makeSnapshot("Show Category", [&made](Ledger& led) { made = ensureCategoryPath(led, AccountType::Income, "Side Gig"); }));
+    CHECK(made == gig);
+    CHECK_FALSE(l.account(gig)->hidden);
+    CHECK(l.accounts().size() == before);  // no duplicate
+    cs.undo();
+    REQUIRE(l.account(gig));
+    CHECK(l.account(gig)->hidden);
+    cs.redo();
+    CHECK_FALSE(l.account(gig)->hidden);
+}
+
 TEST_CASE("Rename and move categories keep their transactions and budget") {
     Ledger l(":memory:");
     loadFixture(l);

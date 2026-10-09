@@ -86,8 +86,12 @@ private:
     void Commit();
     void Fail(const wxString& msg);
     // Popup rows that create the typed category (ids in shownCats_).
-    static constexpr tf::Id kCreateExpense = -11, kCreateIncome = -12, kCreateChoose = -13;
+    // kUnhide*: the typed path is an existing hidden category; it is shown again, not duplicated.
+    static constexpr tf::Id kCreateExpense = -11, kCreateIncome = -12, kCreateChoose = -13, kUnhideExpense = -14, kUnhideIncome = -15;
     void CreateCategoryHere(tf::Id code);
+    // After a category is chosen or created: the amount field it implies (Deposit for income,
+    // Payment / Charge otherwise) while no amount is entered, else Memo.
+    void FocusAfterCategory(tf::Id cat);
 
     RegisterView* view_;
     AppContext& ctx_;

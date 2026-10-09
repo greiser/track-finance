@@ -46,8 +46,12 @@ struct CategorySpec {
 std::string checkNewCategory(const Ledger& l, const CategorySpec& s);
 Id createCategory(Ledger& l, const CategorySpec& s);
 // Creates every missing level of a "Parent:Child" path under the type's root and returns the
-// leaf (existing levels are reused, case-insensitively).
+// leaf (existing levels are reused, case-insensitively; hidden ones are shown again).
 Id ensureCategoryPath(Ledger& l, AccountType t, const std::string& path);
+// The existing category at a "Parent:Child" path under the type's root (case-insensitive,
+// hidden ones included), or kNoId when any level is missing. ensureCategoryPath on such a path
+// creates nothing; it only shows the hidden levels again.
+Id findCategoryPath(const Ledger& l, AccountType t, const std::string& path);
 
 // Parents a category of type t may be placed under: the type's root first, then every visible
 // category of that type except `self` and its subtree. Display order.

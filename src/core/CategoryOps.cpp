@@ -245,8 +245,10 @@ Id createCategory(Ledger& l, const CategorySpec& s) {
     return id;
 }
 
-Id ensureCategoryPath(Ledger& l, AccountType t, const std::string& path) {
-    if (!isCategoryType(t)) fail("A category is either income or expense.");
+namespace {
+
+// "Health : Gym" -> {"Health", "Gym"} (levels trimmed, empty levels dropped)
+std::vector<std::string> pathLevels(const std::string& path) {
     std::vector<std::string> parts;
     std::string cur;
     for (char c : path) {
@@ -255,13 +257,38 @@ Id ensureCategoryPath(Ledger& l, AccountType t, const std::string& path) {
     }
     parts.push_back(trim(cur));
     parts.erase(std::remove(parts.begin(), parts.end(), std::string()), parts.end());
+    return parts;
+}
+
+Id childNamed(const Ledger& l, Id parent, const std::string& name) {
+    for (auto* c : l.children(parent))
+        if (lower(c->name) == lower(name)) return c->id;
+    return kNoId;
+}
+
+}  // namespace
+
+Id findCategoryPath(const Ledger& l, AccountType t, const std::string& path) {
+    if (!isCategoryType(t)) return kNoId;
+    auto parts = pathLevels(path);
+    if (parts.empty()) return kNoId;
+    Id id = rootFor(l, t);
+    for (auto& name : parts) {
+        if (id == kNoId) return kNoId;
+        id = childNamed(l, id, name);
+        if (id == kNoId) return kNoId;
+    }
+    return id;
+}
+
+Id ensureCategoryPath(Ledger& l, AccountType t, const std::string& path) {
+    if (!isCategoryType(t)) fail("A category is either income or expense.");
+    auto parts = pathLevels(path);
     if (parts.empty()) fail("Enter a name for the category.");
     DbTxn tx(l.db());
     Id parent = rootFor(l, t);
     for (auto& name : parts) {
-        Id found = kNoId;
-        for (auto* c : l.children(parent))
-            if (lower(c->name) == lower(name)) { found = c->id; break; }
+        Id found = childNamed(l, parent, name);
         if (found == kNoId) {
             CategorySpec s;
             s.name = name;

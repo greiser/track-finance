@@ -156,6 +156,7 @@ public:
         bool create = false;
         wxString createLabel;  // "New expense category" (default: "New payee")
         wxString createNote;   // muted, right-aligned: "in Expenses"
+        wxString createMark = "+";
     };
     struct Detail {
         bool valid = false;
@@ -370,7 +371,7 @@ private:
                 int ty = r.y + (r.height - th) / 2;
                 dc.SetFont(theme::font(Font::BodyBold));
                 dc.SetTextForeground(c.accent);
-                dc.DrawText("+", r.x + 12, ty);
+                dc.DrawText(it.createMark, r.x + 12, ty);
                 dc.SetFont(theme::font(Font::Body));
                 dc.SetTextForeground(c.textMuted);
                 wxString pre = (it.createLabel.empty() ? wxString("New payee") : it.createLabel) + "  ";
@@ -960,22 +961,37 @@ void RegisterEntryRow::ShowCategorySuggestions() {
             pp.Replace(":", wxString(L" \x203A "));
             return "in " + pp;
         };
-        auto addCreate = [&](tf::Id code, const wxString& label, const wxString& note, const wxString& title) {
+        auto addCreate = [&](tf::Id code, const wxString& label, const wxString& note, const wxString& title, const wxString& mark = "+") {
             EntrySuggestPopup::Item it;
             it.create = true;
             it.title = title;
             it.createLabel = label;
             it.createNote = note;
+            it.createMark = mark;
             items.push_back(std::move(it));
             shownCats_.push_back(code);
         };
+        // The typed path may name a hidden category (hidden ones are not suggested above): offer to
+        // show it again, first, instead of "New ... category" (which would only unhide it).
+        tf::Id existing[2] = {tf::kNoId, tf::kNoId};  // [0] expense, [1] income
+        bool hidden[2] = {false, false};
+        for (int k = 0; k < 2; ++k) {
+            existing[k] = tf::findCategoryPath(*ctx_.ledger, k ? tf::AccountType::Income : tf::AccountType::Expense, theme::s8(typedCat));
+            for (auto* a = ctx_.ledger->account(existing[k]); a && a->parentId != tf::kNoId; a = ctx_.ledger->account(a->parentId))
+                hidden[k] = hidden[k] || a->hidden;
+        }
+        auto offer = [&](bool income, bool unhide) {
+            int k = income ? 1 : 0;
+            if (unhide && hidden[k])
+                addCreate(income ? kUnhideIncome : kUnhideExpense, "Unhide", income ? "hidden income category" : "hidden expense category",
+                          view_->CategoryLabel(existing[k]), wxString());
+            else if (!unhide && existing[k] == tf::kNoId)
+                addCreate(income ? kCreateIncome : kCreateExpense, income ? "New income category" : "New expense category", where(income), leaf);
+        };
         if (!leaf.empty()) {
-            if (deposit) {
-                addCreate(kCreateIncome, "New income category", where(true), leaf);
-                addCreate(kCreateExpense, "New expense category", where(false), leaf);
-            } else {
-                addCreate(kCreateExpense, "New expense category", where(false), leaf);
-                addCreate(kCreateIncome, "New income category", where(true), leaf);
+            for (bool unhide : {true, false}) {
+                offer(deposit, unhide);
+                offer(!deposit, unhide);
             }
             addCreate(kCreateChoose, wxString(L"Choose type and parent\x2026"), "Ctrl+Enter", wxString());
         }
@@ -1134,7 +1150,7 @@ void RegisterEntryRow::AcceptSuggestion(int i) {
         f_[FCat]->ChangeValue(view_->CategoryLabel(shownCats_[i]));
         suppress_ = false;
         HidePopup();
-        f_[FMemo]->SetFocus();
+        FocusAfterCategory(shownCats_[i]);
     }
     UpdateAssist();
     Refresh();
@@ -1416,17 +1432,21 @@ void RegisterEntryRow::CreateCategoryHere(tf::Id code) {
         }
         made = catui::NewCategory(this, ctx_, t, parent, typed.AfterLast(':').Strip(wxString::both));
     } else {
-        tf::AccountType t = code == kCreateIncome ? tf::AccountType::Income : tf::AccountType::Expense;
+        tf::AccountType t = code == kCreateIncome || code == kUnhideIncome ? tf::AccountType::Income : tf::AccountType::Expense;
         std::string path = theme::s8(typed);
+        // a hidden category of that name is shown again, not created
+        bool exists = tf::findCategoryPath(*ctx_.ledger, t, path) != tf::kNoId;
         try {
-            ctx_.run(tf::makeSnapshot("New Category", [t, path, &made](tf::Ledger& l) { made = tf::ensureCategoryPath(l, t, path); }));
+            ctx_.run(tf::makeSnapshot(exists ? "Show Category" : "New Category",
+                                      [t, path, &made](tf::Ledger& l) { made = tf::ensureCategoryPath(l, t, path); }));
         } catch (const std::exception& ex) {
             ctx_.ledger->reload();
             err = theme::u8(ex.what());
         }
+        const char* kind = t == tf::AccountType::Income ? "income" : "expense";
         if (made != tf::kNoId && ctx_.setStatus)
-            ctx_.setStatus(wxString::Format(L"Created %s category %s.  Ctrl+Z undoes this.", t == tf::AccountType::Income ? "income" : "expense",
-                                            catui::PathLabel(*ctx_.ledger, made)));
+            ctx_.setStatus(exists ? wxString::Format(L"Unhid %s category %s.  Ctrl+Z hides it again.", kind, catui::PathLabel(*ctx_.ledger, made))
+                                  : wxString::Format(L"Created %s category %s.  Ctrl+Z undoes this.", kind, catui::PathLabel(*ctx_.ledger, made)));
     }
     // put the row back as it was (a reload clears it), with the new category filled in
     suppress_ = true;
@@ -1443,13 +1463,22 @@ void RegisterEntryRow::CreateCategoryHere(tf::Id code) {
     Place();
     if (!err.empty()) Fail(err);
     if (made != tf::kNoId) {
-        int next = f_[FOut]->GetValue().empty() && f_[FIn]->GetValue().empty() ? FOut : FMemo;
-        f_[next]->SetFocus();
+        FocusAfterCategory(made);
     } else {
         f_[FCat]->SetFocus();
         f_[FCat]->SetInsertionPointEnd();
     }
     Refresh();
+}
+
+void RegisterEntryRow::FocusAfterCategory(tf::Id cat) {
+    int next = FMemo;
+    if (f_[FOut]->GetValue().Strip(wxString::both).empty() && f_[FIn]->GetValue().Strip(wxString::both).empty()) {
+        auto* a = ctx_.ledger->account(cat);
+        next = a && a->type == tf::AccountType::Income ? FIn : FOut;
+    }
+    f_[next]->SetFocus();
+    f_[next]->SelectAll();
 }
 
 void RegisterEntryRow::Fail(const wxString& m) {

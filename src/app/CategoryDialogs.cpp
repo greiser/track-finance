@@ -1038,8 +1038,8 @@ tf::Id NewCategory(wxWindow* parent, AppContext& ctx, tf::AccountType type, tf::
     return id;
 }
 
-void EditCategory(wxWindow* parent, AppContext& ctx, tf::Id id, bool focusParent) {
-    if (!tf::isCategory(*ctx.ledger, id)) return;
+tf::Id EditCategory(wxWindow* parent, AppContext& ctx, tf::Id id, bool focusParent) {
+    if (!tf::isCategory(*ctx.ledger, id)) return tf::kNoId;
     int follow = 0;
     {
         CategoryFormDialog dlg(parent, ctx, id, tf::AccountType::Expense, tf::kNoId, {});
@@ -1048,12 +1048,17 @@ void EditCategory(wxWindow* parent, AppContext& ctx, tf::Id id, bool focusParent
         follow = dlg.Follow();
         if (rc == wxID_OK) {
             status(ctx, wxString::Format(L"Saved %s.  Ctrl+Z undoes this.", PathLabel(*ctx.ledger, id)));
-            return;
+            return id;
         }
     }
-    if (follow == 1) MergeCategory(parent, ctx, id);
-    else if (follow == 2) ToggleHidden(parent, ctx, id);
-    else if (follow == 3) DeleteCategory(parent, ctx, id);
+    if (follow == 1) {
+        if (tf::Id to = MergeCategory(parent, ctx, id); to != tf::kNoId) return to;
+    } else if (follow == 2) {
+        ToggleHidden(parent, ctx, id);
+    } else if (follow == 3) {
+        DeleteCategory(parent, ctx, id);
+    }
+    return id;
 }
 
 void DeleteCategory(wxWindow* parent, AppContext& ctx, tf::Id id) {
@@ -1076,17 +1081,18 @@ void DeleteCategory(wxWindow* parent, AppContext& ctx, tf::Id id) {
     dlg.RunModal();
 }
 
-void MergeCategory(wxWindow* parent, AppContext& ctx, tf::Id id) {
+tf::Id MergeCategory(wxWindow* parent, AppContext& ctx, tf::Id id) {
     auto& L = *ctx.ledger;
-    if (!tf::isCategory(L, id)) return;
+    if (!tf::isCategory(L, id)) return tf::kNoId;
     if (!L.children(id).empty()) {
         wxString nm = theme::u8(L.account(id)->name);
         wxMessageBox(wxString::Format(L"%s has subcategories. Merge or move them first, or delete %s to fold it and its subcategories into one category.", nm, nm),
                      "Merge category", wxICON_INFORMATION | wxOK, parent);
-        return;
+        return tf::kNoId;
     }
     ReassignDialog dlg(parent, ctx, id, ReassignDialog::Mode::Merge);
-    dlg.RunModal();
+    if (dlg.RunModal() != wxID_OK) return tf::kNoId;
+    return dlg.Target();
 }
 
 void ToggleHidden(wxWindow* parent, AppContext& ctx, tf::Id id) {
@@ -1114,7 +1120,7 @@ void AppendCategoryItems(wxMenu& m, AppContext& ctx, tf::Id id, int base) {
     m.Append(base + 6, "&Delete...\tDel");
 }
 
-bool HandleCategoryItem(int choice, wxWindow* parent, AppContext& ctx, tf::Id id, int base, tf::Id* created) {
+bool HandleCategoryItem(int choice, wxWindow* parent, AppContext& ctx, tf::Id id, int base, tf::Id* select) {
     if (choice < base || choice > base + 6) return false;
     auto* a = ctx.ledger->account(id);
     tf::AccountType t = a && tf::isCategoryType(a->type) ? a->type : tf::AccountType::Expense;
@@ -1122,13 +1128,13 @@ bool HandleCategoryItem(int choice, wxWindow* parent, AppContext& ctx, tf::Id id
     switch (choice - base) {
         case 0: made = NewCategory(parent, ctx, t, a && tf::isCategoryType(a->type) && a->parentId != tf::kNoId ? a->parentId : tf::kNoId); break;
         case 1: made = NewCategory(parent, ctx, t, id); break;
-        case 2: EditCategory(parent, ctx, id); break;
-        case 3: EditCategory(parent, ctx, id, true); break;
-        case 4: MergeCategory(parent, ctx, id); break;
+        case 2: made = EditCategory(parent, ctx, id); break;
+        case 3: made = EditCategory(parent, ctx, id, true); break;
+        case 4: made = MergeCategory(parent, ctx, id); break;
         case 5: ToggleHidden(parent, ctx, id); break;
         case 6: DeleteCategory(parent, ctx, id); break;
     }
-    if (created) *created = made;
+    if (select) *select = made;
     return true;
 }
 

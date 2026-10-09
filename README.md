@@ -227,6 +227,11 @@ Merge is for a single category (a group's subcategories must be merged or moved 
 register pickers and the budget list, keep their history, and still count in the budget while they hold money (so
 To Budget never changes when you hide one); "Show hidden" in the list shows them dimmed so they can be shown again.
 In the register, "Parent:Child" creates a subcategory, and "Choose type and parent..." (Ctrl+Enter) opens the full form.
+Typing the name of a hidden category offers "Unhide" first (Ctrl+Z hides it again). After a category is picked or
+created, the cursor goes to the amount it implies (Deposit for income, Payment / Charge otherwise), or to Memo when an
+amount is already there. After a merge the list selects the target; after a delete, the row now in its place. In a
+narrow window (down to 1100 px) the toolbar's search box shrinks, then Expand all and Tax summary leave the toolbar
+(they stay in the context menu and Tools menu), and the list drops its tax line column (the side panel shows it).
 
 The new-category form holds everything on one card: name, Expense / Income, parent, a monthly budget (set for this
 month through December; expense only), description, the **tax line** and "Hidden". The tax line picker lists real form
@@ -240,7 +245,7 @@ source's when the target has none). Older books gain the tax-line column when op
 
 ## Tests
 
-`tools\test.bat` runs these Catch2 suites (52 cases, 3850 assertions):
+`tools\test.bat` runs these Catch2 suites (53 cases, 3865 assertions):
 
 * QIF import of `data/sample.qif`
   * 511 records, 20 transfers paired, 491 transactions.
@@ -265,7 +270,8 @@ source's when the target has none). Older books gain the tax-line column when op
   identity To Budget + category balances = on-budget account balances for every month of the fixture.
 * Undo/redo: transaction add, budget assign, and the snapshot undo of a whole QIF import.
 * Balance sheet: Assets - Liabilities = Equity + retained earnings + fiscal-YTD net income, future items excluded.
-* Categories: create (expense, income, subcategory, tax flag, validation), path creation, rename and move (history and
+* Categories: create (expense, income, subcategory, tax flag, validation), path creation and lookup (a typed path that
+  names a hidden category finds it and shows it again, undoably, with no duplicate), rename and move (history and
   budget kept, type change only when unused), delete empty, delete with transactions (replacement required, every split
   and budget amount reassigned, nothing orphaned, budget identity holds), delete a parent with subcategories, parent
   suggestion, merge (splits and budget amounts summed, income into income), hide/unhide (subtree, parents, hidden money

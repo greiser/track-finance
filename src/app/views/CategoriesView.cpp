@@ -86,10 +86,14 @@ public:
         Bind(wxEVT_PAINT, &CategoryKpiStrip::OnPaint, this);
     }
     void Set(const CatSummary& s) {
+        sum_ = s;
         auto& c = colors();
         items_.clear();
-        items_.push_back({"EXPENSE CATEGORIES", wxString::Format("%d", s.expense), c.text, {}});
-        items_.push_back({"INCOME CATEGORIES", wxString::Format("%d", s.income), c.text, {}});
+        // narrow window: the counts go (the subtitle under the title says them too)
+        if (!compact_) {
+            items_.push_back({"EXPENSE CATEGORIES", wxString::Format("%d", s.expense), c.text, {}});
+            items_.push_back({"INCOME CATEGORIES", wxString::Format("%d", s.income), c.text, {}});
+        }
         items_.push_back({wxString::Format("SPENT %d", s.year), theme::money(s.spent), c.text, "to date"});
         items_.push_back({wxString::Format("EARNED %d", s.year), theme::money(s.earned), c.positive, "to date"});
         wxClientDC dc(this);
@@ -111,6 +115,11 @@ public:
         SetMinSize(wxSize(total + 2, theme::kHeaderHeight - 2));
         GetParent()->Layout();
         Refresh();
+    }
+    void SetCompact(bool on) {
+        if (on == compact_) return;
+        compact_ = on;
+        Set(sum_);
     }
 
 private:
@@ -155,6 +164,8 @@ private:
     }
     std::vector<Item> items_;
     std::vector<int> widths_;
+    CatSummary sum_;
+    bool compact_ = false;
 };
 
 // ---------------------------------------------------------------- search box
@@ -191,6 +202,7 @@ public:
         LayoutText();
     }
     void FocusText() { text_->SetFocus(); text_->SelectAll(); }
+    void SetShortHint(bool on) { text_->SetHint(on ? "Find a category" : "Find a category    Ctrl+F"); }
     std::function<void(const wxString&)> onChange;
     std::function<void()> onLeave;
 
@@ -263,7 +275,7 @@ public:
             if (r < 0 || HideBox(r).Contains(e.GetPosition())) return;
             auto* row = visible_[r];
             if (row->root()) Toggle(row->id);
-            else catui::EditCategory(this, ctx_, row->id);
+            else Reselect(catui::EditCategory(this, ctx_, row->id));
         });
         Bind(wxEVT_RIGHT_DOWN, [this](wxMouseEvent& e) {
             SetFocus();
@@ -462,7 +474,15 @@ public:
                 if (Find(id)) keep.insert(id);
             collapsed_ = keep;
         }
+        int prevSel = sel_;
         Rebuild();
+        // The selected row is gone (deleted, merged, hidden, or its creation undone): select the row
+        // now in its place, so the keyboard keeps acting on the list without a click.
+        if (sel_ < 0 && prevSel >= 0 && !visible_.empty()) {
+            sel_ = std::min(prevSel, static_cast<int>(visible_.size()) - 1);
+            selId_ = visible_[sel_]->id;
+            Refresh();
+        }
         if (onSummary) onSummary();
     }
 
@@ -480,7 +500,9 @@ public:
     void SetShowHidden(bool on) { showHidden_ = on; Rebuild(); }
     tf::Id SelectedId() const { return sel_ >= 0 ? visible_[sel_]->id : tf::kNoId; }
     const CatRow* SelectedRow() const { return sel_ >= 0 ? visible_[sel_] : nullptr; }
-    void SelectCategory(tf::Id id) {
+    // announce: put the row's summary in the status bar (off after an action, whose own message
+    // stays there)
+    void SelectCategory(tf::Id id, bool announce = true) {
         if (id == tf::kNoId || !Find(id)) return;
         for (tf::Id p = Find(id)->parentId; p != tf::kNoId;) {
             collapsed_.erase(p);
@@ -490,7 +512,7 @@ public:
         if (Find(id)->hidden) showHidden_ = true;
         selId_ = id;
         Rebuild();
-        if (sel_ >= 0) Select(sel_);
+        if (sel_ >= 0) Select(sel_, announce);
     }
     void Expand(tf::Id id) { collapsed_.erase(id); Rebuild(); }
     void ExpandAll() { collapsed_.clear(); Rebuild(); }
@@ -507,10 +529,19 @@ public:
         if (sub && row) hint = row->id;
         else if (row && !row->root()) hint = Root(t);
         tf::Id made = catui::NewCategory(this, ctx_, t, hint);
-        if (made != tf::kNoId) {
-            SelectCategory(made);
-            SetFocus();
-        }
+        if (made != tf::kNoId) Reselect(made);
+    }
+    // Selects `id` (when it still exists) and takes the keyboard focus, now and again once the
+    // closing dialog has given the frame back its activation (which restores the focus it had
+    // before the dialog), so keys like Delete reach the list and act on that row.
+    void Reselect(tf::Id id) {
+        if (id == tf::kNoId) return;
+        SelectCategory(id, false);
+        SetFocus();
+        CallAfter([this, id] {
+            if (selId_ != id) SelectCategory(id, false);
+            if (IsShownOnScreen() && !HasFocus()) SetFocus();
+        });
     }
 
 private:
@@ -524,10 +555,11 @@ private:
     struct Cols {
         wxRect card;
         int nameL, typeL, descL, descR, taxL, taxR, usedR, ytdR, hideC;
+        bool tax = true;  // room for the tax line column (narrow window: it is only in the side panel)
     };
     Cols Columns() const {
         Cols c;
-        int w = std::max(GetClientSize().x, 640) - kMarginX - 2;
+        int w = std::max(GetClientSize().x, 440) - kMarginX - 2;
         c.card = wxRect(kMarginX, 0, w, 0);
         int right = c.card.GetRight() - 14;
         c.hideC = right - 20;
@@ -536,7 +568,8 @@ private:
         c.taxR = c.usedR - 54;
         c.nameL = c.card.x + 14;
         int flex = c.taxR - c.nameL;
-        c.taxL = c.taxR - std::max(244, flex * 45 / 100);
+        c.tax = flex >= 244 + 16 + 80 + 180;  // tax line, type, and a 180 px name column
+        c.taxL = c.tax ? c.taxR - std::max(244, flex * 45 / 100) : c.taxR + 16;
         c.typeL = c.taxL - 16 - 80;
         // descriptions sit after the name, in the name column
         c.descL = c.typeL;
@@ -672,13 +705,14 @@ private:
         return s;
     }
 
-    void Select(int r) {
+    void Select(int r, bool announce = true) {
         if (r < 0 || r >= static_cast<int>(visible_.size())) return;
         sel_ = r;
         selId_ = visible_[r]->id;
         EnsureVisible(r);
         Refresh();
         if (onSelect) onSelect();
+        if (!announce) { NotifyFocus(); return; }
         if (!ctx_.setStatus || ctx_.screenshotMode) return;
         auto& row = *visible_[r];
         if (row.root()) {
@@ -727,10 +761,10 @@ private:
         m.Append(kExpandAll, "Expand all");
         m.Append(kCollapseAll, "Collapse all");
         int choice = GetPopupMenuSelectionFromUser(m, pt);
-        tf::Id made = tf::kNoId;
-        if (catui::HandleCategoryItem(choice, this, ctx_, id, kCat, &made)) {
-            if (made != tf::kNoId) SelectCategory(made);
-            SetFocus();
+        tf::Id select = tf::kNoId;
+        if (catui::HandleCategoryItem(choice, this, ctx_, id, kCat, &select)) {
+            if (select != tf::kNoId) Reselect(select);
+            else SetFocus();
             return;
         }
         switch (choice) {
@@ -752,7 +786,7 @@ private:
         if (e.ControlDown() && (k == 'H' || k == 'M')) {
             if (row && !row->root()) {
                 if (k == 'H') catui::ToggleHidden(this, ctx_, row->id);
-                else catui::MergeCategory(this, ctx_, row->id);
+                else Reselect(catui::MergeCategory(this, ctx_, row->id));
             }
             return;
         }
@@ -777,7 +811,7 @@ private:
             case WXK_RETURN:
             case WXK_NUMPAD_ENTER:
             case WXK_F2:
-                if (row && !row->root()) catui::EditCategory(this, ctx_, row->id);
+                if (row && !row->root()) Reselect(catui::EditCategory(this, ctx_, row->id));
                 else if (row) Toggle(row->id);
                 return;
             case WXK_DELETE:
@@ -868,7 +902,7 @@ private:
         dc.DrawText("CATEGORY", cols.nameL, hy);
         dc.DrawText("TYPE", cols.typeL, hy);
         auto center = [&](const wxString& s, int cx) { dc.DrawText(s, cx - dc.GetTextExtent(s).x / 2, hy); };
-        dc.DrawText("TAX LINE", cols.taxL, hy);
+        if (cols.tax) dc.DrawText("TAX LINE", cols.taxL, hy);
         theme::drawTextRight(dc, "USED", cols.usedR, hy);
         theme::drawTextRight(dc, wxString::Format("%d TO DATE", summary_.year), cols.ytdR, hy);
         center("HIDE", cols.hideC);
@@ -988,7 +1022,7 @@ private:
                 theme::drawTextEllipsized(dc, r.desc, after + 4, y + (kRowH - ts.y) / 2, cols.descR - after - 4);
             }
             // tax line: "Sch A 1" in a chip, then the line's title
-            PaintTaxCell(dc, cols, r, y);
+            if (cols.tax) PaintTaxCell(dc, cols, r, y);
         } else {
             dc.SetFont(theme::font(Font::Small));
             dc.SetTextForeground(c.textFaint);
@@ -1052,6 +1086,14 @@ public:
         : wxWindow(parent, wxID_ANY, wxDefaultPosition, wxSize(-1, 300), wxBORDER_NONE | wxFULL_REPAINT_ON_RESIZE) {
         SetBackgroundStyle(wxBG_STYLE_PAINT);
         Bind(wxEVT_PAINT, &CategoryDetailInfo::OnPaint, this);
+    }
+    static constexpr int kChartH = 94;  // the 12-month bars section
+    // Height with the 12-month bars shown.
+    int FullHeight() const { return height_ + (compact_ ? kChartH : 0); }
+    void SetCompact(bool on) {
+        if (on == compact_) return;
+        compact_ = on;
+        Refresh();
     }
     void Set(const CatRow* r, const CatSummary& s, const wxString& parentName) {
         has_ = r != nullptr;
@@ -1126,43 +1168,45 @@ private:
             dc.DrawText(stats[k].value, sx, sy + 16);
         }
         y += 84;
-        // 12-month bars
-        dc.SetFont(theme::font(Font::SmallBold));
-        dc.SetTextForeground(c.textMuted);
-        dc.DrawText(inc ? "RECEIVED BY MONTH" : "SPENT BY MONTH", x, y);
-        y += 20;
-        int chartH = 44;
-        int64_t hi = 0;
-        for (auto v : r.series) hi = std::max(hi, v);
-        size_t n = r.series.size();
-        if (n) {
-            double slot = static_cast<double>(w) / static_cast<double>(n);
-            double bw = std::max(4.0, std::min(14.0, slot - 6.0));
-            int base = y + chartH;
-            for (size_t i = 0; i < n; ++i) {
-                int64_t v = std::max<int64_t>(0, r.series[i]);
-                double h = hi ? (chartH - 2.0) * static_cast<double>(v) / static_cast<double>(hi) : 0.0;
-                if (v > 0) h = std::max(h, 2.0);
-                bool last = i + 1 == n;
-                wxColour fill = last ? (inc ? c.positive : c.accent) : theme::blend(inc ? c.positive : c.accent, c.surface, 0.55);
-                int bx = x + static_cast<int>(slot * static_cast<double>(i) + (slot - bw) / 2);
-                if (h > 0) theme::fillRoundRect(dc, wxRect(bx, base - static_cast<int>(h), static_cast<int>(bw), static_cast<int>(h) + 1), 2, fill);
+        // 12-month bars (left out when the window is too short for them and the actions)
+        if (!compact_) {
+            dc.SetFont(theme::font(Font::SmallBold));
+            dc.SetTextForeground(c.textMuted);
+            dc.DrawText(inc ? "RECEIVED BY MONTH" : "SPENT BY MONTH", x, y);
+            y += 20;
+            int chartH = 44;
+            int64_t hi = 0;
+            for (auto v : r.series) hi = std::max(hi, v);
+            size_t n = r.series.size();
+            if (n) {
+                double slot = static_cast<double>(w) / static_cast<double>(n);
+                double bw = std::max(4.0, std::min(14.0, slot - 6.0));
+                int base = y + chartH;
+                for (size_t i = 0; i < n; ++i) {
+                    int64_t v = std::max<int64_t>(0, r.series[i]);
+                    double h = hi ? (chartH - 2.0) * static_cast<double>(v) / static_cast<double>(hi) : 0.0;
+                    if (v > 0) h = std::max(h, 2.0);
+                    bool last = i + 1 == n;
+                    wxColour fill = last ? (inc ? c.positive : c.accent) : theme::blend(inc ? c.positive : c.accent, c.surface, 0.55);
+                    int bx = x + static_cast<int>(slot * static_cast<double>(i) + (slot - bw) / 2);
+                    if (h > 0) theme::fillRoundRect(dc, wxRect(bx, base - static_cast<int>(h), static_cast<int>(bw), static_cast<int>(h) + 1), 2, fill);
+                }
+                dc.SetPen(wxPen(c.border));
+                dc.DrawLine(x, base + 1, x + w, base + 1);
+                dc.SetFont(theme::font(Font::Small));
+                dc.SetTextForeground(c.textFaint);
+                if (!sum_.months.empty()) {
+                    dc.DrawText(monthShort(sum_.months.front()), x, base + 5);
+                    theme::drawTextRight(dc, monthShort(sum_.months.back()), x + w, base + 5);
+                }
+                if (hi == 0) {
+                    dc.SetTextForeground(c.textMuted);
+                    wxString none = "No activity in the last 12 months";
+                    dc.DrawText(none, x + (w - dc.GetTextExtent(none).x) / 2, base - 30);
+                }
             }
-            dc.SetPen(wxPen(c.border));
-            dc.DrawLine(x, base + 1, x + w, base + 1);
-            dc.SetFont(theme::font(Font::Small));
-            dc.SetTextForeground(c.textFaint);
-            if (!sum_.months.empty()) {
-                dc.DrawText(monthShort(sum_.months.front()), x, base + 5);
-                theme::drawTextRight(dc, monthShort(sum_.months.back()), x + w, base + 5);
-            }
-            if (hi == 0) {
-                dc.SetTextForeground(c.textMuted);
-                wxString none = "No activity in the last 12 months";
-                dc.DrawText(none, x + (w - dc.GetTextExtent(none).x) / 2, base - 30);
-            }
+            y += chartH + 30;
         }
-        y += chartH + 30;
         if (!r.root()) {
             // tax line: form and line, title, what belongs there
             dc.SetFont(theme::font(Font::SmallBold));
@@ -1237,6 +1281,7 @@ private:
         return out;
     }
     int height_ = 300;
+    bool compact_ = false;
     bool has_ = false;
     CatRow row_;
     CatSummary sum_;
@@ -1264,6 +1309,7 @@ public:
                 dc.DrawText("ACTIONS", 20, sepY_ + 12);
             }
             auto sz = GetClientSize();
+            if (del_->GetRect().GetBottom() + 12 > sz.y - 46) return;  // short window: no room for the key hints
             dc.SetFont(theme::font(Font::Small));
             dc.SetTextForeground(c.textFaint);
             dc.DrawText(L"Ins new  \x00B7  Shift+Ins subcategory  \x00B7  F2 edit", 20, sz.y - 46);
@@ -1298,15 +1344,18 @@ public:
             s->AddSpacer(8);
         }
         SetSizer(s);
-        edit_->onClick = [this] { Act([this](tf::Id id) { catui::EditCategory(this, ctx_, id); }); };
+        edit_->onClick = [this] { Act([this](tf::Id id) { canvas_->Reselect(catui::EditCategory(this, ctx_, id)); }); };
         sub_->onClick = [this] { canvas_->NewCategory(true); };
-        move_->onClick = [this] { Act([this](tf::Id id) { catui::EditCategory(this, ctx_, id, true); }); };
-        merge_->onClick = [this] { Act([this](tf::Id id) { catui::MergeCategory(this, ctx_, id); }); };
+        move_->onClick = [this] { Act([this](tf::Id id) { canvas_->Reselect(catui::EditCategory(this, ctx_, id, true)); }); };
+        merge_->onClick = [this] { Act([this](tf::Id id) { canvas_->Reselect(catui::MergeCategory(this, ctx_, id)); }); };
         hide_->onClick = [this] { Act([this](tf::Id id) { catui::ToggleHidden(this, ctx_, id); }); };
         del_->onClick = [this] { Act([this](tf::Id id) { catui::DeleteCategory(this, ctx_, id); }); };
         Bind(wxEVT_SIZE, [this](wxSizeEvent& e) {
             e.Skip();
             CallAfter([this] {
+                // short window: drop the 12-month bars so every action stays visible
+                int need = info_->FullHeight() + 34 + static_cast<int>(buttons_.size()) * 40 + 12;
+                info_->SetCompact(GetClientSize().y < need);
                 sepY_ = edit_->GetPosition().y - 40;
                 Refresh();
             });
@@ -1356,7 +1405,7 @@ CategoriesView::CategoriesView(wxWindow* parent, AppContext& ctx) : ViewBase(par
     header_->Right()->Add(kpis_, 0, wxALIGN_CENTER_VERTICAL);
     s->Add(header_, 0, wxEXPAND);
 
-    auto* bar = new wxPanel(this);
+    auto* bar = bar_ = new wxPanel(this);
     bar->SetBackgroundColour(colors().appBg);
     auto* bs = new wxBoxSizer(wxHORIZONTAL);
     search_ = new CategorySearchBox(bar);
@@ -1366,11 +1415,11 @@ CategoriesView::CategoriesView(wxWindow* parent, AppContext& ctx) : ViewBase(par
     showHidden_->SetFont(theme::font(Font::Body));
     showHidden_->SetBackgroundColour(colors().appBg);
     showHidden_->SetForegroundColour(colors().text);
-    auto* expand = new FlatButton(bar, "Expand all", ButtonStyle::Ghost);
-    auto* taxes = new FlatButton(bar, "Tax summary", ButtonStyle::Ghost);
+    auto* expand = expand_ = new FlatButton(bar, "Expand all", ButtonStyle::Ghost);
+    auto* taxes = taxes_ = new FlatButton(bar, "Tax summary", ButtonStyle::Ghost);
     taxes->SetAccessibleName("Tax summary");
     taxes->SetToolTip("Tax-related categories totalled by form line (Ctrl+Shift+T)");
-    auto* add = new FlatButton(bar, "+ New category", ButtonStyle::Primary);
+    auto* add = add_ = new FlatButton(bar, "+ New category", ButtonStyle::Primary);
     add->SetAccessibleName("New category");
     add->SetToolTip("Insert");
     bs->Add(search_, 0, wxALIGN_CENTER_VERTICAL);
@@ -1383,6 +1432,10 @@ CategoriesView::CategoriesView(wxWindow* parent, AppContext& ctx) : ViewBase(par
     auto* outer = new wxBoxSizer(wxVERTICAL);
     outer->Add(bs, 0, wxEXPAND | wxLEFT | wxRIGHT, theme::kPadLarge);
     bar->SetSizer(outer);
+    bar->Bind(wxEVT_SIZE, [this](wxSizeEvent& e) {
+        FitToolbar();
+        e.Skip();
+    });
     s->Add(bar, 0, wxEXPAND | wxTOP | wxBOTTOM, 12);
 
     auto* body = new wxBoxSizer(wxHORIZONTAL);
@@ -1405,7 +1458,7 @@ CategoriesView::CategoriesView(wxWindow* parent, AppContext& ctx) : ViewBase(par
         else canvas_->CollapseAll();
         expand->SetLabelText(open ? "Collapse all" : "Expand all");
         expand->SetAccessibleName(expand->LabelText());
-        expand->GetParent()->Layout();
+        FitToolbar();
     };
     taxes->onClick = [this] { catui::ShowTaxSummary(this, ctx_); };
     add->onClick = [this] { canvas_->NewCategory(false); };
@@ -1426,6 +1479,37 @@ CategoriesView::CategoriesView(wxWindow* parent, AppContext& ctx) : ViewBase(par
     });
 }
 
+// Fits the toolbar to the window (down to 1100 px wide): the search box gives up width first, then
+// the secondary actions go (Expand all is also in the list's context menu, Tax summary in Tools >
+// Tax Summary, Ctrl+Shift+T), and last the primary button shortens to "+ New". The header drops
+// its two count figures at the same time (the subtitle states them).
+void CategoriesView::FitToolbar() {
+    const int avail = bar_->GetClientSize().x - 2 * theme::kPadLarge;
+    if (avail <= 0) return;
+    constexpr int kSearchMin = 170, kSearchMax = 260, kGap = 16;  // kGap: least space before the actions
+    auto bw = [](wxWindow* w) { return w->GetBestSize().x; };
+    if (add_->LabelText() != "+ New category") add_->SetLabelText("+ New category");
+    int core = bw(scope_) + 12 + bw(showHidden_) + 16 + kGap + 12 + bw(add_);
+    int tax = bw(taxes_), exp = 4 + bw(expand_);
+    bool showTax = core + kSearchMin + tax <= avail;
+    bool showExpand = showTax && core + kSearchMin + tax + exp <= avail;
+    if (!showTax && core + kSearchMin > avail) {
+        add_->SetLabelText("+ New");
+        core = bw(scope_) + 12 + bw(showHidden_) + 16 + kGap + 12 + bw(add_);
+    }
+    int used = core + (showTax ? tax : 0) + (showExpand ? exp : 0);
+    int sw = std::clamp(avail - used, kSearchMin, kSearchMax);
+    if (search_->GetMinSize().x != sw) {
+        search_->SetMinSize(wxSize(sw, 34));
+        search_->SetSize(wxSize(sw, 34));
+        search_->SetShortHint(sw < 230);
+    }
+    taxes_->Show(showTax);
+    expand_->Show(showExpand);
+    bar_->Layout();
+    kpis_->SetCompact(GetClientSize().x < 1000);
+}
+
 void CategoriesView::OnSelection() {
     detail_->Update(canvas_->SelectedRow(), canvas_->Summary());
     if (showHidden_->GetValue() != canvas_->ShowHidden()) showHidden_->SetValue(canvas_->ShowHidden());
@@ -1442,6 +1526,7 @@ void CategoriesView::Navigate(const NavRequest& req) {
 
 tf::Id CategoriesView::SelectedCategory() const { return canvas_->SelectedId(); }
 void CategoriesView::SelectCategory(tf::Id id) { canvas_->SelectCategory(id); }
+void CategoriesView::EditSelected() { canvas_->Reselect(catui::EditCategory(this, ctx_, canvas_->SelectedId())); }
 void CategoriesView::NewCategory(bool sub) { canvas_->NewCategory(sub); }
 void CategoriesView::FocusList() { canvas_->FocusList(); }
 

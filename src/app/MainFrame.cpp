@@ -131,7 +131,7 @@ void MainFrame::BuildMenu() {
     }, ID_ACCT_NEW);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) {
         if (current_ == ViewId::Categories) {
-            catui::EditCategory(this, ctx_, static_cast<CategoriesView*>(View(ViewId::Categories))->SelectedCategory());
+            static_cast<CategoriesView*>(View(ViewId::Categories))->EditSelected();
             return;
         }
         acctui::EditAccount(this, ctx_, SelectedAccount());

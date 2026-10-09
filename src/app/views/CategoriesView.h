@@ -23,7 +23,9 @@ class CategoryKpiStrip;
 class CategorySearchBox;
 class CategoryDetailPanel;
 class SegmentedControl;
+class FlatButton;
 class wxCheckBox;
+class wxPanel;
 
 class CategoriesView : public ViewBase {
 public:
@@ -37,15 +39,19 @@ public:
     void SelectCategory(tf::Id id);
     // Menu / shortcut actions on the selection.
     void NewCategory(bool sub);
+    void EditSelected();  // edit form; afterwards selects the merge target when the form merged
     void FocusList();
 
 private:
     void OnSelection();
+    void FitToolbar();
     HeaderBar* header_;
     CategoryKpiStrip* kpis_;
     CategorySearchBox* search_;
     SegmentedControl* scope_;
     wxCheckBox* showHidden_;
+    wxPanel* bar_;
+    FlatButton *taxes_, *expand_, *add_;
     CategoryTreeCanvas* canvas_;
     CategoryDetailPanel* detail_;
 };
