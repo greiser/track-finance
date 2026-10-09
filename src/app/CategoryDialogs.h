@@ -32,6 +32,10 @@ void DeleteCategory(wxWindow* parent, AppContext& ctx, tf::Id id);
 void MergeCategory(wxWindow* parent, AppContext& ctx, tf::Id id);
 void ToggleHidden(wxWindow* parent, AppContext& ctx, tf::Id id);
 
+// Tools > Tax Summary: tax-related categories totalled by form line (this year / last year).
+// Returns true when the user asked to go map categories (open the category list).
+bool ShowTaxSummary(wxWindow* parent, AppContext& ctx);
+
 // Context-menu items for category `id` (kNoId: only New) using ids base..base+7. Handle returns
 // true when `choice` was one of them. onCreated receives a category made from the menu.
 void AppendCategoryItems(wxMenu& m, AppContext& ctx, tf::Id id, int base);

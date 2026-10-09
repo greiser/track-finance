@@ -50,6 +50,7 @@ add_library(ledger_core STATIC
   src/core/Spending.cpp
   src/core/AccountOps.cpp
   src/core/CategoryOps.cpp
+  src/core/TaxLines.cpp
 )
 target_include_directories(ledger_core PUBLIC src/core)
 target_link_libraries(ledger_core PUBLIC unofficial::sqlite3::sqlite3)

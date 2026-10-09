@@ -35,6 +35,7 @@ enum MenuIds {
     ID_ACCT_DELETE,
     ID_VIEW_CATEGORIES,
     ID_CAT_LIST,
+    ID_TAX_SUMMARY,
     ID_CAT_NEW,
 };
 }
@@ -105,6 +106,7 @@ void MainFrame::BuildMenu() {
     auto* tools = new wxMenu;
     tools->Append(ID_CAT_LIST, "&Category List\tCtrl+Shift+C");
     tools->Append(ID_CAT_NEW, "&New Category...\tCtrl+Shift+G");
+    tools->Append(ID_TAX_SUMMARY, "&Tax Summary...\tCtrl+Shift+T");
     auto* bar = new wxMenuBar;
     bar->Append(file, "&File");
     bar->Append(edit, "&Edit");
@@ -206,6 +208,9 @@ void MainFrame::BuildMenu() {
         tf::Id made = catui::NewCategory(this, ctx_);
         if (made != tf::kNoId) NavigateTo(NavRequest{ViewId::Categories, made});
     }, ID_CAT_NEW);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) {
+        if (catui::ShowTaxSummary(this, ctx_)) NavigateTo(NavRequest{ViewId::Categories});
+    }, ID_TAX_SUMMARY);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) {
         e.SetText(current_ == ViewId::Categories ? wxString("New &Category...\tCtrl+Shift+N") : wxString("New &Account...\tCtrl+Shift+N"));
     }, ID_ACCT_NEW);

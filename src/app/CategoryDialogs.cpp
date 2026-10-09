@@ -1,6 +1,8 @@
 #include "CategoryDialogs.h"
 
 #include <wx/checkbox.h>
+#include <wx/clipbrd.h>
+#include <wx/scrolwin.h>
 #include <wx/dcbuffer.h>
 #include <wx/menu.h>
 #include <wx/msgdlg.h>
@@ -10,6 +12,7 @@
 #include <functional>
 #include <map>
 #include <stdexcept>
+#include <tuple>
 #include <vector>
 
 #include "CategoryOps.h"
@@ -284,16 +287,44 @@ public:
         parCol->Add(parNote, 0, wxTOP | wxLEFT, 4);
         grid->Add(parCol, 1, wxEXPAND);
 
+        if (!cat) {
+            // budget: expense categories only, set for the rest of this year in one go
+            budgetLabel_ = label("&Budget");
+            auto* budRow = new wxBoxSizer(wxHORIZONTAL);
+            budget_ = B->AddText({}, wxTE_RIGHT, "0.00");
+            budget_->SetMinSize(wxSize(120, -1));
+            budget_->SetMaxLength(14);
+            budget_->SetName("Monthly budget");
+            budRow->Add(budget_, 0, wxALL, FormPanel::kFieldPad);
+            budgetNote_ = B->AddNote({}, c.textMuted);
+            budRow->Add(budgetNote_, 1, wxALIGN_CENTER_VERTICAL | wxLEFT, 6);
+            grid->Add(budRow, 1, wxEXPAND);
+        }
+
         label("&Description");
         desc_ = B->AddText(cat ? theme::u8(cat->description) : wxString(), 0, "Optional note, e.g. what belongs here");
         grid->Add(desc_, 1, wxEXPAND | wxALL, FormPanel::kFieldPad);
 
-        label("Ta&x");
-        tax_ = new wxCheckBox(B, wxID_ANY, "Tax related: include in tax reports");
-        tax_->SetBackgroundColour(c.surface);
-        tax_->SetFont(theme::font(Font::Body));
-        tax_->SetValue(cat ? tf::categoryMeta(L, id_).taxRelated : false);
-        grid->Add(tax_, 0, wxTOP, 9);
+        label("Ta&x line");
+        auto* taxCol = new wxBoxSizer(wxVERTICAL);
+        tax_ = new PickerBox(B, "Tax line");
+        taxCol->Add(tax_, 0, wxEXPAND);
+        taxHelp_ = B->AddNote({}, c.textMuted);
+        taxCol->Add(taxHelp_, 0, wxTOP | wxLEFT, 4);
+        grid->Add(taxCol, 1, wxEXPAND);
+        if (cat) {
+            auto m = tf::categoryMeta(L, id_);
+            taxCode_ = m.taxLine;
+            taxFlag_ = m.taxRelated;
+        }
+
+        if (!cat) {
+            label("Options");
+            hidden_ = new wxCheckBox(B, wxID_ANY, "&Hidden: keep it for history, but leave it out of pickers and the budget");
+            hidden_->SetBackgroundColour(c.surface);
+            hidden_->SetFont(theme::font(Font::Body));
+            grid->Add(hidden_, 0, wxTOP, 9);
+        }
         Content()->Add(grid, 0, wxEXPAND);
 
         summary_ = B->AddNote({}, c.textMuted);
@@ -334,11 +365,14 @@ public:
         }
         parentHint_ = cat ? cat->parentId : parentHint;
         FillParents();
-        kind_->onChange = [this] { FillParents(); };
+        FillTaxLines();
+        kind_->onChange = [this] { FillParents(); FillTaxLines(); };
         parent_->onChange = [this](int) { Revalidate(); };
+        tax_->onChange = [this](int) { TaxChanged(); };
         name_->Bind(wxEVT_TEXT, [this](wxCommandEvent&) { Revalidate(); });
-        tax_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) { Revalidate(); });
         desc_->Bind(wxEVT_TEXT, [this](wxCommandEvent&) { Revalidate(); });
+        if (budget_) budget_->Bind(wxEVT_TEXT, [this](wxCommandEvent&) { Revalidate(); });
+        if (hidden_) hidden_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) { Revalidate(); });
         name_->SetFocus();
         initialFocus = name_;
         Revalidate();
@@ -348,9 +382,64 @@ public:
     int Follow() const { return follow_; }
     wxTextCtrl* NameCtrl() { return name_; }
     wxTextCtrl* DescCtrl() { return desc_; }
+    wxTextCtrl* BudgetCtrl() { return budget_; }
     PickerBox* ParentCtrl() { return parent_; }
+    void SetTaxLine(const std::string& code) {
+        taxCode_ = code;
+        taxFlag_ = !code.empty();
+        FillTaxLines();
+    }
 
 private:
+    // Tax line picker: "Not tax related", "Tax related, no specific line", then every line that
+    // fits the type, labelled "Schedule A, line 1: Medical and dental expenses".
+    void FillTaxLines() {
+        tf::TaxSide side = kind_->Value() == tf::AccountType::Income ? tf::TaxSide::Income : tf::TaxSide::Expense;
+        if (auto* cur = tf::findTaxLine(taxCode_); cur && cur->side != side) taxCode_.clear();
+        taxCodes_ = {"", ""};
+        std::vector<wxString> labels = {"Not tax related", L"Tax related \x2014 no specific line"};
+        int sel = taxFlag_ ? 1 : 0;
+        for (auto* t : tf::taxLinesFor(side)) {
+            if (t->code == taxCode_ && !taxCode_.empty()) sel = static_cast<int>(taxCodes_.size());
+            taxCodes_.push_back(std::string(t->code));
+            labels.push_back(theme::u8(tf::taxLineLabel(*t)));
+        }
+        tax_->SetItems(labels, sel);
+        TaxChanged(false);
+    }
+    void TaxChanged(bool fromUser = true) {
+        int s = tax_->Selection();
+        if (fromUser) {
+            taxCode_ = s >= 2 && s < static_cast<int>(taxCodes_.size()) ? taxCodes_[s] : std::string();
+            taxFlag_ = s >= 1;
+        }
+        wxString help;
+        if (auto* t = tf::findTaxLine(taxCode_)) help = theme::u8(std::string(t->help));
+        else if (taxFlag_) help = "Listed under \"No specific line\" in the tax summary. Pick a line to total it with the right form.";
+        else help = kind_->Value() == tf::AccountType::Income ? "Pick a line (W-2 wages, Schedule B interest, Schedule C receipts...) to report it."
+                                                               : "Pick a line (Schedule A, Schedule C...) if this is deductible or a tax payment.";
+        taxHelp_->SetLabel(help);
+        taxHelp_->Wrap(530);  // the width of the picker above it
+        Revalidate();
+    }
+    // Months the budget applies to: this month through December.
+    std::pair<int, int> BudgetMonths() const {
+        tf::Date t = ctx_.today.valid() ? ctx_.today : tf::Date::today();
+        return {t.monthKey(), t.year() * 100 + 12};
+    }
+    tf::Money BudgetValue(bool* bad = nullptr) const {
+        if (bad) *bad = false;
+        if (!budget_ || kind_->Value() != tf::AccountType::Expense) return {};
+        wxString v = budget_->GetValue().Strip(wxString::both);
+        if (v.empty()) return {};
+        auto m = tf::Money::parse(theme::s8(v));
+        if (!m) {
+            if (bad) *bad = true;
+            return {};
+        }
+        return *m;
+    }
+
     void FillParents() {
         auto& L = *ctx_.ledger;
         tf::AccountType t = kind_->Value();
@@ -385,14 +474,17 @@ private:
             e.name = nm;
             e.parentId = parent;
             e.type = kind_->Value();
+            e.taxLine = taxCode_;
             why = tf::checkCategoryEdit(L, id_, e);
         } else {
-            tf::CategorySpec s;
+            tf::CategorySpec s = Spec();
             s.name = nm;
-            s.type = kind_->Value();
             s.parentId = parent;
             why = tf::checkNewCategory(L, s);
         }
+        bool badBudget = false;
+        BudgetValue(&badBudget);
+        if (why.empty() && badBudget) why = "Enter the monthly budget as an amount, e.g. 60 or 60.00.";
         bool emptyName = name_->GetValue().Strip(wxString::both).empty();
         bool show = !why.empty() && (!emptyName || showAll);
         nameErr_->SetLabel(theme::u8(why));
@@ -414,15 +506,32 @@ private:
             if (a && a->type != kind_->Value()) s += wxString::Format("Makes it an %s category. ", typeWord(kind_->Value()));
             if (s.empty()) s = "History, budgets and reports are kept.";
         } else if (!nmw.empty()) {
+            bool exp = kind_->Value() == tf::AccountType::Expense;
             s = wxString::Format(L"Creates the %s category %s", typeWord(kind_->Value()), quoted(top || !p ? nmw : where + kSep + nmw));
             s += top || !p ? wxString(".") : wxString::Format(" as a subcategory of %s.", theme::u8(p->name));
-            if (tax_->GetValue()) s += " Marked tax related.";
-            if (kind_->Value() == tf::AccountType::Expense) s += " It gets its own line in the budget.";
+            tf::Money b = BudgetValue();
+            auto [m0, m1] = BudgetMonths();
+            if (exp && !b.isZero() && b.cents > 0)
+                s += wxString::Format(" Budgets %s a month (%s).", theme::money(b),
+                                      m0 == m1 ? theme::u8(tf::monthKeyLabel(m0)) : theme::u8(tf::monthKeyLabel(m0)).BeforeFirst(' ') + wxString(L"\x2013") + theme::u8(tf::monthKeyLabel(m1)));
+            else if (exp && !(hidden_ && hidden_->GetValue())) s += " It gets its own line in the budget.";
+            if (auto* t = tf::findTaxLine(taxCode_)) s += " Reports on " + theme::u8(tf::taxLineLabel(*t)) + ".";
+            else if (taxFlag_) s += " Marked tax related.";
+            if (hidden_ && hidden_->GetValue()) s += " Starts hidden.";
         } else {
             s = "Type a name, then press Enter.";
         }
         summary_->SetLabel(s);
         summary_->Wrap(kFormW - 56);
+        if (budget_) {
+            bool exp = kind_->Value() == tf::AccountType::Expense;
+            if (budget_->IsEnabled() != exp) budget_->Enable(exp);
+            auto [m0, m1] = BudgetMonths();
+            wxString months = m0 == m1 ? theme::u8(tf::monthKeyLabel(m0))
+                                       : theme::u8(tf::monthKeyLabel(m0)).BeforeFirst(' ') + wxString(L"\x2013") + theme::u8(tf::monthKeyLabel(m1));
+            budgetNote_->SetLabel(exp ? wxString::Format(L"a month, %s. Optional; change any month on the Budget screen.", months)
+                                      : wxString("Income categories are not budgeted."));
+        }
         primary_->SetEnabledLook(why.empty());
         Body()->Layout();
         Body()->Refresh();
@@ -439,12 +548,10 @@ private:
         wxString err;
         tf::Id parent = ParentId();
         if (!id_) {
-            tf::CategorySpec s;
+            tf::CategorySpec s = Spec();
             s.name = theme::s8(name_->GetValue());
-            s.type = kind_->Value();
             s.parentId = parent;
             s.description = theme::s8(desc_->GetValue());
-            s.taxRelated = tax_->GetValue();
             tf::Id made = tf::kNoId;
             if (!runOp(this, ctx_, "New Category", [s, &made](tf::Ledger& l) { made = tf::createCategory(l, s); }, &err)) {
                 Fail(err);
@@ -458,10 +565,11 @@ private:
             e.parentId = parent;
             e.type = kind_->Value();
             e.description = theme::s8(desc_->GetValue());
-            e.taxRelated = tax_->GetValue();
+            e.taxRelated = taxFlag_;
+            e.taxLine = taxCode_;
             std::string label = "Edit Category";
             if (e.name != before.name && e.parentId == before.parentId && e.type == before.type && e.description == before.description &&
-                e.taxRelated == before.taxRelated)
+                e.taxRelated == before.taxRelated && e.taxLine == before.taxLine)
                 label = "Rename Category";
             else if (e.name == before.name && e.parentId != before.parentId && e.type == before.type)
                 label = "Move Category";
@@ -472,6 +580,21 @@ private:
             }
         }
         Accept();
+    }
+
+    // type, tax, budget and hidden from the form (name / parent / description set by callers)
+    tf::CategorySpec Spec() const {
+        tf::CategorySpec s;
+        s.type = kind_->Value();
+        s.taxRelated = taxFlag_;
+        s.taxLine = taxCode_;
+        tf::Money b = BudgetValue();
+        if (s.type == tf::AccountType::Expense && !b.isZero()) {
+            s.monthlyBudget = b;
+            std::tie(s.budgetFrom, s.budgetTo) = BudgetMonths();
+        }
+        s.hidden = hidden_ && hidden_->GetValue();
+        return s;
     }
 
     void Fail(const wxString& err) {
@@ -495,7 +618,15 @@ private:
     wxStaticText* typeNote_ = nullptr;
     PickerBox* parent_ = nullptr;
     wxTextCtrl* desc_ = nullptr;
-    wxCheckBox* tax_ = nullptr;
+    PickerBox* tax_ = nullptr;
+    wxStaticText* taxHelp_ = nullptr;
+    std::vector<std::string> taxCodes_;
+    std::string taxCode_;
+    bool taxFlag_ = false;
+    wxStaticText* budgetLabel_ = nullptr;
+    wxTextCtrl* budget_ = nullptr;
+    wxStaticText* budgetNote_ = nullptr;
+    wxCheckBox* hidden_ = nullptr;
     wxStaticText* summary_ = nullptr;
     FlatButton* primary_ = nullptr;
 };
@@ -1001,17 +1132,150 @@ bool HandleCategoryItem(int choice, wxWindow* parent, AppContext& ctx, tf::Id id
     return true;
 }
 
+// ---------------------------------------------------------------- tax summary
+
+namespace {
+
+// Tools > Tax Summary: totals of every tax-related category by form line, in form order, for
+// this year to date or last year. Copy puts it on the clipboard as tab-separated text.
+class TaxSummaryDialog : public ModalCard {
+public:
+    TaxSummaryDialog(wxWindow* parent, AppContext& ctx)
+        : ModalCard(parent, "Tax summary", "Tax-related categories totalled by form and line", 640), ctx_(ctx) {
+        auto& c = colors();
+        auto* B = Body();
+        tf::Date t = ctx_.today.valid() ? ctx_.today : tf::Date::today();
+        year_ = t.year();
+        years_ = new SegmentedControl(B, {wxString::Format("%d to date", year_), wxString::Format("%d", year_ - 1)});
+        years_->SetName("Tax year");
+        Content()->Add(years_, 0, wxBOTTOM, 12);
+        list_ = new wxScrolledWindow(B, wxID_ANY, wxDefaultPosition, wxSize(-1, 420), wxVSCROLL | wxTAB_TRAVERSAL);
+        list_->SetBackgroundColour(c.surface);
+        list_->SetScrollRate(0, 12);
+        Content()->Add(list_, 1, wxEXPAND);
+        auto* copy = new FlatButton(B, "Copy", ButtonStyle::Ghost);
+        copy->SetAccessibleName("Copy tax summary");
+        auto* edit = new FlatButton(B, "Map categories...", ButtonStyle::Ghost);
+        edit->SetAccessibleName("Map categories to tax lines");
+        auto* close = new FlatButton(B, "Close", ButtonStyle::Primary);
+        FooterLeft()->Add(copy, 0);
+        FooterLeft()->Add(edit, 0, wxLEFT, 4);
+        FooterRight()->Add(close, 0);
+        copy->onClick = [this] { Copy(); };
+        edit->onClick = [this] {
+            mapRequested_ = true;
+            Cancel();
+        };
+        close->onClick = [this] { Accept(); };
+        onAccept = [this] { Accept(); };
+        years_->onChange = [this](int) { Fill(); };
+        Fill();
+        initialFocus = years_;
+    }
+    bool MapRequested() const { return mapRequested_; }
+
+private:
+    std::pair<tf::Date, tf::Date> Range() const {
+        int y = years_->Selection() == 1 ? year_ - 1 : year_;
+        tf::Date to = tf::Date::fromYMD(y, 12, 31);
+        tf::Date t = ctx_.today.valid() ? ctx_.today : tf::Date::today();
+        if (y == year_ && t < to) to = t;
+        return {tf::Date::fromYMD(y, 1, 1), to};
+    }
+    void Fill() {
+        auto& L = *ctx_.ledger;
+        auto& c = colors();
+        list_->DestroyChildren();
+        auto [from, to] = Range();
+        rows_ = tf::taxSummary(L, from, to);
+        auto* g = new wxFlexGridSizer(2, 4, 12);
+        g->AddGrowableCol(0, 1);
+        auto text = [&](const wxString& s, Font f, const wxColour& col, int flags = 0) {
+            auto* t = new wxStaticText(list_, wxID_ANY, s, wxDefaultPosition, wxDefaultSize, flags);
+            t->SetFont(theme::font(f));
+            t->SetForegroundColour(col);
+            t->SetBackgroundColour(c.surface);
+            return t;
+        };
+        wxString lastForm;
+        if (rows_.empty()) {
+            g->Add(text("No category is marked tax related yet. Edit a category (F2) and pick its tax line.", Font::Body, c.textMuted), 0, wxTOP, 8);
+            g->AddSpacer(1);
+        }
+        for (auto& r : rows_) {
+            wxString form = r.line ? theme::u8(std::string(r.line->form)) : wxString("Tax related, no line assigned");
+            if (form != lastForm) {
+                lastForm = form;
+                g->Add(text(form.Upper(), Font::SmallBold, c.textMuted), 0, wxTOP, 10);
+                g->AddSpacer(1);
+            }
+            wxString head = r.line ? theme::u8(tf::taxLineLabel(*r.line)).AfterFirst(',').Strip(wxString::both)
+                                   : wxString("Categories to map");
+            if (!head.empty()) head[0] = wxToupper(head[0]);
+            g->Add(text(head, Font::BodyBold, c.text), 0, wxLEFT, 4);
+            g->Add(text(theme::money(r.total), Font::NumericBold, c.text, wxALIGN_RIGHT), 0, wxALIGN_RIGHT);
+            for (size_t k = 0; k < r.categories.size(); ++k) {
+                g->Add(text(PathLabel(L, r.categories[k]), Font::Small, c.textMuted), 0, wxLEFT, 20);
+                g->Add(text(theme::money(r.amounts[k]), Font::Numeric, c.textMuted, wxALIGN_RIGHT), 0, wxALIGN_RIGHT);
+            }
+        }
+        auto* outer = new wxBoxSizer(wxVERTICAL);
+        outer->Add(g, 0, wxEXPAND | wxRIGHT, 12);
+        list_->SetSizer(outer);
+        list_->FitInside();
+        list_->Layout();
+        Body()->Layout();
+    }
+    void Copy() {
+        auto& L = *ctx_.ledger;
+        wxString out = "Form\tLine\tCategory\tAmount\n";
+        for (auto& r : rows_) {
+            wxString form = r.line ? theme::u8(std::string(r.line->form)) : wxString("(no line)");
+            wxString line = r.line ? theme::u8(std::string(r.line->line)) + " " + theme::u8(std::string(r.line->title)) : wxString();
+            for (size_t k = 0; k < r.categories.size(); ++k)
+                out += form + "\t" + line + "\t" + PathLabel(L, r.categories[k]) + "\t" + wxString(theme::u8(r.amounts[k].toPlain())) + "\n";
+            out += form + "\t" + line + "\tTotal\t" + wxString(theme::u8(r.total.toPlain())) + "\n";
+        }
+        if (wxTheClipboard->Open()) {
+            wxTheClipboard->SetData(new wxTextDataObject(out));
+            wxTheClipboard->Close();
+            status(ctx_, "Tax summary copied");
+        }
+    }
+    AppContext& ctx_;
+    int year_ = 0;
+    SegmentedControl* years_ = nullptr;
+    wxScrolledWindow* list_ = nullptr;
+    std::vector<tf::TaxLineTotal> rows_;
+    bool mapRequested_ = false;
+};
+
+}  // namespace
+
+bool ShowTaxSummary(wxWindow* parent, AppContext& ctx) {
+    TaxSummaryDialog d(parent, ctx);
+    d.RunModal();
+    return d.MapRequested();
+}
+
 wxWindow* ShowForShot(wxWindow* frame, AppContext& ctx, const std::string& which) {
     auto& L = *ctx.ledger;
     if (which == "category_new") {
-        const tf::Account* pets = L.findAccount("Expenses:Pets");
-        auto* d = new CategoryFormDialog(frame, ctx, tf::kNoId, tf::AccountType::Expense, pets ? pets->id : tf::kNoId, {});
-        d->DescCtrl()->ChangeValue("Checkups, shots and boarding");
-        d->NameCtrl()->SetValue("Vet");  // fires the live summary
+        const tf::Account* gig = L.findAccount("Expenses:Side Gig Costs");
+        auto* d = new CategoryFormDialog(frame, ctx, tf::kNoId, tf::AccountType::Expense, gig ? gig->id : tf::kNoId, {});
+        d->DescCtrl()->ChangeValue("Online ads, flyers and business cards");
+        d->BudgetCtrl()->ChangeValue("75.00");
+        d->SetTaxLine("SchC:8");
+        d->NameCtrl()->SetValue("Advertising");  // fires the live summary
         d->ShowStatic();
         d->Body()->forcedFocus = d->NameCtrl();
         d->NameCtrl()->SetFocus();
         d->NameCtrl()->SetInsertionPointEnd();
+        return d;
+    }
+    if (which == "tax_summary") {
+        auto* d = new TaxSummaryDialog(frame, ctx);
+        d->ShowStatic();
         return d;
     }
     if (which == "category_delete") {

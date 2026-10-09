@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <filesystem>
 #include <stdexcept>
 
 #include "AccountOps.h"
@@ -379,4 +380,232 @@ TEST_CASE("Category operations are undoable through snapshot commands") {
     CHECK(l.findAccount("Expenses:Pet Care:Vet"));
     CHECK_FALSE(l.findAccount("Expenses:Food:Groceries"));
     CHECK(l.budgetAssigned(dining, 202609) == bG + bD);
+}
+
+TEST_CASE("Tax line catalog: lookup, sides and labels") {
+    REQUIRE(findTaxLine("SchC:8") != nullptr);
+    CHECK(findTaxLine("SchC:8")->side == TaxSide::Expense);
+    CHECK(taxLineLabel(*findTaxLine("SchC:8")) == "Schedule C, line 8: Advertising");
+    CHECK(taxLineLabel(*findTaxLine("W2:2")) == "Form W-2, Box 2: Federal income tax withheld");
+    CHECK(findTaxLine("") == nullptr);
+    CHECK(findTaxLine("Nope:1") == nullptr);
+    // codes are unique, and each side has lines
+    for (auto& a : taxLines())
+        for (auto& b : taxLines())
+            if (&a != &b) CHECK(a.code != b.code);
+    CHECK(taxLinesFor(TaxSide::Income).size() >= 5);
+    CHECK(taxLinesFor(TaxSide::Expense).size() >= 20);
+    CHECK(taxLineOrder("W2:1") < taxLineOrder("SchA:1"));
+    CHECK(taxLineOrder("SchA:1") < taxLineOrder("SchC:8"));
+}
+
+TEST_CASE("Create a category with a tax line, a monthly budget and hidden, in one step") {
+    Ledger l(":memory:");
+    CategorySpec biz;
+    biz.name = "Side Gig Costs";
+    Id b = createCategory(l, biz);
+
+    CategorySpec ads;
+    ads.name = "Advertising";
+    ads.parentId = b;
+    ads.taxLine = "SchC:8";
+    ads.monthlyBudget = Money(7500);
+    ads.budgetFrom = 202609;
+    ads.budgetTo = 202612;
+    Id a = createCategory(l, ads);
+    auto m = categoryMeta(l, a);
+    CHECK(m.taxRelated);
+    CHECK(m.taxLine == "SchC:8");
+    CHECK(l.budgetAssigned(a, 202608).isZero());
+    CHECK(l.budgetAssigned(a, 202609) == Money(7500));
+    CHECK(l.budgetAssigned(a, 202612) == Money(7500));
+    CHECK(l.budgetAssigned(a, 202701).isZero());
+    CHECK_FALSE(l.account(a)->hidden);
+
+    // a budget across the year end
+    CategorySpec wrap;
+    wrap.name = "Holiday";
+    wrap.monthlyBudget = Money(100);
+    wrap.budgetFrom = 202611;
+    wrap.budgetTo = 202702;
+    Id w = createCategory(l, wrap);
+    CHECK(l.budgetAssigned(w, 202612) == Money(100));
+    CHECK(l.budgetAssigned(w, 202701) == Money(100));
+    CHECK(l.budgetAssigned(w, 202702) == Money(100));
+
+    CategorySpec old;
+    old.name = "Old Hobby";
+    old.hidden = true;
+    Id o = createCategory(l, old);
+    CHECK(l.account(o)->hidden);
+
+    // validation: an income line on an expense category, unknown line, income budget, negative budget
+    CategorySpec bad;
+    bad.name = "Wrong";
+    bad.taxLine = "W2:1";
+    CHECK_FALSE(checkNewCategory(l, bad).empty());
+    CHECK_THROWS_AS(createCategory(l, bad), std::invalid_argument);
+    bad.taxLine = "Nope:9";
+    CHECK_FALSE(checkNewCategory(l, bad).empty());
+    CategorySpec inc;
+    inc.name = "Side Gig";
+    inc.type = AccountType::Income;
+    inc.taxLine = "SchC:1";
+    CHECK(checkNewCategory(l, inc).empty());
+    inc.monthlyBudget = Money(100);
+    inc.budgetFrom = inc.budgetTo = 202609;
+    CHECK_FALSE(checkNewCategory(l, inc).empty());
+    CategorySpec neg;
+    neg.name = "Neg";
+    neg.monthlyBudget = Money(-100);
+    neg.budgetFrom = neg.budgetTo = 202609;
+    CHECK_FALSE(checkNewCategory(l, neg).empty());
+}
+
+TEST_CASE("Edit a category's tax line; type changes must keep the line valid") {
+    Ledger l(":memory:");
+    CategorySpec s;
+    s.name = "Doctor";
+    Id d = createCategory(l, s);
+    CategoryEdit e = currentCategory(l, d);
+    CHECK(e.taxLine.empty());
+    e.taxLine = "SchA:1";
+    editCategory(l, d, e);
+    CHECK(categoryMeta(l, d).taxLine == "SchA:1");
+    CHECK(currentCategory(l, d).taxRelated);
+    // switching to income with an expense line is refused
+    e.type = AccountType::Income;
+    CHECK_FALSE(checkCategoryEdit(l, d, e).empty());
+    // clearing the line but keeping "tax related"
+    e = currentCategory(l, d);
+    e.taxLine.clear();
+    editCategory(l, d, e);
+    CHECK(categoryMeta(l, d).taxRelated);
+    CHECK(categoryMeta(l, d).taxLine.empty());
+    // and not tax related at all
+    e.taxRelated = false;
+    editCategory(l, d, e);
+    CHECK_FALSE(categoryMeta(l, d).taxRelated);
+    // setCategoryTaxLine validates the side
+    CHECK_THROWS_AS(setCategoryTaxLine(l, d, "SchB:1"), std::invalid_argument);
+    setCategoryTaxLine(l, d, "SchA:1");
+    CHECK(categoryMeta(l, d).taxLine == "SchA:1");
+}
+
+TEST_CASE("Tax summary totals tax-related categories by line, in form order") {
+    Ledger l(":memory:");
+    loadFixture(l);
+    Id salary = idOf(l, "Income:Salary"), bonus = idOf(l, "Income:Bonus"), interest = idOf(l, "Income:Interest");
+    Id medical = idOf(l, "Expenses:Health:Medical"), pharmacy = idOf(l, "Expenses:Health:Pharmacy");
+    Id fed = idOf(l, "Expenses:Taxes:Federal");
+    setCategoryTaxLine(l, salary, "W2:1");
+    setCategoryTaxLine(l, bonus, "W2:1");
+    setCategoryTaxLine(l, interest, "SchB:1");
+    setCategoryTaxLine(l, medical, "SchA:1");
+    setCategoryTaxLine(l, pharmacy, "SchA:1");
+    setCategoryTaxLine(l, fed, "W2:2");
+    setCategoryMeta(l, idOf(l, "Expenses:Gifts"), CategoryMeta{true, ""});  // tax related, no line
+
+    Date from = Date::fromYMD(2026, 1, 1), to = Date::fromYMD(2026, 12, 31);
+    auto sum = taxSummary(l, from, to);
+    REQUIRE(sum.size() == 5);
+    CHECK(sum[0].line->code == "W2:1");
+    CHECK(sum[1].line->code == "W2:2");
+    CHECK(sum[2].line->code == "SchA:1");
+    CHECK(sum[3].line->code == "SchB:1");
+    CHECK(sum[4].line == nullptr);
+    // W-2 box 1 = salary + bonus received this year, shown positive
+    auto shownIncome = [&](Id id) { return Money(-l.balance(id, std::nullopt, true).cents); };
+    REQUIRE(sum[0].categories.size() == 2);
+    CHECK(sum[0].total == shownIncome(salary) + shownIncome(bonus));
+    CHECK(sum[0].total.cents > 0);
+    CHECK(sum[2].total == splitSum(l, medical) + splitSum(l, pharmacy));
+    CHECK(sum[2].transactions == l.splitCount(medical) + l.splitCount(pharmacy));
+    // a date range outside the data has every line at zero
+    auto none = taxSummary(l, Date::fromYMD(2020, 1, 1), Date::fromYMD(2020, 12, 31));
+    for (auto& g : none) CHECK(g.total.isZero());
+}
+
+TEST_CASE("Merge and delete keep tax mappings sensible") {
+    Ledger l(":memory:");
+    loadFixture(l);
+    Id medical = idOf(l, "Expenses:Health:Medical"), pharmacy = idOf(l, "Expenses:Health:Pharmacy");
+    setCategoryTaxLine(l, pharmacy, "SchA:1");
+    // merging a mapped category into an unmapped one carries the line over
+    mergeCategory(l, pharmacy, medical);
+    CHECK(categoryMeta(l, medical).taxLine == "SchA:1");
+    // the target keeps its own line when it has one
+    CategorySpec s;
+    s.name = "Dental";
+    s.parentId = idOf(l, "Expenses:Health");
+    s.taxLine = "SchC:27a";  // deliberately different
+    Id dental = createCategory(l, s);
+    mergeCategory(l, dental, medical);
+    CHECK(categoryMeta(l, medical).taxLine == "SchA:1");
+    // deleting a mapped category drops its mapping row (no orphan meta)
+    deleteCategory(l, medical, idOf(l, "Expenses:Health:Gym"));
+    auto st = l.db().prepare("SELECT COUNT(*) FROM category_meta WHERE account_id=?");
+    st.bind(1, medical);
+    st.step();
+    CHECK(st.i64(0) == 0);
+}
+
+TEST_CASE("Creating with tax line, budget and hidden is one undoable step") {
+    Ledger l(":memory:");
+    loadFixture(l);
+    CommandStack cs(l);
+    cs.run(makeSnapshot("New Category", [](Ledger& led) {
+        CategorySpec s;
+        s.name = "Advertising";
+        s.taxLine = "SchC:8";
+        s.monthlyBudget = Money(5000);
+        s.budgetFrom = 202610;
+        s.budgetTo = 202612;
+        s.hidden = true;
+        createCategory(led, s);
+    }));
+    Id a = idOf(l, "Expenses:Advertising");
+    CHECK(l.budgetAssigned(a, 202611) == Money(5000));
+    CHECK(l.account(a)->hidden);
+    cs.undo();
+    CHECK_FALSE(l.findAccount("Expenses:Advertising"));
+    cs.redo();
+    a = idOf(l, "Expenses:Advertising");
+    CHECK(categoryMeta(l, a).taxLine == "SchC:8");
+    CHECK(l.budgetAssigned(a, 202612) == Money(5000));
+}
+
+TEST_CASE("Books from before tax lines gain the column on open") {
+    std::string path = (std::filesystem::temp_directory_path() / "tf_taxline_migrate.tfdb").string();
+    for (auto suffix : {"", "-wal", "-shm"}) {
+        std::error_code ec;
+        std::filesystem::remove(path + suffix, ec);
+    }
+    {
+        Ledger l(path);
+        l.db().exec("DROP TABLE category_meta");
+        l.db().exec("CREATE TABLE category_meta(account_id INTEGER PRIMARY KEY REFERENCES accounts(id), tax_related INTEGER NOT NULL DEFAULT 0)");
+        Id d = l.addAccount([&] {
+            Account a;
+            a.parentId = l.findAccount("Expenses")->id;
+            a.name = "Doctor";
+            a.type = AccountType::Expense;
+            return a;
+        }());
+        auto st = l.db().prepare("INSERT INTO category_meta(account_id,tax_related) VALUES(?,1)");
+        st.bind(1, d);
+        st.run();
+    }
+    {
+        Ledger l(path);
+        Id d = idOf(l, "Expenses:Doctor");
+        CHECK(categoryMeta(l, d).taxRelated);
+        CHECK(categoryMeta(l, d).taxLine.empty());
+        setCategoryTaxLine(l, d, "SchA:1");
+        CHECK(categoryMeta(l, d).taxLine == "SchA:1");
+    }
+    for (auto suffix : {"", "-wal", "-shm"}) {
+        std::error_code ec;
+        std::filesystem::remove(path + suffix, ec);
+    }
 }

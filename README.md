@@ -23,8 +23,10 @@ src/core/            ledger_core: UI-independent static library (no wx)
   Spending.h         spending report model: payroll deductions vs out-of-pocket, budget vs actual, footed averages
   AccountOps.h       account management: create (opening balance vs Equity:Opening Balances), edit/move, close
                      (balance sweep) / reopen, delete (empty only), move transactions; plain-language validation
-  CategoryOps.h      income/expense categories: create (parent, description, tax flag), rename / edit / move,
-                     merge, hide / unhide, delete with a mandatory replacement (splits and budget amounts move)
+  CategoryOps.h      income/expense categories: create (parent, description, tax line, monthly budget, hidden),
+                     rename / edit / move, merge, hide / unhide, delete with a mandatory replacement (splits and
+                     budget amounts move), tax summary by form line
+  TaxLines.h         US tax form lines a category maps to (W-2 boxes, 1040, Schedules 1/A/B/C/D/E, 2441)
 src/app/             track-finance.exe (wxWidgets)
   App.cpp            wWinMain: headless CLI modes, then wxApp
   Cli.*              argument parsing, --fixture, --bench-import
@@ -144,9 +146,10 @@ track-finance.exe --bench-import <qif> --db <new.db>
 | `account_new`       | New account dialog over Accounts, filled in: Joint Checking, bank, 2,500.00 as of 10/01/2026 |  |
 | `account_edit`      | Edit account dialog for Savings mid-rename to "High-Yield Savings" |  |
 | `account_close`     | Delete requested for Savings (has transactions): explains why, offers Close (balance sweep) or move-and-delete |  |
-| `categories`        | Category list: Food expanded, Groceries selected, actions panel | `reference` (default), `expanded` |
-| `category_new`      | New category form: "Vet" as a subcategory of a new "Pets" expense category | |
+| `categories`        | Category list with tax lines: Health expanded, Medical (Schedule A, line 1) selected, actions panel | `reference` (default), `groceries`, `expanded` |
+| `category_new`      | New category form: "Advertising" under a new "Side Gig Costs" expense category, 75.00 a month, Schedule C line 8 | |
 | `category_delete`   | Deleting Groceries (80 transactions, budgeted): choose where they go, Dining Out picked | |
+| `tax_summary`       | Tax summary dialog: 2026 to date, totals by form line (W-2, Schedule A, Schedule B) | |
 
 Capture every view:
 
@@ -225,9 +228,19 @@ register pickers and the budget list, keep their history, and still count in the
 To Budget never changes when you hide one); "Show hidden" in the list shows them dimmed so they can be shown again.
 In the register, "Parent:Child" creates a subcategory, and "Choose type and parent..." (Ctrl+Enter) opens the full form.
 
+The new-category form holds everything on one card: name, Expense / Income, parent, a monthly budget (set for this
+month through December; expense only), description, the **tax line** and "Hidden". The tax line picker lists real form
+lines for the chosen type (for example "Schedule C, line 8: Advertising", "Schedule A, line 1: Medical and dental
+expenses", "Form W-2, Box 1: Wages, tips, other compensation") and shows what belongs on the selected line; the
+sentence under the form says exactly what will be created. The list shows each category's line ("Sch A 1 · Medical and
+dental expenses") in full, and the side panel shows the form, line, title and description. **Tax summary** (toolbar,
+or Tools > Tax Summary..., Ctrl+Shift+T) totals every tax-related category by form line in form order for this year to
+date or last year; Copy puts it on the clipboard as tab-separated text. Merging keeps the target's line (or takes the
+source's when the target has none). Older books gain the tax-line column when opened.
+
 ## Tests
 
-`tools\test.bat` runs these Catch2 suites (45 cases, 1323 assertions):
+`tools\test.bat` runs these Catch2 suites (52 cases, 3850 assertions):
 
 * QIF import of `data/sample.qif`
   * 511 records, 20 transfers paired, 491 transactions.

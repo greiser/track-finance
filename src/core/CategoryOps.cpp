@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <cctype>
+#include <map>
 #include <set>
+#include <unordered_map>
 #include <stdexcept>
 
 #include "AccountOps.h"
@@ -104,22 +106,86 @@ bool isCategory(const Ledger& l, Id id) {
 
 CategoryMeta categoryMeta(const Ledger& l, Id id) {
     CategoryMeta m;
-    auto st = const_cast<Ledger&>(l).db().prepare("SELECT tax_related FROM category_meta WHERE account_id=?");
+    auto st = const_cast<Ledger&>(l).db().prepare("SELECT tax_related, tax_line FROM category_meta WHERE account_id=?");
     st.bind(1, id);
-    if (st.step()) m.taxRelated = st.i32(0) != 0;
+    if (st.step()) {
+        m.taxLine = st.isNull(1) ? std::string() : st.str(1);
+        m.taxRelated = st.i32(0) != 0 || !m.taxLine.empty();
+    }
     return m;
 }
 
 void setCategoryMeta(Ledger& l, Id id, const CategoryMeta& m) {
-    if (!m.taxRelated) {
+    if (!m.taxRelated && m.taxLine.empty()) {
         exec(l, "DELETE FROM category_meta WHERE account_id=?", id);
     } else {
         auto st = l.db().prepare(
-            "INSERT INTO category_meta(account_id,tax_related) VALUES(?,1) ON CONFLICT(account_id) DO UPDATE SET tax_related=1");
+            "INSERT INTO category_meta(account_id,tax_related,tax_line) VALUES(?,1,?) "
+            "ON CONFLICT(account_id) DO UPDATE SET tax_related=1, tax_line=excluded.tax_line");
         st.bind(1, id);
+        st.bind(2, m.taxLine);
         st.run();
     }
     l.touch();
+}
+
+std::string checkTaxLine(AccountType t, const std::string& code) {
+    if (code.empty()) return {};
+    const TaxLine* line = findTaxLine(code);
+    if (!line) return "That tax line is not in the list.";
+    TaxSide want = t == AccountType::Income ? TaxSide::Income : TaxSide::Expense;
+    if (line->side != want)
+        return taxLineLabel(*line) + (want == TaxSide::Income ? " is a deduction or payment line; an income category needs an income line."
+                                                               : " is an income line; an expense category needs a deduction or payment line.");
+    return {};
+}
+
+void setCategoryTaxLine(Ledger& l, Id id, const std::string& code) {
+    const Account& a = needCategory(l, id);
+    if (a.parentId == kNoId) fail(a.name + " is a built-in group; map its categories instead.");
+    if (auto why = checkTaxLine(a.type, code); !why.empty()) fail(why);
+    CategoryMeta m = categoryMeta(l, id);
+    m.taxLine = code;
+    if (!code.empty()) m.taxRelated = true;
+    setCategoryMeta(l, id, m);
+}
+
+std::vector<TaxLineTotal> taxSummary(const Ledger& l, Date from, Date to) {
+    auto& db = const_cast<Ledger&>(l).db();
+    std::unordered_map<Id, std::string> mapped;
+    {
+        auto st = db.prepare("SELECT account_id, tax_line FROM category_meta WHERE tax_related<>0 OR tax_line<>''");
+        while (st.step()) mapped[st.i64(0)] = st.isNull(1) ? std::string() : st.str(1);
+    }
+    std::map<int, TaxLineTotal> byLine;  // key: catalog order; no line last
+    auto sum = db.prepare(
+        "SELECT COALESCE(SUM(s.amount),0), COUNT(*) FROM splits s JOIN transactions t ON t.id=s.txn_id "
+        "WHERE s.account_id=? AND t.date>=? AND t.date<=?");
+    for (auto& a : l.accounts()) {  // tree order
+        auto it = mapped.find(a.id);
+        if (it == mapped.end() || !isCategoryType(a.type) || a.parentId == kNoId) continue;
+        const TaxLine* line = findTaxLine(it->second);
+        auto& g = byLine[line ? taxLineOrder(it->second) : (1 << 21)];
+        g.line = line;
+        sum.reset();
+        sum.bind(1, a.id);
+        sum.bind(2, from.ymd);
+        sum.bind(3, to.ymd);
+        Money m;
+        int n = 0;
+        if (sum.step()) {
+            m = Money(sum.i64(0));
+            n = sum.i32(1);
+        }
+        if (a.type == AccountType::Income) m = Money(-m.cents);
+        g.categories.push_back(a.id);
+        g.amounts.push_back(m);
+        g.total += m;
+        g.transactions += n;
+    }
+    std::vector<TaxLineTotal> out;
+    for (auto& [key, g] : byLine) out.push_back(std::move(g));
+    return out;
 }
 
 std::vector<const Account*> categoryParentChoices(const Ledger& l, AccountType t, Id self) {
@@ -147,7 +213,14 @@ std::string checkNewCategory(const Ledger& l, const CategorySpec& s) {
             return "An " + std::string(typeWord(s.type)) + " category can't go inside " + p->name + ", which is " +
                    (p->type == AccountType::Income ? "income." : p->type == AccountType::Expense ? "an expense." : "not a category.");
     }
-    return validateAccountName(l, parent, s.name);
+    if (auto why = validateAccountName(l, parent, s.name); !why.empty()) return why;
+    if (auto why = checkTaxLine(s.type, s.taxLine); !why.empty()) return why;
+    if (!s.monthlyBudget.isZero()) {
+        if (s.type != AccountType::Expense) return "Only expense categories have a budget.";
+        if (s.monthlyBudget.cents < 0) return "Enter the monthly budget as a positive amount.";
+        if (s.budgetFrom <= 0 || s.budgetTo < s.budgetFrom) return "Choose the months the budget applies to.";
+    }
+    return {};
 }
 
 Id createCategory(Ledger& l, const CategorySpec& s) {
@@ -160,7 +233,14 @@ Id createCategory(Ledger& l, const CategorySpec& s) {
     a.kind = AccountKind::Generic;
     a.description = trim(s.description);
     Id id = l.addAccount(a);
-    if (s.taxRelated) setCategoryMeta(l, id, CategoryMeta{true});
+    if (s.taxRelated || !s.taxLine.empty()) setCategoryMeta(l, id, CategoryMeta{true, s.taxLine});
+    if (!s.monthlyBudget.isZero())
+        for (int m = s.budgetFrom; m <= s.budgetTo; m = monthKeyAdd(m, 1)) l.setBudgetAssigned(id, m, s.monthlyBudget);
+    if (s.hidden) {
+        Account h = *l.account(id);
+        h.hidden = true;
+        l.updateAccount(h);
+    }
     tx.commit();
     return id;
 }
@@ -204,7 +284,9 @@ CategoryEdit currentCategory(const Ledger& l, Id id) {
     e.parentId = a.parentId;
     e.type = a.type;
     e.description = a.description;
-    e.taxRelated = categoryMeta(l, id).taxRelated;
+    auto m = categoryMeta(l, id);
+    e.taxRelated = m.taxRelated;
+    e.taxLine = m.taxLine;
     return e;
 }
 
@@ -222,7 +304,8 @@ std::string checkCategoryEdit(const Ledger& l, Id id, const CategoryEdit& e) {
     if (!p) return "Choose where the category belongs.";
     if (p->type != e.type) return "It can't go inside " + p->name + " because that is " + (p->type == AccountType::Income ? "income." : "an expense.");
     if (inSubtree(l, id, parent)) return "A category can't be placed inside itself.";
-    return validateAccountName(l, parent, e.name, id);
+    if (auto why = validateAccountName(l, parent, e.name, id); !why.empty()) return why;
+    return checkTaxLine(e.type, e.taxLine);
 }
 
 void editCategory(Ledger& l, Id id, const CategoryEdit& e) {
@@ -245,7 +328,7 @@ void editCategory(Ledger& l, Id id, const CategoryEdit& e) {
         if (a.type == AccountType::Income)
             for (Id d : l.descendants(id, true)) exec(l, "DELETE FROM budget WHERE account_id=?", d);
     }
-    setCategoryMeta(l, id, CategoryMeta{e.taxRelated});
+    setCategoryMeta(l, id, CategoryMeta{e.taxRelated || !e.taxLine.empty(), e.taxLine});
     tx.commit();
 }
 
@@ -370,6 +453,9 @@ std::string checkMerge(const Ledger& l, Id from, Id into) {
 ReassignResult mergeCategory(Ledger& l, Id from, Id into) {
     if (auto why = checkMerge(l, from, into); !why.empty()) fail(why);
     DbTxn tx(l.db());
+    // the target keeps its own tax mapping; it inherits the source's when it has none
+    CategoryMeta fm = categoryMeta(l, from), tm = categoryMeta(l, into);
+    if (tm.taxLine.empty() && fm.taxRelated) setCategoryMeta(l, into, CategoryMeta{true, fm.taxLine.empty() && tm.taxRelated ? tm.taxLine : fm.taxLine});
     ReassignResult r = reassign(l, from, into);
     removeRows(l, from);
     r.removed = 1;

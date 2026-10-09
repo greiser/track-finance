@@ -9,12 +9,14 @@
 // Every function validates its input and throws std::invalid_argument with a plain-language
 // message. UI code wraps each call in makeSnapshot() (Commands.h), which makes it undoable.
 //
-// Tax relevance is stored per category in the `category_meta` table (created by Ledger).
+// Tax relevance is stored per category in the `category_meta` table (created by Ledger): a
+// "tax related" flag and, optionally, the tax form line the category reports on (TaxLines.h).
 #pragma once
 #include <string>
 #include <vector>
 
 #include "Ledger.h"
+#include "TaxLines.h"
 
 namespace tf {
 
@@ -23,7 +25,8 @@ inline bool isCategoryType(AccountType t) { return t == AccountType::Income || t
 bool isCategory(const Ledger& l, Id id);
 
 struct CategoryMeta {
-    bool taxRelated = false;
+    bool taxRelated = false;  // always true when taxLine is set
+    std::string taxLine;      // TaxLines.h code, "" = no specific line
 };
 CategoryMeta categoryMeta(const Ledger& l, Id id);
 void setCategoryMeta(Ledger& l, Id id, const CategoryMeta& m);
@@ -34,6 +37,10 @@ struct CategorySpec {
     Id parentId = kNoId;                      // kNoId = top level (the type's root)
     std::string description;
     bool taxRelated = false;
+    std::string taxLine;          // TaxLines.h code (implies taxRelated); must fit the type
+    Money monthlyBudget;          // expense only: assigned in every month budgetFrom..budgetTo
+    int budgetFrom = 0, budgetTo = 0;  // yyyymm, inclusive
+    bool hidden = false;          // create it hidden (kept for history, out of pickers)
 };
 // "" when the category can be created, else the reason.
 std::string checkNewCategory(const Ledger& l, const CategorySpec& s);
@@ -52,6 +59,7 @@ struct CategoryEdit {
     AccountType type = AccountType::Expense;
     std::string description;
     bool taxRelated = false;
+    std::string taxLine;
 };
 CategoryEdit currentCategory(const Ledger& l, Id id);
 std::string checkCategoryEdit(const Ledger& l, Id id, const CategoryEdit& e);
@@ -98,5 +106,21 @@ ReassignResult mergeCategory(Ledger& l, Id from, Id into);
 // pickers and the budget (unless money is still in them) but keep their history; showing one
 // also shows its hidden parents.
 void setCategoryHidden(Ledger& l, Id id, bool hidden);
+
+// "" when `code` may be used for a category of type t (empty code always fits), else the reason.
+std::string checkTaxLine(AccountType t, const std::string& code);
+void setCategoryTaxLine(Ledger& l, Id id, const std::string& code);  // "" clears the line (keeps the flag)
+
+// Tax summary: every tax-related category's own postings in [from, to], totalled by tax line in
+// form order (TaxLines.h). Amounts are shown positive for both income and spending. Categories
+// marked tax related without a line come last, in one group with line == nullptr.
+struct TaxLineTotal {
+    const TaxLine* line = nullptr;
+    std::vector<Id> categories;  // display order
+    std::vector<Money> amounts;  // per category, same order
+    Money total;
+    int transactions = 0;
+};
+std::vector<TaxLineTotal> taxSummary(const Ledger& l, Date from, Date to);
 
 }  // namespace tf

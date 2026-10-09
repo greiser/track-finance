@@ -6,6 +6,7 @@
 #include <wx/sizer.h>
 #include <wx/textctrl.h>
 #include <wx/time.h>
+#include <wx/tokenzr.h>
 
 #include <algorithm>
 #include <map>
@@ -57,6 +58,8 @@ struct CatRow {
     wxString name, path, desc;
     tf::AccountType type = tf::AccountType::Expense;
     bool hidden = false, tax = false;
+    wxString taxCode, taxShort, taxLabel, taxHelp;  // tax line (empty: none)
+    int taxMappedBelow = 0;                         // subcategories with a tax line
     int own = 0, uses = 0;          // splits: own, subtree
     tf::Money ytd, month;           // subtree, shown sign
     tf::Money budget;               // subtree budget this month (expenses)
@@ -383,9 +386,13 @@ public:
         for (auto& [k, v] : L.allBudgetAssignments())
             if (k.second == endKey) budget[k.first] += v;
         std::set<tf::Id> taxIds;
+        std::unordered_map<tf::Id, std::string> taxLineOf;
         {
-            auto st = L.db().prepare("SELECT account_id FROM category_meta WHERE tax_related<>0");
-            while (st.step()) taxIds.insert(st.i64(0));
+            auto st = L.db().prepare("SELECT account_id, tax_line FROM category_meta WHERE tax_related<>0 OR tax_line<>''");
+            while (st.step()) {
+                taxIds.insert(st.i64(0));
+                if (!st.isNull(1) && !st.str(1).empty()) taxLineOf[st.i64(0)] = st.str(1);
+            }
         }
 
         summary_ = {};
@@ -404,10 +411,18 @@ public:
             r.type = a.type;
             r.hidden = a.hidden;
             r.tax = taxIds.count(a.id) > 0;
+            if (auto tl = taxLineOf.find(a.id); tl != taxLineOf.end())
+                if (auto* line = tf::findTaxLine(tl->second)) {
+                    r.taxCode = theme::u8(tl->second);
+                    r.taxShort = theme::u8(tf::taxLineShort(*line));
+                    r.taxLabel = theme::u8(tf::taxLineLabel(*line));
+                    r.taxHelp = theme::u8(std::string(line->help));
+                }
             r.series.assign(months.size(), 0);
             for (tf::Id d : L.descendants(a.id, true)) {
                 auto it = own.find(d);
                 if (d != a.id) r.descendantCount++;
+                if (d != a.id && taxLineOf.count(d)) r.taxMappedBelow++;
                 if (budget.count(d)) r.budget += budget[d];
                 if (it == own.end()) continue;
                 auto& o = it->second;
@@ -501,14 +516,14 @@ public:
 private:
     static constexpr int kMarginX = theme::kPadLarge;
     static constexpr int kHeadH = 34;
-    static constexpr int kRowH = 30;
+    static constexpr int kRowH = 28;
     static constexpr int kSectionGap = 8;
     static constexpr int kIndent = 20;
     static constexpr int kBottomPad = 16;
 
     struct Cols {
         wxRect card;
-        int nameL, typeL, descL, descR, lastR, taxC, usedR, ytdR, hideC;
+        int nameL, typeL, descL, descR, taxL, taxR, usedR, ytdR, hideC;
     };
     Cols Columns() const {
         Cols c;
@@ -516,15 +531,16 @@ private:
         c.card = wxRect(kMarginX, 0, w, 0);
         int right = c.card.GetRight() - 14;
         c.hideC = right - 20;
-        c.ytdR = c.hideC - 44;
-        c.usedR = c.ytdR - 116;
-        c.taxC = c.usedR - 92;
-        c.lastR = c.taxC - 30;
-        c.descR = c.lastR - 100;
+        c.ytdR = c.hideC - 40;
+        c.usedR = c.ytdR - 104;
+        c.taxR = c.usedR - 54;
         c.nameL = c.card.x + 14;
-        int flex = c.descR - c.nameL;
-        c.typeL = c.nameL + std::max(170, flex * 46 / 100);
-        c.descL = c.typeL + 92;
+        int flex = c.taxR - c.nameL;
+        c.taxL = c.taxR - std::max(244, flex * 45 / 100);
+        c.typeL = c.taxL - 16 - 80;
+        // descriptions sit after the name, in the name column
+        c.descL = c.typeL;
+        c.descR = c.typeL - 12;
         return c;
     }
 
@@ -560,7 +576,7 @@ private:
     }
     bool Matches(const CatRow& r) const {
         if (filter_.empty()) return true;
-        return r.path.Lower().Contains(filter_) || r.desc.Lower().Contains(filter_);
+        return r.path.Lower().Contains(filter_) || r.desc.Lower().Contains(filter_) || r.taxLabel.Lower().Contains(filter_);
     }
 
     void Rebuild() {
@@ -650,7 +666,8 @@ private:
         s += ", " + plural(r.uses, "transaction", "transactions");
         if (!r.ytd.isZero()) s += wxString::Format(", %d to date %s", summary_.year, theme::money(r.ytd));
         if (r.hasChildren()) s += ", " + plural(r.descendantCount, "subcategory", "subcategories");
-        if (r.tax) s += ", tax related";
+        if (!r.taxLabel.empty()) s += ", tax line " + r.taxLabel;
+        else if (r.tax) s += ", tax related";
         if (r.hidden) s += ", hidden";
         return s;
     }
@@ -850,13 +867,38 @@ private:
         int hy = (kHeadH - dc.GetTextExtent("A").y) / 2;
         dc.DrawText("CATEGORY", cols.nameL, hy);
         dc.DrawText("TYPE", cols.typeL, hy);
-        dc.DrawText("DESCRIPTION", cols.descL, hy);
         auto center = [&](const wxString& s, int cx) { dc.DrawText(s, cx - dc.GetTextExtent(s).x / 2, hy); };
-        center("TAX", cols.taxC);
-        theme::drawTextRight(dc, "LAST USED", cols.lastR, hy);
+        dc.DrawText("TAX LINE", cols.taxL, hy);
         theme::drawTextRight(dc, "USED", cols.usedR, hy);
         theme::drawTextRight(dc, wxString::Format("%d TO DATE", summary_.year), cols.ytdR, hy);
         center("HIDE", cols.hideC);
+    }
+
+    void PaintTaxCell(wxDC& dc, const Cols& cols, const CatRow& r, int y) {
+        auto& c = colors();
+        int w = cols.taxR - cols.taxL;
+        if (!r.taxShort.empty()) {
+            wxString code = r.taxShort.BeforeFirst(L'\x00B7').Strip(wxString::both);
+            wxString title = r.taxShort.AfterFirst(L'\x00B7').Strip(wxString::both);
+            dc.SetFont(theme::font(Font::SmallBold));
+            wxSize cs = dc.GetTextExtent(code);
+            wxRect pill(cols.taxL, y + (kRowH - cs.y - 4) / 2, cs.x + 10, cs.y + 4);
+            theme::fillRoundRect(dc, pill, 4, r.hidden ? c.surfaceAlt : c.warningSoft);
+            dc.SetTextForeground(r.hidden ? c.textFaint : theme::blend(c.warning, c.text, 0.45));
+            dc.DrawText(code, pill.x + 5, pill.y + 2);
+            dc.SetFont(theme::font(Font::Small));
+            dc.SetTextForeground(r.hidden ? c.textFaint : c.textMuted);
+            int tx = pill.GetRight() + 7;
+            theme::drawTextEllipsized(dc, title, tx, y + (kRowH - dc.GetTextExtent("Ag").y) / 2, cols.taxL + w - tx);
+        } else if (r.tax) {
+            dc.SetFont(theme::font(Font::Small));
+            dc.SetTextForeground(r.hidden ? c.textFaint : c.textMuted);
+            dc.DrawText(L"Tax related \x00B7 no line", cols.taxL, y + (kRowH - dc.GetTextExtent("Ag").y) / 2);
+        } else if (r.taxMappedBelow > 0 && collapsed_.count(r.id) && filter_.empty()) {
+            dc.SetFont(theme::font(Font::Small));
+            dc.SetTextForeground(c.textFaint);
+            dc.DrawText(wxString::Format("%d mapped inside", r.taxMappedBelow), cols.taxL, y + (kRowH - dc.GetTextExtent("Ag").y) / 2);
+        }
     }
 
     void PaintRow(wxDC& dc, const Cols& cols, const CatRow& r, int i, int y, bool focused) {
@@ -940,23 +982,13 @@ private:
             dc.DrawCircle(cols.typeL + 4, y + kRowH / 2, 3);
             dc.SetTextForeground(r.hidden ? c.textFaint : c.textMuted);
             dc.DrawText(t, cols.typeL + 14, y + (kRowH - ts.y) / 2);
-            // description
-            if (!r.desc.empty()) {
-                dc.SetTextForeground(r.hidden ? c.textFaint : c.textMuted);
-                theme::drawTextEllipsized(dc, r.desc, cols.descL, y + (kRowH - ts.y) / 2, cols.descR - cols.descL);
+            // description: after the name, when there is room
+            if (!r.desc.empty() && !r.hasChildren() && after + 40 < cols.descR) {
+                dc.SetTextForeground(c.textFaint);
+                theme::drawTextEllipsized(dc, r.desc, after + 4, y + (kRowH - ts.y) / 2, cols.descR - after - 4);
             }
-            // last used
-            dc.SetFont(theme::font(Font::Small));
-            dc.SetTextForeground(r.lastUsed.valid() ? (r.hidden ? c.textFaint : c.textMuted) : c.textFaint);
-            theme::drawTextRight(dc, r.lastUsed.valid() ? theme::date(r.lastUsed) : wxString("never"), cols.lastR, y + (kRowH - ts.y) / 2);
-            // tax
-            if (r.tax) {
-                dc.SetFont(iconFont(9));
-                dc.SetTextForeground(r.hidden ? c.textFaint : c.positive);
-                wxString g(kCheckGlyph);
-                auto gs = dc.GetTextExtent(g);
-                dc.DrawText(g, cols.taxC - gs.x / 2, y + (kRowH - gs.y) / 2);
-            }
+            // tax line: "Sch A 1" in a chip, then the line's title
+            PaintTaxCell(dc, cols, r, y);
         } else {
             dc.SetFont(theme::font(Font::Small));
             dc.SetTextForeground(c.textFaint);
@@ -1054,6 +1086,7 @@ private:
         dc.SetTextForeground(c.textMuted);
         wxString where = r.root() ? wxString(inc ? "All income categories" : "All expense categories")
                                   : (r.depth == 1 ? wxString("Top-level category") : "Subcategory of " + parentName_);
+        if (!r.root()) where += wxString(L"  \x00B7  ") + (r.lastUsed.valid() ? "last used " + theme::date(r.lastUsed) : wxString("never used"));
         theme::drawTextEllipsized(dc, where, x, y, w);
         y += 24;
         // chips
@@ -1068,7 +1101,7 @@ private:
             cx = p.GetRight() + 6;
         };
         chip(inc ? "INCOME" : "EXPENSE", inc ? c.positive : c.accent, inc ? c.positiveSoft : c.accentSoft);
-        if (r.tax) chip("TAX RELATED", theme::blend(c.warning, c.text, 0.3), c.warningSoft);
+        if (r.tax && r.taxLabel.empty()) chip("TAX RELATED", theme::blend(c.warning, c.text, 0.3), c.warningSoft);
         if (r.hidden) chip("HIDDEN", c.textMuted, c.surfaceAlt);
         if (!r.root() && r.uses == 0) chip("UNUSED", c.textMuted, c.surfaceAlt);
         y += 34;
@@ -1084,7 +1117,7 @@ private:
         else stats.push_back({"LAST USED", r.lastUsed.valid() ? theme::date(r.lastUsed) : wxString(L"\x2013"), c.text});
         int colW = w / 2;
         for (size_t k = 0; k < stats.size(); ++k) {
-            int sx = x + static_cast<int>(k % 2) * colW, sy = y + static_cast<int>(k / 2) * 44;
+            int sx = x + static_cast<int>(k % 2) * colW, sy = y + static_cast<int>(k / 2) * 40;
             dc.SetFont(theme::font(Font::SmallBold));
             dc.SetTextForeground(c.textMuted);
             dc.DrawText(stats[k].label, sx, sy);
@@ -1092,13 +1125,13 @@ private:
             dc.SetTextForeground(stats[k].col);
             dc.DrawText(stats[k].value, sx, sy + 16);
         }
-        y += 92;
+        y += 84;
         // 12-month bars
         dc.SetFont(theme::font(Font::SmallBold));
         dc.SetTextForeground(c.textMuted);
         dc.DrawText(inc ? "RECEIVED BY MONTH" : "SPENT BY MONTH", x, y);
         y += 20;
-        int chartH = 64;
+        int chartH = 44;
         int64_t hi = 0;
         for (auto v : r.series) hi = std::max(hi, v);
         size_t n = r.series.size();
@@ -1130,12 +1163,80 @@ private:
             }
         }
         y += chartH + 30;
+        if (!r.root()) {
+            // tax line: form and line, title, what belongs there
+            dc.SetFont(theme::font(Font::SmallBold));
+            dc.SetTextForeground(c.textMuted);
+            dc.DrawText("TAX LINE", x, y);
+            y += 18;
+            if (!r.taxLabel.empty()) {
+                wxString formLine = r.taxLabel.BeforeFirst(':'), title = r.taxLabel.AfterFirst(':').Strip(wxString::both);
+                dc.SetFont(theme::font(Font::BodyBold));
+                dc.SetTextForeground(theme::blend(c.warning, c.text, 0.45));
+                theme::drawTextEllipsized(dc, formLine, x, y, w);
+                y += dc.GetTextExtent("Ag").y + 1;
+                dc.SetFont(theme::font(Font::Body));
+                dc.SetTextForeground(c.text);
+                for (auto& ln : Wrap(dc, title, w, 2)) {
+                    dc.DrawText(ln, x, y);
+                    y += dc.GetTextExtent("Ag").y;
+                }
+                y += 3;
+                dc.SetFont(theme::font(Font::Small));
+                dc.SetTextForeground(c.textMuted);
+                for (auto& ln : Wrap(dc, r.taxHelp, w, 2)) {
+                    dc.DrawText(ln, x, y);
+                    y += dc.GetTextExtent("Ag").y + 1;
+                }
+            } else {
+                dc.SetFont(theme::font(Font::Small));
+                dc.SetTextForeground(c.textMuted);
+                wxString t = r.tax ? wxString("Tax related, no line yet. Edit to pick the form line.")
+                                   : wxString("Not tax related. Edit (F2) to map it to a form line.");
+                for (auto& ln : Wrap(dc, t, w, 2)) {
+                    dc.DrawText(ln, x, y);
+                    y += dc.GetTextExtent("Ag").y + 1;
+                }
+            }
+            y += 10;
+        }
         if (!r.desc.empty()) {
             dc.SetFont(theme::font(Font::Small));
             dc.SetTextForeground(c.textMuted);
             theme::drawTextEllipsized(dc, r.desc, x, y, w);
+            y += 20;
+        }
+        if (y + 4 != height_) {
+            height_ = y + 4;
+            CallAfter([this] {
+                SetMinSize(wxSize(-1, height_));
+                if (GetParent()) GetParent()->SendSizeEvent();
+            });
         }
     }
+    static std::vector<wxString> Wrap(wxDC& dc, const wxString& text, int w, int maxLines) {
+        std::vector<wxString> out;
+        wxString cur;
+        wxStringTokenizer tok(text, " ");
+        while (tok.HasMoreTokens()) {
+            wxString word = tok.GetNextToken();
+            wxString t = cur.empty() ? word : cur + " " + word;
+            if (dc.GetTextExtent(t).x <= w || cur.empty()) cur = t;
+            else {
+                out.push_back(cur);
+                cur = word;
+            }
+        }
+        if (!cur.empty()) out.push_back(cur);
+        if (static_cast<int>(out.size()) > maxLines) {
+            out.resize(maxLines);
+            wxString& last = out.back();
+            while (!last.empty() && dc.GetTextExtent(last + L"\x2026").x > w) last.RemoveLast();
+            last += L"\x2026";
+        }
+        return out;
+    }
+    int height_ = 300;
     bool has_ = false;
     CatRow row_;
     CatSummary sum_;
@@ -1172,7 +1273,7 @@ public:
         info_ = new CategoryDetailInfo(this);
         info_->SetBackgroundColour(colors().surface);
         s->Add(info_, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 2);
-        s->AddSpacer(38);
+        s->AddSpacer(34);
         auto add = [&](const wxString& label, const wxString& acc, const wxString& key) {
             auto* b = new FlatButton(this, label, ButtonStyle::Secondary);
             b->SetAccessibleName(acc);
@@ -1266,7 +1367,9 @@ CategoriesView::CategoriesView(wxWindow* parent, AppContext& ctx) : ViewBase(par
     showHidden_->SetBackgroundColour(colors().appBg);
     showHidden_->SetForegroundColour(colors().text);
     auto* expand = new FlatButton(bar, "Expand all", ButtonStyle::Ghost);
-    auto* collapse = new FlatButton(bar, "Collapse all", ButtonStyle::Ghost);
+    auto* taxes = new FlatButton(bar, "Tax summary", ButtonStyle::Ghost);
+    taxes->SetAccessibleName("Tax summary");
+    taxes->SetToolTip("Tax-related categories totalled by form line (Ctrl+Shift+T)");
     auto* add = new FlatButton(bar, "+ New category", ButtonStyle::Primary);
     add->SetAccessibleName("New category");
     add->SetToolTip("Insert");
@@ -1274,8 +1377,8 @@ CategoriesView::CategoriesView(wxWindow* parent, AppContext& ctx) : ViewBase(par
     bs->Add(scope_, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, 12);
     bs->Add(showHidden_, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, 16);
     bs->AddStretchSpacer(1);
-    bs->Add(expand, 0, wxALIGN_CENTER_VERTICAL);
-    bs->Add(collapse, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, 4);
+    bs->Add(taxes, 0, wxALIGN_CENTER_VERTICAL);
+    bs->Add(expand, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, 4);
     bs->Add(add, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, 12);
     auto* outer = new wxBoxSizer(wxVERTICAL);
     outer->Add(bs, 0, wxEXPAND | wxLEFT | wxRIGHT, theme::kPadLarge);
@@ -1295,8 +1398,16 @@ CategoriesView::CategoriesView(wxWindow* parent, AppContext& ctx) : ViewBase(par
     search_->onLeave = [this] { canvas_->FocusList(); };
     scope_->onChange = [this](int i) { canvas_->SetScope(i); };
     showHidden_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) { canvas_->SetShowHidden(showHidden_->GetValue()); });
-    expand->onClick = [this] { canvas_->ExpandAll(); };
-    collapse->onClick = [this] { canvas_->CollapseAll(); };
+    // one button: Expand all <-> Collapse all
+    expand->onClick = [this, expand] {
+        bool open = expand->LabelText() == "Expand all";
+        if (open) canvas_->ExpandAll();
+        else canvas_->CollapseAll();
+        expand->SetLabelText(open ? "Collapse all" : "Expand all");
+        expand->SetAccessibleName(expand->LabelText());
+        expand->GetParent()->Layout();
+    };
+    taxes->onClick = [this] { catui::ShowTaxSummary(this, ctx_); };
     add->onClick = [this] { canvas_->NewCategory(false); };
     canvas_->onSelect = [this] { OnSelection(); };
     canvas_->onSummary = [this] {
@@ -1337,7 +1448,12 @@ void CategoriesView::FocusList() { canvas_->FocusList(); }
 bool CategoriesView::ApplyState(const wxString& state) {
     if (state.empty() || state == "default") return true;
     if (state == "reference") {
-        // the screenshot state: Food expanded, Groceries selected
+        // the screenshot state: Health expanded, Medical (Schedule A, line 1) selected
+        if (auto* g = ctx_.ledger->findAccount("Expenses:Health:Medical")) canvas_->SelectCategory(g->id);
+        return true;
+    }
+    if (state == "groceries") {
+        // Food expanded, Groceries selected (behind the delete dialog)
         if (auto* g = ctx_.ledger->findAccount("Expenses:Food:Groceries")) canvas_->SelectCategory(g->id);
         return true;
     }

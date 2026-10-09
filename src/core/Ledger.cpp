@@ -130,7 +130,8 @@ CREATE TABLE IF NOT EXISTS budget_category(
   carry_negative INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS category_meta(
   account_id INTEGER PRIMARY KEY REFERENCES accounts(id),
-  tax_related INTEGER NOT NULL DEFAULT 0);
+  tax_related INTEGER NOT NULL DEFAULT 0,
+  tax_line TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS reconciliations(
   id INTEGER PRIMARY KEY,
   account_id INTEGER NOT NULL REFERENCES accounts(id),
@@ -138,6 +139,14 @@ CREATE TABLE IF NOT EXISTS reconciliations(
   statement_balance INTEGER NOT NULL,
   finished_at TEXT NOT NULL);
 )SQL");
+    {
+        // books made before tax lines existed: add the column
+        bool hasTaxLine = false;
+        auto cols = db_.prepare("PRAGMA table_info(category_meta)");
+        while (cols.step())
+            if (cols.str(1) == "tax_line") hasTaxLine = true;
+        if (!hasTaxLine) db_.exec("ALTER TABLE category_meta ADD COLUMN tax_line TEXT NOT NULL DEFAULT ''");
+    }
     if (meta("schema_version").empty()) {
         DbTxn tx(db_);
         setMeta("schema_version", std::to_string(kSchemaVersion));

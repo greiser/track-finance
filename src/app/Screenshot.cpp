@@ -42,17 +42,19 @@ bool resolve(const std::string& view, const std::string& stateOverride, AppConte
         if (view != "account_new")
             if (auto* sav = ctx.ledger->findAccount("Assets:Savings")) r.accountId = sav->id;
     }
-    else if (view == "categories" || view == "category_delete") {
+    else if (view == "categories" || view == "category_delete" || view == "tax_summary") {
         r.view = ViewId::Categories;
-        r.state = "reference";  // Food expanded, Groceries selected
+        // categories: Health expanded, Medical (a Schedule A line) selected;
+        // category_delete: Food expanded, Groceries selected behind the dialog
+        r.state = view == "categories" ? "reference" : "groceries";
     } else if (view == "category_new") {
-        // Pre-step: an expense category "Pets" (in-memory copy only), selected, so the form adds
-        // "Vet" as its subcategory.
+        // Pre-step: an expense category "Side Gig Costs" (in-memory copy only), selected, so the
+        // form adds "Advertising" as its subcategory, mapped to Schedule C line 8.
         r.view = ViewId::Categories;
-        tf::CategorySpec pets;
-        pets.name = "Pets";
-        pets.description = "Food, vet and supplies";
-        if (!ctx.ledger->findAccount("Expenses:Pets")) r.accountId = tf::createCategory(*ctx.ledger, pets);
+        tf::CategorySpec gig;
+        gig.name = "Side Gig Costs";
+        gig.description = "Weekend photography business";
+        if (!ctx.ledger->findAccount("Expenses:Side Gig Costs")) r.accountId = tf::createCategory(*ctx.ledger, gig);
     }
     else if (view == "reconcile") {
         r.view = ViewId::Reconcile;
@@ -246,7 +248,7 @@ void run(MainFrame* frame, AppContext& ctx, const std::string& view, const std::
     frame->NavigateTo(req);  // applies req.state
     frame->Layout();
     auto* t = new ShotTimer(frame, out, exitCode);
-    if (view == "category_new" || view == "category_delete") {
+    if (view == "category_new" || view == "category_delete" || view == "tax_summary") {
         t->pre = [frame, &ctx, view] { return catui::ShowForShot(frame, ctx, view); };
         t->StartOnce(450);
         return;
