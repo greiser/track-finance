@@ -2,12 +2,14 @@
 #pragma once
 #include <map>
 #include <memory>
+#include <vector>
 #include <wx/frame.h>
 #include <wx/simplebook.h>
 
 #include "AppContext.h"
 
 class NavSidebar;
+class wxMenu;
 class ViewBase;
 
 class MainFrame : public wxFrame {
@@ -27,6 +29,7 @@ private:
     void OnOpen();
     void OnNew();
     void OnImport();
+    void RebuildFindMenu();  // saved searches at the bottom of the Find menu
 
     AppContext& ctx_;
     NavSidebar* sidebar_ = nullptr;
@@ -35,4 +38,7 @@ private:
     std::map<ViewId, int> pageIndex_;
     ViewId current_ = ViewId::Budget;
     tf::Id currentAccount_ = tf::kNoId;
+    wxMenu* findMenu_ = nullptr;
+    size_t findFixedItems_ = 0;
+    std::vector<tf::Id> savedIds_;
 };

@@ -1288,7 +1288,7 @@ AccountsView::AccountsView(wxWindow* parent, AppContext& ctx) : ViewBase(parent,
         header_->Layout();
     };
     Bind(wxEVT_CHAR_HOOK, [this](wxKeyEvent& e) {
-        if (e.ControlDown() && (e.GetKeyCode() == 'F' || e.GetKeyCode() == 'f')) { search_->FocusText(); return; }
+        if (e.ControlDown() && !e.ShiftDown() && (e.GetKeyCode() == 'F' || e.GetKeyCode() == 'f')) { search_->FocusText(); return; }
         e.Skip();
     });
 }

@@ -52,6 +52,7 @@ add_library(ledger_core STATIC
   src/core/CategoryOps.cpp
   src/core/TaxLines.cpp
   src/core/Invest.cpp
+  src/core/Find.cpp
 )
 target_include_directories(ledger_core PUBLIC src/core)
 target_link_libraries(ledger_core PUBLIC unofficial::sqlite3::sqlite3)
@@ -85,6 +86,7 @@ set(TF_APP_SOURCES
   src/app/views/NetWorthReport.cpp
   src/app/views/ImportView.cpp
   src/app/views/ReconcileView.cpp
+  src/app/views/FindView.cpp
 )
 add_executable(track-finance WIN32 ${TF_APP_SOURCES} src/app/app.rc src/app/track-finance.manifest)
 target_include_directories(track-finance PRIVATE src/app)
@@ -107,6 +109,7 @@ add_executable(ledger_tests
   tests/test_accounts.cpp
   tests/test_categories.cpp
   tests/test_invest.cpp
+  tests/test_find.cpp
 )
 target_link_libraries(ledger_tests PRIVATE ledger_core Catch2::Catch2WithMain)
 target_compile_definitions(ledger_tests PRIVATE TF_DATA_DIR="${CMAKE_SOURCE_DIR}/data")

@@ -376,6 +376,29 @@ public:
         SetBackgroundStyle(wxBG_STYLE_PAINT);
         SetScrollRate(0, kRowH);
         Bind(wxEVT_PAINT, &RegisterGrid::OnPaint, this);
+        // screen readers (and UI tests) see the transactions as list items, the selected one marked
+        auto* acc = new SimpleAccessible(this);
+        acc->count = [this] { return static_cast<int>(items_.size()); };
+        acc->name = [this](int id) {
+            if (id == 0) return wxString("Transactions");
+            auto& it = items_[id - 1];
+            if (it.kind == Item::Month) return theme::u8(tf::monthKeyLabel(it.monthKey, true)) + wxString::Format(", %d transactions", it.count);
+            auto& r = rows_[it.row];
+            if (it.kind == Item::Child) return wxString("Split line");
+            return theme::date(r.date) + ", " + theme::u8(r.payee) + ", " + theme::moneySigned(r.amount) + ", balance " + theme::money(r.balance);
+        };
+        acc->role = [this](int id) { return id == 0 ? wxROLE_SYSTEM_LIST : wxROLE_SYSTEM_LISTITEM; };
+        acc->state = [this](int id) {
+            long s = 0;
+            if (id >= 1 && id - 1 == sel_) s |= wxACC_STATE_SYSTEM_SELECTED | (HasFocus() ? wxACC_STATE_SYSTEM_FOCUSED : 0);
+            return s;
+        };
+        acc->rect = [this](int id) {
+            auto& cols = view_->Columns();
+            return wxRect(cols.left, (id - 1 - GetViewStart().y) * kRowH, cols.right - cols.left, kRowH);
+        };
+        acc->focusedChild = [this] { return sel_ + 1; };
+        SetAccessible(acc);
         Bind(wxEVT_SIZE, [this](wxSizeEvent& e) { UpdateVirtual(); Refresh(); e.Skip(); });
         Bind(wxEVT_MOTION, [this](wxMouseEvent& e) {
             int r = ItemAt(e.GetPosition());
@@ -474,6 +497,30 @@ public:
     }
 
     int VisibleCount() const { return static_cast<int>(rows_.size()); }
+    // Selects a transaction (jump from Find): opens its month, scrolls it to the middle of the
+    // view. False when the current filter hides it.
+    bool SelectTxn(tf::Id txnId) {
+        int row = -1;
+        for (size_t i = 0; i < rows_.size(); ++i)
+            if (rows_[i].txnId == txnId) { row = static_cast<int>(i); break; }
+        if (row < 0) return false;
+        collapsed_.erase(rows_[row].date.monthKey());
+        Rebuild();
+        sel_ = -1;
+        for (size_t i = 0; i < items_.size(); ++i)
+            if (items_[i].kind == Item::Txn && items_[i].row == row) sel_ = static_cast<int>(i);
+        if (sel_ >= 0) {
+            // centre it once the page is laid out (it may be shown only after this call)
+            CallAfter([this] {
+                if (sel_ < 0) return;
+                int visible = std::max(1, GetClientSize().y / kRowH);
+                Scroll(0, std::max(0, sel_ - visible / 2));
+                Refresh();
+            });
+        }
+        Refresh();
+        return sel_ >= 0;
+    }
     void ScrollTop() { Scroll(0, 0); }
     void ScrollBottom() { Scroll(0, static_cast<int>(items_.size())); }
     // Expands the newest split transaction (screenshot state "split").
@@ -868,7 +915,7 @@ RegisterView::RegisterView(wxWindow* parent, AppContext& ctx) : ViewBase(parent,
         CallAfter([this] { OnSizeChanged(); });
     });
     Bind(wxEVT_CHAR_HOOK, [this](wxKeyEvent& e) {
-        if (e.GetKeyCode() == 'F' && e.ControlDown()) {
+        if (e.GetKeyCode() == 'F' && e.ControlDown() && !e.ShiftDown()) {
             search_->Text()->SetFocus();
             search_->Text()->SelectAll();
             return;
@@ -919,6 +966,16 @@ void RegisterView::Navigate(const NavRequest& req) {
         status_->SetSelection(0);
         Reload();
         grid_->ScrollTop();
+    }
+    if (req.txnId != tf::kNoId) {
+        if (!grid_->SelectTxn(req.txnId)) {
+            // the search box or status filter hides it: show everything, then select it
+            search_->ChangeValue("");
+            status_->SetSelection(0);
+            Refilter();
+            grid_->SelectTxn(req.txnId);
+        }
+        grid_->SetFocus();
     }
 }
 

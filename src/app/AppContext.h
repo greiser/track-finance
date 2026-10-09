@@ -7,12 +7,14 @@
 #include "Commands.h"
 #include "Ledger.h"
 
-enum class ViewId { Accounts, Register, Budget, Reports, Import, Reconcile, Categories, Holdings };
+enum class ViewId { Accounts, Register, Budget, Reports, Import, Reconcile, Categories, Holdings, Find };
 
 struct NavRequest {
     ViewId view = ViewId::Accounts;
     tf::Id accountId = tf::kNoId;   // Register / Reconcile / Holdings target
     wxString state;                 // view-specific state name (see ViewBase::ApplyState)
+    tf::Id txnId = tf::kNoId;       // Register: select this transaction (jump from Find results)
+    tf::Id searchId = tf::kNoId;    // Find: open this saved search
 };
 
 struct AppContext {
