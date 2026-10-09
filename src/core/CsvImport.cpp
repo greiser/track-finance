@@ -70,7 +70,7 @@ uint32_t nextCp(std::string_view s, size_t& i) {
     return cp;
 }
 
-// Lower-case ASCII with accents folded ("Débit" -> "debit", "Empfänger" -> "empfanger").
+// Lower-case ASCII with accents folded ("Debit" with an e acute -> "debit", "Empfaenger" with an a umlaut -> "empfanger").
 std::string fold(std::string_view s) {
     std::string out;
     for (size_t i = 0; i < s.size();) {
