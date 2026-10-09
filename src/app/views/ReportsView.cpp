@@ -1,3 +1,5 @@
+#include "Export.h"
+#include "Reports.h"
 #include "views/ReportsView.h"
 
 #include <wx/dcbuffer.h>
@@ -376,5 +378,13 @@ bool ReportsView::ApplyState(const wxString& state) {
     else if (state == "income_expense") SetKind(Kind::IncomeExpense);
     else if (state == "networth") SetKind(Kind::NetWorth);
     else return false;
+    return true;
+}
+
+bool ReportsView::BuildExportDoc(tf::TableDoc& out) const {
+    tf::ReportKind k = kind_ == Kind::Spending ? tf::ReportKind::ExpenseDonut
+                     : kind_ == Kind::IncomeExpense ? tf::ReportKind::IncomeExpenseChart : tf::ReportKind::NetWorthChart;
+    tf::Date today = ctx_.screenshotMode && ctx_.today.valid() ? ctx_.today : tf::Date::today();
+    out = tf::docFromReport(*ctx_.ledger, tf::buildReport(*ctx_.ledger, tf::defaultReportSpec(k), today));
     return true;
 }

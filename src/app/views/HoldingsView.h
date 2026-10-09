@@ -30,6 +30,7 @@ public:
     void Navigate(const NavRequest& req) override;
     bool ApplyState(const wxString& state) override;
     wxString Title() const override;
+    bool BuildExportDoc(tf::TableDoc& out) const override;
     tf::Id SelectedAccount() const override { return account_; }
     tf::Id AccountId() const { return account_; }
 

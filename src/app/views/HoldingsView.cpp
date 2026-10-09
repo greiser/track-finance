@@ -1,3 +1,5 @@
+#include "Export.h"
+#include "ExportPrint.h"
 #include "HoldingsView.h"
 
 #include <wx/dcbuffer.h>
@@ -762,6 +764,12 @@ HoldingsView::HoldingsView(wxWindow* parent, AppContext& ctx) : ViewBase(parent,
     bs->AddStretchSpacer(1);
     auto* more = new FlatButton(bar, wxString(L"More actions \x25BE"), ButtonStyle::Ghost);
     more->SetAccessibleName("More investment actions");
+    auto* exportBtn = new FlatButton(bar, "Export", ButtonStyle::Ghost);
+    exportBtn->SetAccessibleName("Export the holdings (Ctrl+E)");
+    exportBtn->onClick = [this] {
+        tf::TableDoc d;
+        if (BuildExportDoc(d)) exportui::ExportDoc(this, ctx_, &d);
+    };
     auto* prices = new FlatButton(bar, "Update prices", ButtonStyle::Secondary);
     prices->SetAccessibleName("Update prices (P)");
     auto* div = new FlatButton(bar, "Dividend", ButtonStyle::Secondary);
@@ -789,6 +797,7 @@ HoldingsView::HoldingsView(wxWindow* parent, AppContext& ctx) : ViewBase(parent,
     sell_->onClick = [this] { StartAction(tf::InvAction::Sell); };
     // the toolbar button starts empty: most buys are of something new or chosen by typing
     buy_->onClick = [this] { StartAction(tf::InvAction::Buy, false); };
+    bs->Add(exportBtn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4);
     bs->Add(more, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4);
     bs->Add(prices, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
     bs->Add(div, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
@@ -911,6 +920,13 @@ bool HoldingsView::HandleKey(wxKeyEvent& e) {
         case 'N': StartAction(tf::InvAction::Buy); return true;
         default: return false;
     }
+}
+
+bool HoldingsView::BuildExportDoc(tf::TableDoc& out) const {
+    if (!ctx_.ledger->account(account_)) return false;
+    tf::Date asOf = ctx_.screenshotMode && ctx_.today.valid() ? ctx_.today : tf::Date::today();
+    out = tf::docFromPortfolio(*ctx_.ledger, port_, asOf);
+    return true;
 }
 
 wxString HoldingsView::Title() const {

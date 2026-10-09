@@ -22,7 +22,8 @@ VIEWS = ["accounts", "register", "register_entry", "register_calendar", "budget"
          "find", "find_results", "find_saved", "csv_map", "csv_review",
          "schedules", "schedule_edit", "schedule_due", "register_scheduled",
          "budget_list", "budget_new", "budget_compare",
-         "reports_home", "report_pnl", "report_custom"]
+         "reports_home", "report_pnl", "report_custom",
+         "export", "print_preview", "check_print"]
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 

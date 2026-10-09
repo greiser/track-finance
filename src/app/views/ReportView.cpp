@@ -1,5 +1,8 @@
 #include "views/ReportView.h"
 
+#include "Export.h"
+#include "ExportPrint.h"
+
 #include <wx/checkbox.h>
 #include <wx/dcbuffer.h>
 #include <wx/graphics.h>
@@ -1989,6 +1992,22 @@ ReportView::ReportView(wxWindow* parent, AppContext& ctx) : ViewBase(parent, ctx
         opts->SetLabelText(optionsShown_ ? "Hide options" : "Show options");
         header_->Layout();
     };
+    auto* exportBtn = new FlatButton(header_, L"Export\x2026", ButtonStyle::Ghost);
+    exportBtn->SetAccessibleName("Export (Ctrl+E)");
+    exportBtn->SetToolTip("CSV, PDF or a web page (Ctrl+E)");
+    exportBtn->onClick = [this] {
+        tf::TableDoc d;
+        BuildExportDoc(d);
+        exportui::ExportDoc(this, ctx_, &d);
+    };
+    auto* printBtn = new FlatButton(header_, L"Print\x2026", ButtonStyle::Ghost);
+    printBtn->SetAccessibleName("Print (Ctrl+P)");
+    printBtn->SetToolTip("Print with a preview (Ctrl+P)");
+    printBtn->onClick = [this] {
+        tf::TableDoc d;
+        BuildExportDoc(d);
+        exportui::PrintDoc(this, ctx_, d);
+    };
     auto* saveAs = new FlatButton(header_, L"Save as\x2026", ButtonStyle::Secondary);
     saveAs->SetToolTip("Save these options as a new report (Ctrl+Shift+S)");
     saveAs->onClick = [this] { SaveReportAs(); };
@@ -1998,7 +2017,9 @@ ReportView::ReportView(wxWindow* parent, AppContext& ctx) : ViewBase(parent, ctx
     saveBtn_ = save;
     saveAsBtn_ = saveAs;
     header_->Right()->Add(back, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4);
-    header_->Right()->Add(opts, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 12);
+    header_->Right()->Add(opts, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4);
+    header_->Right()->Add(exportBtn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4);
+    header_->Right()->Add(printBtn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 12);
     header_->Right()->Add(saveAs, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
     header_->Right()->Add(save, 0, wxALIGN_CENTER_VERTICAL);
     s->Add(header_, 0, wxEXPAND);
@@ -2028,6 +2049,15 @@ ReportView::ReportView(wxWindow* parent, AppContext& ctx) : ViewBase(parent, ctx
         }
         e.Skip();
     });
+}
+
+bool ReportView::BuildExportDoc(tf::TableDoc& out) const {
+    out = tf::docFromReport(*ctx_.ledger, table_);
+    if (savedId_ != tf::kNoId) {
+        out.title = savedName_;
+        out.fileStem = tf::safeFileStem(savedName_ + " " + table_.period);
+    }
+    return true;
 }
 
 tf::Date ReportView::Today() const { return ctx_.screenshotMode && ctx_.today.valid() ? ctx_.today : tf::Date::today(); }

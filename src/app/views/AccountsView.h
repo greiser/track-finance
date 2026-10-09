@@ -35,6 +35,7 @@ public:
     tf::Id SelectedAccount() const override;
     bool ApplyState(const wxString& state) override;
     wxString Title() const override { return "Accounts"; }
+    bool BuildExportDoc(tf::TableDoc& out) const override;
 
 private:
     HeaderBar* header_;

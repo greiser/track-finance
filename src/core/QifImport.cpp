@@ -248,7 +248,7 @@ private:
         // Mirror of a transfer already recorded from the other side?
         std::string xname;
         if (r.splits.empty() && isTransfer(lcat, xname)) {
-            Id other = (lower(xname) == lower(nameOf(acct))) ? kNoId : accountFor(xname, "Bank");
+            Id other = (isSelf(xname, acct)) ? kNoId : accountFor(xname, "Bank");
             if (other != kNoId) {
                 auto key = pendKey(other, acct, *date, -amt);
                 auto it = pending.find(key);
@@ -277,7 +277,7 @@ private:
             Split s;
             s.amount = -amt;
             if (isTransfer(lcat, xname)) {
-                if (lower(xname) == lower(nameOf(acct))) {
+                if (isSelf(xname, acct)) {
                     s.accountId = openingBalances();
                 } else {
                     s.accountId = accountFor(xname, "Bank");
@@ -296,7 +296,7 @@ private:
                 s.amount = -a;
                 s.memo = qs.memo;
                 if (isTransfer(qs.category, xname)) {
-                    if (lower(xname) == lower(nameOf(acct))) {
+                    if (isSelf(xname, acct)) {
                         s.accountId = openingBalances();
                     } else {
                         s.accountId = accountFor(xname, "Bank");
@@ -323,6 +323,14 @@ private:
             // i.e. amountOnFrom == amount flowing on acct for that leg == -t.splits[idx].amount.
             pending[pendKey(acct, other, *date, -t.splits[idx].amount)].push_back({t.id, t.splits[idx].id});
         }
+    }
+
+    // "[Checking]" in Checking's own register (an opening balance). Nested accounts are named by
+    // their path below the root ("[Bank:Checking]").
+    bool isSelf(const std::string& xname, Id acct) {
+        if (lower(xname) == lower(nameOf(acct))) return true;
+        auto it = qifAccounts.find(lower(xname));
+        return it != qifAccounts.end() && it->second == acct;
     }
 
     std::string nameOf(Id acct) {

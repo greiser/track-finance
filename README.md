@@ -44,6 +44,17 @@ src/core/            ledger_core: UI-independent static library (no wx)
                      date or count and weekend / US bank holiday moves; schedules with a full template transaction;
                      due computation, enter / skip / postpone, auto-entry since last run, forecasts; loan payments
                      from an amortization table (final payment fix-up)
+  Export.h           TableDoc: one exportable / printable table built from a report, register, find results,
+                     holdings, budget month or the account list; CSV (BOM, raw or formatted numbers) and HTML writers;
+                     whole-book CSV (one row per split) and account list
+  PrintLayout.h      page layout of a TableDoc in points (Helvetica metrics): column widths, scale to fit width,
+                     pagination (headings kept with their rows), header / repeated column header / "Page x of y";
+                     draws onto an abstract Canvas shared by the PDF writer, the printer and the preview
+  Pdf.h              minimal vector PDF writer (standard fonts, WinAnsi text: searchable), no libraries
+  QifExport.h        whole-book QIF that re-imports into a new book with identical balances and splits
+  Checks.h           check printing: "Print" queue, amount in words, next number, payee addresses, styles
+                     (standard 3 per page, voucher with stubs), partial first sheet, alignment offsets, numbering
+                     command (undoable)
   Reports.h          the report set as table models (columns, rows with hierarchy, subtotals, totals, KPIs, chart
                      series, a drill-down behind every figure): balance sheet, income statement, cash flow,
                      transaction report, budget vs actual, portfolio, capital gains, account summary, average daily
@@ -83,6 +94,9 @@ src/app/             track-finance.exe (wxWidgets)
   views/ReportView.*     one report: header (Save / Save as), options panel, KPIs, chart, table with drill-down;
                          the drill-down card, the name card, reportui:: helpers shared with the menu and Reports home
   views/ReportDraw.*     shared report drawing: money / percent text, cards, bars, donut, line, sparklines
+  ExportPrint.*      the Export card (CSV / PDF / HTML of the view, QIF / all splits / account list of the book, live
+                     preview), the Print card (page-accurate preview, printer, page setup; a custom wxPrintout) and
+                     the Print checks card (queue, numbers, styles, alignment, sheet preview, confirm / reprint)
 tests/               Catch2 tests for ledger_core
 tools/               env.bat, build.bat, test.bat, deps.bat, shoot_all.py/.bat
 data/                shared sample dataset (see data/statement_sep.txt)
@@ -207,6 +221,9 @@ track-finance.exe --bench-import <qif> --db <new.db>
 | `report_<kind>`     | any standard report with its standard options, e.g. `report_balance_sheet`, `report_cash_flow`, `report_budget_vs_actual`, `report_portfolio`, `report_capital_gains`, `report_account_summary`, `report_average_balance`, `report_trial_balance`, `report_general_journal`, `report_income_expense_chart`, `report_expense_donut`, `report_net_worth_chart`, `report_transactions`, `report_income_statement` | |
 | `report_drill`      | `report_pnl` with the Groceries figure's 80 transactions open (they add up to 6,067.97) | |
 | `report_save`       | `report_custom` with the Save report card open, named "Food by month" | |
+| `export`            | the Export card over `report_pnl`: CSV selected (6 columns, 53 rows: Total income 93,966.36), the spreadsheet preview, the whole-book formats (QIF, every split, account list) and the prefilled path | |
+| `print_preview`     | the Print card over `report_pnl`: page 1 of 2 at page width (header with the book, title, period, the three KPIs, column header), printer Microsoft Print to PDF, orientation, margins, fit, repeat headers, page numbers | |
+| `check_print`       | Print checks from Checking with two checks marked "Print" (added in memory): 1,234.56 to ACME Plumbing (address on the check) and 87.05 to Pacific Power & Light, numbers 1052-1053, standard style, the sheet preview with the words "One thousand two hundred thirty-four and 56/100" / "Eighty-seven and 05/100" | |
 
 Capture every view:
 
@@ -568,6 +585,53 @@ schedule uses them (a category asks for a replacement), and deleting a schedule 
 | Skip one / change an amount while entering | **1** / type it, Enter: **2** | 2 / - | 3 / - | 3 / 5 |
 | Make a register transaction recurring | right-click, Make recurring..., Enter: **3** | - | Schedule button + dialog | - |
 | Delete a schedule (and undo it) | Delete: **1** (Ctrl+Z restores it) | - | - | 4 |
+
+## Export, print & checks: model and interaction count
+
+**Export** (File > Export... Ctrl+E, or the Export button on every report, register, find results, holdings and the
+budget). One card: the format as tiles (this view: CSV, PDF, web page; the whole book: QIF, every split as CSV, the
+account list), the options of that format (numbers as shown or raw, UTF-8 BOM, split lines; orientation and fit for
+PDF), a live preview (the CSV as a spreadsheet opens it, the PDF's first page, the first QIF lines) and the path,
+prefilled in the last export folder with a name that says what it is ("Income statement Jan - Sep 2026.csv"). Enter
+exports; the status bar says how many rows went where. Every report is a table model (`Reports.h`), so a CSV holds the
+figures and totals exactly as on screen. The register export is oldest first with Payment, Deposit, a signed Amount
+and the running Balance (one row per transaction; split lines optional). PDF: vector, paginated, a header with the
+book, report and period, the KPIs, the column header repeated on every page and "Page x of y".
+
+**QIF** writes every asset and liability account (nested names as `Parent:Child`), every category (I / E), and each
+transaction once in full (splits, transfers as `[Account]`, opening balances as `[Own account]`) plus Quicken's mirror
+record on the other side of a transfer, which the importer pairs and uses for that side's cleared state. Importing it
+into a new book gives identical balances and splits (tested on the fixture). Investment holdings go as their money
+postings (cost), so balances match; share quantities, prices and lots are not part of this QIF.
+
+**Print** (File > Print... Ctrl+P, File > Print Preview, the Print buttons). The Print card is the preview: the real
+pages (page width or whole page, zoom - / +, Page Up / Page Down, Ctrl+wheel), the printer (Windows' list; the last one
+used is preselected), orientation, margins (narrow / normal / wide), scale to fit the page width, repeated column
+headers, page numbers, split lines. Print sends it through the wx print framework with a custom `wxPrintout` that
+draws the same pages as the PDF writer (vector text, not a picture); "System print dialog..." offers copies and page
+ranges; Save as PDF writes the PDF directly. File > Page Setup... is the system dialog (paper size, orientation,
+margins). The options are remembered in the book.
+
+**Checks.** Type `Print` as a payment's number (Quicken's convention). The register then shows **Print checks (n)**;
+File > Print Checks... (Ctrl+K) opens the card: the checks to print (tick or untick), the first check number
+(one more than the account's highest), standard (3 to a Letter sheet) or voucher (1 per page with two stubs listing
+the splits), checks left on a used first sheet (3 / 2 / 1), printer, the payee's address (saved for next time), and
+alignment offsets across / down in inches (saved in the book), with an alignment test page. The preview shows the
+sheet as it will print. After printing (or saving a PDF) one question: did they print correctly? Enter = yes, and the
+checks get their numbers as one undoable step (Ctrl+Z puts `Print` back); or type the first misprinted number and it
+and the ones after stay queued for reprinting.
+
+| Sub-task | Ours | GnuCash 5.17 | Quicken |
+|---|---|---|---|
+| Export the open report to CSV | Ctrl+E (or Export), Enter: **2** | 5 (HTML only) | 5 (Excel) |
+| ... to PDF | Export, PDF tile, Enter: **3** | 2 (no options) | 4 |
+| Export a register to CSV | Ctrl+E, Enter: **2** | 19 (10 at best) | 5 (copy) |
+| Whole book to QIF | Ctrl+E, QIF tile, Enter: **3** (or File > Export Book to QIF, Enter: **3**) | not available | 7 |
+| Print a report to a PDF printer | Ctrl+P, Print, file name, Save: **4** (printer remembered) | 4 (no preview) | 10 |
+| Preview and turn pages | Ctrl+P, Page Down: **2** | not available | 2 |
+| Print the queued checks | Print checks (or Ctrl+K), Print, Enter on "printed correctly": **3** | 13 (one check) | 5 |
+| ... to PDF starting at 2001 | Ctrl+K, type 2001, Save as PDF, name, Save, Enter: **6** | - | - |
+| Align checks | type across / down, Print alignment page: **3** (saved) | 5 (no test page) | 11 |
 
 ## Tests
 

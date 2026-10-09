@@ -53,6 +53,7 @@ public:
     void Navigate(const NavRequest& req) override;
     bool ApplyState(const wxString& state) override;  // "default", "entry", "top", "bottom", "split"
     wxString Title() const override;
+    bool BuildExportDoc(tf::TableDoc& out) const override;
 
     tf::Id AccountId() const { return account_; }
     tf::Id SelectedAccount() const override { return account_; }
@@ -91,6 +92,8 @@ private:
     FlatButton* add_ = nullptr;
     FlatButton* rec_ = nullptr;
     FlatButton* schedBtn_ = nullptr;
+    FlatButton* printChecks_ = nullptr;
+    FlatButton* exportBtn_ = nullptr;
     RegisterSearchBox* search_;
     RegisterColumnHeader* colHeader_;
     RegisterEntryRow* entry_;

@@ -45,6 +45,7 @@ public:
     // report: Dining Out + Groceries, by month, subtotals); also "kind=<key>" opens a standard report
     bool ApplyState(const wxString& state) override;
     wxString Title() const override;
+    bool BuildExportDoc(tf::TableDoc& out) const override;
 
     void OpenKind(tf::ReportKind k);
     void OpenSaved(tf::Id id);

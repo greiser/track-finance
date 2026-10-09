@@ -1,0 +1,382 @@
+#include <catch2/catch_test_macros.hpp>
+
+#include <filesystem>
+#include <map>
+
+#include "Checks.h"
+#include "Export.h"
+#include "Fixture.h"
+#include "Pdf.h"
+#include "PrintLayout.h"
+#include "QifExport.h"
+#include "QifImport.h"
+#include "Reports.h"
+
+using namespace tf;
+
+static const std::string kData = TF_DATA_DIR;
+
+namespace {
+
+const std::string& fixturePath() {
+    static std::string path = [] {
+        auto p = (std::filesystem::temp_directory_path() / "tf_export_fixture.tfdb").string();
+        buildFixture(p, kData);
+        return p;
+    }();
+    return path;
+}
+
+int64_t sql1(const Ledger& l, const std::string& q) {
+    auto st = l.db().prepare(q);
+    st.step();
+    return st.i64(0);
+}
+
+// own raw balance per account full name, zero balances left out
+std::map<std::string, int64_t> balancesByName(const Ledger& l) {
+    std::map<std::string, int64_t> m;
+    auto own = l.allBalances();
+    for (auto& a : l.accounts()) {
+        auto it = own.find(a.id);
+        if (it != own.end() && it->second.cents != 0) m[a.fullName] = it->second.cents;
+    }
+    return m;
+}
+
+template <class M>
+std::string diffMaps(const M& a, const M& b) {
+    std::string o;
+    for (auto& [k, v] : a) {
+        auto it = b.find(k);
+        if (it == b.end() || it->second != v) o += "only/diff in first: " + k + " = " + std::to_string(v) + "\n";
+    }
+    for (auto& [k, v] : b)
+        if (!a.count(k)) o += "only in second: " + k + " = " + std::to_string(v) + "\n";
+    return o;
+}
+
+}  // namespace
+
+TEST_CASE("Amount in words") {
+    CHECK(amountInWords(Money(123456)) == "One thousand two hundred thirty-four and 56/100");
+    CHECK(amountInWords(Money(8705)) == "Eighty-seven and 05/100");
+    CHECK(amountInWords(Money(45)) == "Zero and 45/100");
+    CHECK(amountInWords(Money(0)) == "Zero and 00/100");
+    CHECK(amountInWords(Money(1300)) == "Thirteen and 00/100");
+    CHECK(amountInWords(Money(1900)) == "Nineteen and 00/100");
+    CHECK(amountInWords(Money(1100)) == "Eleven and 00/100");
+    CHECK(amountInWords(Money(30000)) == "Three hundred and 00/100");
+    CHECK(amountInWords(Money(100000)) == "One thousand and 00/100");
+    CHECK(amountInWords(Money(1200000)) == "Twelve thousand and 00/100");
+    CHECK(amountInWords(Money(10000001)) == "One hundred thousand and 01/100");
+    CHECK(amountInWords(Money(100000000)) == "One million and 00/100");
+    CHECK(amountInWords(Money(123456789)) == "One million two hundred thirty-four thousand five hundred sixty-seven and 89/100");
+    CHECK(amountInWords(Money(500000000000)) == "Five billion and 00/100");
+    CHECK(amountInWords(Money(-2000)) == "Twenty and 00/100");
+    CHECK(amountInWords(Money(9999)) == "Ninety-nine and 99/100");
+    CHECK(amountInWords(Money(70000)) == "Seven hundred and 00/100");
+    CHECK(amountInWords(Money(71500)) == "Seven hundred fifteen and 00/100");
+    CHECK(checkFigures(Money(123456)) == "**1,234.56");
+}
+
+TEST_CASE("CSV escaping") {
+    CHECK(csvField("plain") == "plain");
+    CHECK(csvField("a,b") == "\"a,b\"");
+    CHECK(csvField("say \"hi\"") == "\"say \"\"hi\"\"\"");
+    CHECK(csvField("two\nlines") == "\"two\nlines\"");
+    CHECK(csvField("cr\rhere") == "\"cr\rhere\"");
+    CHECK(csvField(" lead") == "\" lead\"");
+    CHECK(csvField("trail ") == "\"trail \"");
+    CHECK(csvField("") == "");
+    CHECK(csvField("a;b", ';') == "\"a;b\"");
+    CHECK(csvField("a,b", ';') == "a,b");
+    CHECK(csvField("Caf\xC3\xA9") == "Caf\xC3\xA9");
+
+    TableDoc d;
+    d.columns = {{"Name"}, {"Amount", "", DocAlign::Right, true}};
+    d.rows.push_back(DocRow{DocRowKind::Detail, 0, {{"Smith, J.", ""}, {"1,234.56", "1234.56"}}});
+    d.rows.push_back(DocRow{DocRowKind::Detail, 1, {{"Child", ""}, {"-5.00", "-5.00"}}});
+    d.rows.push_back(DocRow{DocRowKind::Split, 2, {{"split", ""}, {"1.00", "1.00"}}});
+    CsvOptions o;
+    o.bom = true;
+    auto csv = toCsv(d, o);
+    CHECK(csv.rfind("\xEF\xBB\xBF", 0) == 0);
+    CHECK(csv == "\xEF\xBB\xBFName,Amount\r\n\"Smith, J.\",\"1,234.56\"\r\n\"  Child\",-5.00\r\n\"    split\",1.00\r\n");
+    o.bom = false;
+    o.rawNumbers = true;
+    o.splitRows = false;
+    CHECK(toCsv(d, o) == "Name,Amount\r\n\"Smith, J.\",1234.56\r\nChild,-5.00\r\n");
+}
+
+TEST_CASE("Pagination maths") {
+    // ten rows of 10pt; 35pt on the first page, 50pt on the others
+    std::vector<double> h(10, 10.0);
+    auto p = paginate(h, 35, 50);
+    REQUIRE(p.size() == 3);
+    CHECK(p[0] == std::make_pair(0, 3));
+    CHECK(p[1] == std::make_pair(3, 8));
+    CHECK(p[2] == std::make_pair(8, 10));
+    // exact fit
+    auto q = paginate(std::vector<double>(6, 10.0), 30, 30);
+    REQUIRE(q.size() == 2);
+    CHECK(q[1] == std::make_pair(3, 6));
+    // no rows: one empty page
+    auto e = paginate({}, 100, 100);
+    REQUIRE(e.size() == 1);
+    CHECK(e[0] == std::make_pair(0, 0));
+    // a heading never ends a page
+    std::vector<bool> keep(10, false);
+    keep[2] = true;
+    auto k = paginate(h, 35, 50, keep);
+    CHECK(k[0] == std::make_pair(0, 2));
+    CHECK(k[1].first == 2);
+    // a row taller than a page still gets placed
+    auto t = paginate({10, 200, 10}, 50, 50);
+    REQUIRE(t.size() == 3);
+    CHECK(t[1] == std::make_pair(1, 2));
+    // every row is on exactly one page
+    std::vector<double> mixed;
+    for (int i = 0; i < 237; ++i) mixed.push_back(i % 7 == 0 ? 24 : 16);
+    auto m = paginate(mixed, 500, 620);
+    int covered = 0, prev = 0;
+    for (auto& [a, b] : m) {
+        CHECK(a == prev);
+        CHECK(b > a);
+        double used = 0;
+        for (int i = a; i < b; ++i) used += mixed[static_cast<size_t>(i)];
+        CHECK(used <= (a == 0 ? 500 : 620));
+        covered += b - a;
+        prev = b;
+    }
+    CHECK(covered == 237);
+}
+
+TEST_CASE("Text metrics and fitting") {
+    CHECK(textWidth("0", Face::Regular, 10) == 5.56);
+    CHECK(textWidth("1,234.56", Face::Regular, 10) == (556 * 6 + 278 * 2) / 100.0);
+    CHECK(textWidth("A", Face::Bold, 10) == 7.22);
+    CHECK(toWinAnsi("\xE2\x80\x93 \xE2\x88\x92" "5 Caf\xC3\xA9") == std::string("\x96 -5 Caf\xE9"));
+    auto f = fitText("A long payee name that does not fit", Face::Regular, 10, 60);
+    CHECK(textWidth(f, Face::Regular, 10) <= 60);
+    CHECK(f.size() > 3);
+    CHECK(f.substr(f.size() - 3) == "\xE2\x80\xA6");
+}
+
+TEST_CASE("Report export: CSV totals match the report, PDF holds them as text") {
+    Ledger l(fixturePath());
+    auto spec = defaultReportSpec(ReportKind::IncomeStatement);
+    spec.period = PeriodPreset::Custom;
+    spec.from = Date(20260101);
+    spec.to = Date(20260930);
+    auto t = buildReport(l, spec, Date(20260930));
+    auto d = docFromReport(l, t);
+    CsvOptions o;
+    o.bom = false;
+    auto csv = toCsv(d, o);
+    CHECK(csv.find("Total income,\"93,966.36\"") != std::string::npos);
+    CHECK(csv.find("Net income,\"24,601.23\"") != std::string::npos);
+    o.rawNumbers = true;
+    auto raw = toCsv(d, o);
+    CHECK(raw.find("Net income,24601.23") != std::string::npos);
+    PageSetup ps;
+    auto lay = layoutDoc(d, ps);
+    CHECK(lay.pageCount() >= 1);
+    auto pdf = tableDocPdf(d, ps);
+    CHECK(pdf.rfind("%PDF-1.4", 0) == 0);
+    CHECK(pdf.find("(24,601.23) Tj") != std::string::npos);
+    CHECK(pdf.find("/Count " + std::to_string(lay.pageCount())) != std::string::npos);
+    CHECK(pdf.find("(Page 1 of " + std::to_string(lay.pageCount()) + ") Tj") != std::string::npos);
+    auto html = toHtml(d);
+    CHECK(html.find("24,601.23") != std::string::npos);
+}
+
+TEST_CASE("Register export: one row per transaction, amounts add up to the balance") {
+    Ledger l(fixturePath());
+    auto* chk = l.findAccount("Assets:Checking");
+    REQUIRE(chk);
+    auto d = docFromRegister(l, chk->id);
+    int64_t n = sql1(l, "SELECT COUNT(DISTINCT txn_id) FROM splits WHERE account_id=" + std::to_string(chk->id));
+    CHECK(d.rowCount(DocRowKind::Detail) == n);
+    int64_t sum = 0;
+    for (auto& r : d.rows)
+        if (r.kind == DocRowKind::Detail) sum += Money::parse(r.cells[8].raw)->cents;
+    CHECK(sum == sql1(l, "SELECT SUM(amount) FROM splits WHERE account_id=" + std::to_string(chk->id)));
+    // a long register paginates with the header repeated, every row printed once
+    PageSetup ps;
+    auto lay = layoutDoc(d, ps);
+    CHECK(lay.pageCount() > 3);
+    size_t printed = 0;
+    for (auto& [a, b] : lay.pages) printed += static_cast<size_t>(b - a);
+    CHECK(printed == lay.rows.size());
+    CsvOptions o;
+    o.splitRows = false;
+    auto csv = toCsv(d, o);
+    int lines = 0;
+    for (char ch : csv)
+        if (ch == '\n') ++lines;
+    CHECK(lines == n + 2);  // header + rows + total
+}
+
+TEST_CASE("QIF round trip: a new book gets identical balances and splits") {
+    Ledger src(fixturePath());
+    auto q = exportQif(src);
+    CHECK(q.skipped == 0);
+    CHECK(q.transactions == src.transactionCount());
+    Ledger dst(":memory:");
+    auto r = importQifText(dst, q.text);
+    CHECK(r.warnings.empty());
+    CHECK(r.transactionsCreated == src.transactionCount());
+    CHECK(r.transfersPaired == q.mirrors);
+    CHECK(dst.transactionCount() == src.transactionCount());
+    CHECK(diffMaps(balancesByName(dst), balancesByName(src)) == "");
+    // same splits: (date, account, amount) multiset, and cleared states on register accounts
+    auto splits = [](const Ledger& l) {
+        std::map<std::string, int> m;
+        for (auto& t : l.transactions())
+            for (auto& s : t.splits) {
+                auto* a = l.account(s.accountId);
+                m[std::to_string(t.date.ymd) + "|" + (a ? a->fullName : "") + "|" + std::to_string(s.amount.cents) + "|" + t.payee + "|" + t.num +
+                  "|" + static_cast<char>(s.state)]++;
+            }
+        return m;
+    };
+    CHECK(diffMaps(splits(dst), splits(src)).substr(0, 3000) == "");
+    CHECK(exportQif(dst).accounts == q.accounts);
+}
+
+TEST_CASE("QIF round trip: transfers, multi-split transfers, opening balance, equity, nested accounts") {
+    Ledger l(":memory:");
+    Id chk = l.ensureAccount("Assets:Bank:Checking", AccountType::Asset, AccountKind::Bank);
+    Id sav = l.ensureAccount("Assets:Savings", AccountType::Asset, AccountKind::Bank);
+    Id card = l.ensureAccount("Liabilities:Visa", AccountType::Liability, AccountKind::CreditCard);
+    Id ob = l.ensureAccount("Equity:Opening Balances", AccountType::Equity);
+    Id re = l.ensureAccount("Equity:Retained Earnings", AccountType::Equity);
+    Id sal = l.ensureAccount("Income:Salary", AccountType::Income);
+    Id food = l.ensureAccount("Expenses:Food:Groceries", AccountType::Expense);
+    Id ins1 = l.ensureAccount("Income:Insurance", AccountType::Income);
+    Id ins2 = l.ensureAccount("Expenses:Insurance", AccountType::Expense);
+    auto add = [&](int d, std::string payee, std::vector<std::pair<Id, int64_t>> sp, ClearState st = ClearState::Uncleared) {
+        Transaction t;
+        t.date = Date(d);
+        t.payee = std::move(payee);
+        for (auto& [a, c] : sp) {
+            Split s;
+            s.accountId = a;
+            s.amount = Money(c);
+            s.state = st;
+            t.splits.push_back(s);
+        }
+        l.addTransaction(t);
+    };
+    add(20260101, "Opening Balance", {{chk, 250000}, {ob, -250000}}, ClearState::Reconciled);
+    add(20260102, "Opening", {{sav, 100000}, {re, -100000}});
+    add(20260105, "Paycheck", {{chk, 300000}, {sav, 50000}, {sal, -350000}});
+    add(20260106, "Transfer", {{chk, -20000}, {sav, 20000}}, ClearState::Cleared);
+    add(20260106, "Transfer", {{chk, -20000}, {sav, 20000}});
+    add(20260107, "Store", {{card, -4512}, {food, 4512}});
+    add(20260108, "Payment", {{chk, -4512}, {card, 4512}});
+    add(20260109, "Refund", {{chk, 1000}, {ins1, -1000}});
+    add(20260110, "Premium", {{chk, -9000}, {ins2, 9000}});
+    auto q = exportQif(l);
+    Ledger dst(":memory:");
+    auto r = importQifText(dst, q.text);
+    CHECK(r.warnings.empty());
+    CHECK(dst.transactionCount() == l.transactionCount());
+    CHECK(diffMaps(balancesByName(dst), balancesByName(l)) == "");
+    CHECK(dst.findAccount("Assets:Bank:Checking") != nullptr);
+    CHECK(dst.findAccount("Liabilities:Visa")->kind == AccountKind::CreditCard);
+    CHECK(dst.findAccount("Income:Insurance") != nullptr);
+    CHECK(dst.findAccount("Expenses:Insurance") != nullptr);
+    // the cleared state of a transfer's other side travels in the mirror record
+    auto* dsav = dst.findAccount("Assets:Savings");
+    CHECK(dst.reconciledBalance(dsav->id, true) == l.reconciledBalance(sav, true));
+}
+
+TEST_CASE("Checks: queue, next number, numbering is one undo step, PDF holds the words") {
+    Ledger l(":memory:");
+    Id chk = l.ensureAccount("Assets:Checking", AccountType::Asset, AccountKind::Bank);
+    Id plumb = l.ensureAccount("Expenses:Home:Repairs", AccountType::Expense);
+    Id water = l.ensureAccount("Expenses:Utilities:Water", AccountType::Expense);
+    auto add = [&](const char* num, const char* payee, int64_t cents, Id cat) {
+        Transaction t;
+        t.date = Date(20260930);
+        t.num = num;
+        t.payee = payee;
+        t.splits = {Split{0, 0, chk, Money(-cents)}, Split{0, 0, cat, Money(cents)}};
+        l.addTransaction(t);
+        return t.id;
+    };
+    add("1999", "Earlier", 1000, water);
+    Id a = add("Print", "ACME Plumbing", 123456, plumb);
+    Id b = add(" print ", "City Water", 8705, water);
+    add("Print", "Deposit", -5000, water);  // money in: not a check
+    setPayeeAddress(l, "ACME Plumbing", "1820 Industrial Way\nPortland, OR 97210");
+    auto q = checksToPrint(l, chk);
+    REQUIRE(q.size() == 2);
+    CHECK(q[0].amount == Money(123456));
+    CHECK(q[0].address == "1820 Industrial Way\nPortland, OR 97210");
+    CHECK(q[1].lines.size() == 1);
+    CHECK(nextCheckNumber(l, chk) == 2000);
+    auto acc = accountsWithChecksToPrint(l);
+    REQUIRE(acc.size() == 1);
+    CHECK(acc[0].second == 2);
+
+    CheckSettings s;
+    auto pdf = checksPdf(q, 2001, s, CheckDraw{});
+    CHECK(pdf.find("One thousand two hundred thirty-four and 56/100") != std::string::npos);
+    CHECK(pdf.find("Eighty-seven and 05/100") != std::string::npos);
+    CHECK(pdf.find("/Count 1") != std::string::npos);
+    s.style = CheckStyle::Voucher;
+    CHECK(checksPdf(q, 2001, s, CheckDraw{}).find("/Count 2") != std::string::npos);
+    CHECK(!alignmentPdf(s, CheckDraw{}).empty());
+
+    CommandStack cmds(l);
+    cmds.run(makeNumberChecks({{a, "2001"}, {b, "2002"}}));
+    CHECK(l.transaction(a)->num == "2001");
+    CHECK(l.transaction(b)->num == "2002");
+    CHECK(checksToPrint(l, chk).empty());
+    cmds.undo();
+    CHECK(l.transaction(a)->num == "Print");
+    CHECK(l.transaction(b)->num == " print ");
+    cmds.redo();
+    CHECK(l.transaction(b)->num == "2002");
+}
+
+TEST_CASE("Check pages: partial first sheet, standard and voucher") {
+    CheckSettings s;
+    s.firstPageChecks = 2;
+    auto p = checkPages(5, s);
+    REQUIRE(p.size() == 2);
+    CHECK(p[0] == std::vector<int>{0, 1});
+    CHECK(p[1] == std::vector<int>{2, 3, 4});
+    s.firstPageChecks = 1;
+    CHECK(checkPages(2, s).size() == 2);
+    s.style = CheckStyle::Voucher;
+    CHECK(checkPages(3, s).size() == 3);
+    Ledger l(":memory:");
+    s.offsetX = 0.125;
+    s.offsetY = -0.25;
+    saveCheckSettings(l, s);
+    auto back = loadCheckSettings(l);
+    CHECK(back.style == CheckStyle::Voucher);
+    CHECK(back.firstPageChecks == 1);
+    CHECK(back.offsetX == 0.125);
+    CHECK(back.offsetY == -0.25);
+}
+
+TEST_CASE("Whole-book CSV: one row per split") {
+    Ledger l(fixturePath());
+    CsvOptions o;
+    o.bom = false;
+    auto csv = bookSplitsCsv(l, o);
+    int lines = 0;
+    for (char ch : csv)
+        if (ch == '\n') ++lines;
+    CHECK(lines == bookSplitRowCount(l) + 1);
+    CHECK(csv.find("Assets:Checking") != std::string::npos);
+    auto accts = accountListCsv(l, o);
+    INFO(accts.substr(0, 800));
+    CHECK(accts.find("Assets:Checking,Checking,Asset,Bank,") != std::string::npos);
+    CHECK(accts.find("...4417,\"14,671.28\",No,No") != std::string::npos);
+}
