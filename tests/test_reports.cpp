@@ -454,6 +454,16 @@ TEST_CASE("Report specs round-trip as text; periods resolve") {
     auto unknown = parseReportSpec("kind=balance_sheet\nfuture_option=7\n");
     REQUIRE(unknown);
     CHECK(unknown->kind == ReportKind::BalanceSheet);
+    // A saved spec is read from the book file: impossible dates are dropped, never trusted.
+    auto bad = parseReportSpec("kind=income_statement\nfrom=20261399\nto=20269900\ncompare_date=-5\n");
+    REQUIRE(bad);
+    CHECK_FALSE(bad->from.valid());
+    CHECK_FALSE(bad->to.valid());
+    CHECK_FALSE(bad->compareDate.valid());
+    // Damaged dates that still reach the formatters render as "???" instead of reading past the tables.
+    CHECK(asOfText(Date(20261399)) == "As of ??? 99, 2026");
+    CHECK(Date::daysInMonth(2026, 0) == 31);
+    CHECK(Date::daysInMonth(2026, 13) == 31);
 
     Ledger l(":memory:");
     ReportSpec p;

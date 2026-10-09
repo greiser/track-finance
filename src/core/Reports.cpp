@@ -57,8 +57,11 @@ std::string trim(const std::string& s) {
 }
 const char* kMonthShort[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
 const char* kMonthLong[] = {"January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"};
-std::string mdy(Date d) { return std::string(kMonthShort[d.month() - 1]) + " " + std::to_string(d.day()) + ", " + std::to_string(d.year()); }
-std::string md(Date d) { return std::string(kMonthShort[d.month() - 1]) + " " + std::to_string(d.day()); }
+// Month names for a date, bounds-checked: dates read from a book file may not be real calendar days.
+const char* monthShort(Date d) { int m = d.month(); return m >= 1 && m <= 12 ? kMonthShort[m - 1] : "???"; }
+const char* monthLong(Date d) { int m = d.month(); return m >= 1 && m <= 12 ? kMonthLong[m - 1] : "???"; }
+std::string mdy(Date d) { return std::string(monthShort(d)) + " " + std::to_string(d.day()) + ", " + std::to_string(d.year()); }
+std::string md(Date d) { return std::string(monthShort(d)) + " " + std::to_string(d.day()); }
 const std::string kDash = "\xE2\x80\x93";  // en dash
 }  // namespace
 
@@ -240,9 +243,9 @@ std::string periodText(Date from, Date to) {
     if (!from.valid() || !to.valid()) return "";
     bool fullMonths = from.day() == 1 && to == to.lastOfMonth();
     if (fullMonths && from.year() == to.year()) {
-        if (from.month() == to.month()) return std::string(kMonthLong[from.month() - 1]) + " " + std::to_string(from.year());
+        if (from.month() == to.month()) return std::string(monthLong(from)) + " " + std::to_string(from.year());
         if (from.month() == 1 && to.month() == 12) return std::to_string(from.year());
-        return std::string(kMonthShort[from.month() - 1]) + " " + kDash + " " + kMonthShort[to.month() - 1] + " " + std::to_string(to.year());
+        return std::string(monthShort(from)) + " " + kDash + " " + monthShort(to) + " " + std::to_string(to.year());
     }
     if (from == to) return mdy(from);
     if (from.year() == to.year()) return md(from) + " " + kDash + " " + mdy(to);
@@ -279,6 +282,12 @@ std::string ids(const std::vector<Id>& v) {
     std::string o;
     for (Id i : v) o += (o.empty() ? "" : ",") + std::to_string(i);
     return o;
+}
+// Saved specs come from the book file: a date that is not a real calendar day is dropped (left
+// unset) so later month-name lookups can never index outside the month tables.
+Date specDate(const std::string& v) {
+    auto d = Date::parse(trim(v));
+    return d ? *d : Date();
 }
 std::vector<Id> parseIds(const std::string& s) {
     std::vector<Id> out;
@@ -337,10 +346,10 @@ std::optional<ReportSpec> parseReportSpec(const std::string& text) {
                 s.kind = *kk;
                 haveKind = true;
             } else if (k == "period") s.period = static_cast<PeriodPreset>(clampEnum(static_cast<int>(num()), 0, kPeriodPresetCount - 1));
-            else if (k == "from") s.from = Date(static_cast<int>(num()));
-            else if (k == "to") s.to = Date(static_cast<int>(num()));
+            else if (k == "from") s.from = specDate(v);
+            else if (k == "to") s.to = specDate(v);
             else if (k == "compare") s.compare = static_cast<CompareMode>(clampEnum(static_cast<int>(num()), 0, 3));
-            else if (k == "compare_date") s.compareDate = Date(static_cast<int>(num()));
+            else if (k == "compare_date") s.compareDate = specDate(v);
             else if (k == "columns") s.columns = static_cast<ColumnMode>(clampEnum(static_cast<int>(num()), 0, 2));
             else if (k == "depth") s.depth = std::max(0, static_cast<int>(num()));
             else if (k == "show_zero") s.showZero = num() != 0;
@@ -616,7 +625,7 @@ void buildIncomeStatement(Builder& b) {
             std::string title;
             if (b.s.columns == ColumnMode::Months) {
                 end = std::min(cur.lastOfMonth(), b.to);
-                title = std::string(kMonthShort[cur.month() - 1]) + (cur.year() != b.to.year() ? " " + std::to_string(cur.year() % 100) : "");
+                title = std::string(monthShort(cur)) + (cur.year() != b.to.year() ? " " + std::to_string(cur.year() % 100) : "");
             } else {
                 end = std::min(quarterStart(cur).addMonths(2).lastOfMonth(), b.to);
                 title = "Q" + std::to_string((cur.month() - 1) / 3 + 1) + " " + std::to_string(cur.year());
@@ -1161,7 +1170,7 @@ void buildTransactions(Builder& b) {
             case GroupBy::Month: {
                 char k[16];
                 std::snprintf(k, sizeof k, "%06d", x.date.monthKey());
-                return {k, std::string(kMonthLong[x.date.month() - 1]) + " " + std::to_string(x.date.year())};
+                return {k, std::string(monthLong(x.date)) + " " + std::to_string(x.date.year())};
             }
             case GroupBy::Week: {
                 Date mon = x.date.addDays(-((x.date.weekday() + 6) % 7));
@@ -1339,7 +1348,7 @@ void buildBudgetVsActual(Builder& b) {
     int month = b.to.monthKey();
     Date mFrom = Date(month * 100 + 1), mTo = mFrom.lastOfMonth();
     Date yFrom = Date::fromYMD(mFrom.year(), 1, 1);
-    std::string mLabel = std::string(kMonthLong[mFrom.month() - 1]) + " " + std::to_string(mFrom.year());
+    std::string mLabel = std::string(monthLong(mFrom)) + " " + std::to_string(mFrom.year());
     std::string yLabel = "Year to date (" + periodText(yFrom, mTo) + ")";
     b.t.period = mLabel;
     b.t.subtitle = info ? info->name : "No budget";
@@ -1489,9 +1498,9 @@ void buildBudgetVsActual(Builder& b) {
     }
     char used[64];
     std::snprintf(used, sizeof used, "%.1f%% of the budget used", tot.bm.isZero() ? 0.0 : 100.0 * tot.am.cents / static_cast<double>(tot.bm.cents));
-    b.kpi("Budgeted, " + std::string(kMonthShort[mFrom.month() - 1]), tot.bm, std::to_string(budgeted.size()) + " categories");
-    b.kpi("Spent, " + std::string(kMonthShort[mFrom.month() - 1]), tot.am, used, 0, b.t.rows[b.t.rows.size() - 1].cells[2].drill);
-    b.kpi("Left, " + std::string(kMonthShort[mFrom.month() - 1]), tot.bm - tot.am, (tot.bm - tot.am).cents >= 0 ? "under budget" : "over budget",
+    b.kpi("Budgeted, " + std::string(monthShort(mFrom)), tot.bm, std::to_string(budgeted.size()) + " categories");
+    b.kpi("Spent, " + std::string(monthShort(mFrom)), tot.am, used, 0, b.t.rows[b.t.rows.size() - 1].cells[2].drill);
+    b.kpi("Left, " + std::string(monthShort(mFrom)), tot.bm - tot.am, (tot.bm - tot.am).cents >= 0 ? "under budget" : "over budget",
           (tot.bm - tot.am).cents >= 0 ? 1 : -1);
     b.kpi("Left, year to date", tot.by - tot.ay, "budgeted " + tot.by.format(), (tot.by - tot.ay).cents >= 0 ? 1 : -1);
 }
@@ -2011,7 +2020,7 @@ std::vector<std::pair<Date, Date>> monthsOf(Date from, Date to) {
     return v;
 }
 std::string monthLabel(Date d, bool withYear) {
-    return std::string(kMonthShort[d.month() - 1]) + (withYear ? " " + std::to_string(d.year()) : "");
+    return std::string(monthShort(d)) + (withYear ? " " + std::to_string(d.year()) : "");
 }
 
 void buildIncomeExpenseChart(Builder& b) {
