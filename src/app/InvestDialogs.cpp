@@ -12,6 +12,7 @@
 #include <cmath>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <stdexcept>
@@ -37,6 +38,9 @@ const wxString kSep = wxString(L" \x203A ");
 wxString qtyText(int64_t q) { return theme::u8(tf::formatQty(q)); }
 wxString priceText(int64_t p) { return theme::u8(tf::formatPrice(p)); }
 tf::Date todayOf(const AppContext& ctx) { return ctx.today.valid() ? ctx.today : tf::Date::today(); }
+// Where a date field starts: the date last saved in an investment form this session (entering a
+// statement's worth of trades keeps one date), else today.
+tf::Date startDate(const AppContext& ctx) { return ctx.lastInvDate.valid() ? ctx.lastInvDate : todayOf(ctx); }
 
 wxString pathLabel(const std::string& full) {
     wxString s = theme::u8(full);
@@ -49,6 +53,51 @@ tf::Date parseDate(const wxString& s) {
     if (!d || !d->valid() || d->month() < 1 || d->month() > 12 || d->day() < 1 || d->day() > tf::Date::daysInMonth(d->year(), d->month()))
         return tf::Date();
     return *d;
+}
+
+// A note beside a field that never widens the form: it keeps `reserve` pixels whatever it says
+// (plus what its row leaves over) and ends in "..." when its text is longer.
+wxStaticText* fixedNote(wxWindow* parent, const wxColour& colour, const wxFont& font, int reserve) {
+    auto* s = new wxStaticText(parent, wxID_ANY, wxString(), wxDefaultPosition, wxDefaultSize, wxST_ELLIPSIZE_END | wxST_NO_AUTORESIZE);
+    s->SetFont(font);
+    s->SetForegroundColour(colour);
+    s->SetMinSize(wxSize(reserve, s->GetTextExtent("Ag").y));
+    return s;
+}
+int textWidth(wxWindow* w, const wxFont& font, std::initializer_list<wxString> texts) {
+    wxClientDC dc(w);
+    dc.SetFont(font);
+    int m = 0;
+    for (auto& t : texts) m = std::max(m, dc.GetTextExtent(t).x);
+    return m;
+}
+
+const wxString kTransferIn = "Cash in, from another account", kTransferOut = "Cash out, to another account";
+const wxString kSharesIn = "Add shares you already own (no cash)", kSharesOut = "Remove shares (no cash)";
+const wxString kAmountNoteAdd = wxString(L"what you paid in total (empty: shares \x00D7 price)");
+
+// "the VTI dividend of 30.00 on 10/06/2026", or "2 dividends (VTI dividend 30.00 on 10/06/2026, ...)"
+wxString orphanText(const std::vector<tf::OrphanedIncome>& v) {
+    if (v.empty()) return {};
+    auto kind = [](const tf::OrphanedIncome& o) { return o.action == tf::InvAction::Reinvest ? wxString("reinvested dividend") : wxString("dividend"); };
+    if (v.size() == 1)
+        return "the " + theme::u8(v[0].symbol) + " " + kind(v[0]) + " of " + theme::money(v[0].amount) + " on " + theme::date(v[0].date);
+    wxString s;
+    size_t shown = std::min<size_t>(v.size(), 4);
+    for (size_t i = 0; i < shown; ++i)
+        s += (i ? ", " : "") + theme::u8(v[i].symbol) + " " + kind(v[i]) + " " + theme::money(v[i].amount) + " on " + theme::date(v[i].date);
+    if (v.size() > shown) s += wxString::Format(" and %zu more", v.size() - shown);
+    return wxString::Format("%zu dividends (", v.size()) + s + ")";
+}
+
+// The symbols in `v`, "VTI" or "VTI and BND".
+wxString orphanSymbols(const std::vector<tf::OrphanedIncome>& v) {
+    std::vector<std::string> syms;
+    for (auto& o : v)
+        if (std::find(syms.begin(), syms.end(), o.symbol) == syms.end()) syms.push_back(o.symbol);
+    wxString s;
+    for (size_t i = 0; i < syms.size(); ++i) s += (i ? (i + 1 == syms.size() ? " and " : ", ") : "") + theme::u8(syms[i]);
+    return s;
 }
 
 void status(AppContext& ctx, const wxString& s) {
@@ -374,7 +423,8 @@ public:
         // direction (transfer in/out, add/remove shares)
         dirLabel_ = label("&Direction");
         dir_ = new PickerBox(B, "Direction");
-        dir_->SetMinSize(wxSize(220, 36));
+        // as wide as its longest label (text padding + chevron), so none is cut off
+        dir_->SetMinSize(wxSize(std::max(220, textWidth(dir_, theme::font(Font::Body), {kTransferIn, kTransferOut, kSharesIn, kSharesOut}) + 12 + 34 + 6), 36));
         grid->Add(dir_, 0);
 
         // security
@@ -383,8 +433,9 @@ public:
         auto* secRow = new wxBoxSizer(wxHORIZONTAL);
         symbol_ = field(B->AddText({}, 0, "Symbol, e.g. AAPL"), 132);
         secRow->Add(symbol_, 0, wxALL, FormPanel::kFieldPad);
-        secNote_ = B->AddNote({}, c.textMuted);
-        secNote_->SetFont(theme::font(Font::Body));
+        // the security's name, type and shares held: whatever room the row leaves (the form keeps
+        // its width while a symbol is typed)
+        secNote_ = fixedNote(B, c.textMuted, theme::font(Font::Body), 40);
         secRow->Add(secNote_, 1, wxALIGN_CENTER_VERTICAL | wxLEFT, 8);
         secCol->Add(secRow, 0, wxEXPAND);
         newRow_ = new wxBoxSizer(wxHORIZONTAL);
@@ -416,8 +467,8 @@ public:
         price_ = field(B->AddText({}, wxTE_RIGHT, "0.00"), 112);
         price_->SetName("Price per share");
         spRow->Add(price_, 0, wxALL, FormPanel::kFieldPad);
-        priceNote_ = B->AddNote({}, c.textMuted);
-        spRow->Add(priceNote_, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, 6);
+        priceNote_ = fixedNote(B, c.textMuted, theme::font(Font::Small), textWidth(B, theme::font(Font::Small), {"last 99,999.99 on 12/31/2026"}));
+        spRow->Add(priceNote_, 1, wxALIGN_CENTER_VERTICAL | wxLEFT, 6);
         grid->Add(spRow, 1, wxEXPAND);
 
         // amount (dividend, interest, fee, transfer, reinvest, add-shares basis)
@@ -425,8 +476,9 @@ public:
         auto* amRow = new wxBoxSizer(wxHORIZONTAL);
         amount_ = field(B->AddText({}, wxTE_RIGHT, "0.00"), 132);
         amRow->Add(amount_, 0, wxALL, FormPanel::kFieldPad);
-        amountNote_ = B->AddNote({}, c.textMuted);
-        amRow->Add(amountNote_, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, 6);
+        amountNote_ = fixedNote(B, c.textMuted, theme::font(Font::Small),
+                                textWidth(B, theme::font(Font::Small), {kAmountNoteAdd, "reinvested in new shares", "paid into cash"}));
+        amRow->Add(amountNote_, 1, wxALIGN_CENTER_VERTICAL | wxLEFT, 6);
         grid->Add(amRow, 1, wxEXPAND);
 
         // commission
@@ -434,8 +486,9 @@ public:
         auto* cmRow = new wxBoxSizer(wxHORIZONTAL);
         comm_ = field(B->AddText({}, wxTE_RIGHT, "0.00"), 112);
         cmRow->Add(comm_, 0, wxALL, FormPanel::kFieldPad);
-        commNote_ = B->AddNote({}, c.textMuted);
-        cmRow->Add(commNote_, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, 6);
+        commNote_ = fixedNote(B, c.textMuted, theme::font(Font::Small),
+                              textWidth(B, theme::font(Font::Small), {"added to the cost basis", "deducted from the proceeds"}));
+        cmRow->Add(commNote_, 1, wxALIGN_CENTER_VERTICAL | wxLEFT, 6);
         grid->Add(cmRow, 1, wxEXPAND);
 
         // split ratio
@@ -463,7 +516,7 @@ public:
         // date
         label("&Date");
         auto* dtRow = new wxBoxSizer(wxHORIZONTAL);
-        date_ = field(B->AddText(theme::date(todayOf(ctx_)), 0, "mm/dd/yyyy"), 112);
+        date_ = field(B->AddText(theme::date(startDate(ctx_)), 0, "mm/dd/yyyy"), 112);
         dtRow->Add(date_, 0, wxALL, FormPanel::kFieldPad);
         grid->Add(dtRow, 1, wxEXPAND);
 
@@ -479,6 +532,10 @@ public:
         msg_->Hide();
         left->AddSpacer(14);
         left->Add(msg_, 0, wxEXPAND | wxLEFT | wxRIGHT, FormPanel::kFieldPad + 4);
+        // every row is still shown: the widest of them fixes the column, so neither typing a symbol
+        // nor switching the action changes the form's width (notes are fixed width, see fixedNote)
+        leftW_ = std::max(kCardW - 56 - kSummaryW - 26, grid->CalcMin().x);
+        left->SetMinSize(wxSize(leftW_, -1));
         cols->Add(left, 1, wxEXPAND);
         summary_ = new SummaryPanel(B);
         cols->Add(summary_, 0, wxEXPAND | wxLEFT, 26);
@@ -578,6 +635,7 @@ public:
     }
 
     bool DeleteRequested() const { return deleteRequested_; }
+    tf::Id Saved() const { return saved_; }
     wxString Done() const { return done_; }
 
     // screenshot: fill fields directly
@@ -613,9 +671,8 @@ private:
 
     void SetDirectionItems(tf::InvAction a) {
         Tab t = tabOf(a);
-        if (t == Tab::Transfer) dir_->SetItems({"Cash in, from another account", "Cash out, to another account"}, a == tf::InvAction::TransferOut ? 1 : 0);
-        else if (t == Tab::Shares)
-            dir_->SetItems({"Add shares you already own (no cash)", "Remove shares (no cash)"}, a == tf::InvAction::RemoveShares ? 1 : 0);
+        if (t == Tab::Transfer) dir_->SetItems({kTransferIn, kTransferOut}, a == tf::InvAction::TransferOut ? 1 : 0);
+        else if (t == Tab::Shares) dir_->SetItems({kSharesIn, kSharesOut}, a == tf::InvAction::RemoveShares ? 1 : 0);
         else dir_->SetItems({}, -1);
     }
 
@@ -667,7 +724,7 @@ private:
         amount_->Show(amount);
         amountNote_->Show(amount);
         amountLabel_->SetLabel(a == tf::InvAction::AddShares ? "Cost &basis" : a == tf::InvAction::Reinvest ? "Divide&nd" : "A&mount");
-        amountNote_->SetLabel(a == tf::InvAction::AddShares ? wxString(L"what you paid in total (empty: shares \x00D7 price)")
+        amountNote_->SetLabel(a == tf::InvAction::AddShares ? kAmountNoteAdd
                               : a == tf::InvAction::Reinvest ? wxString("reinvested in new shares")
                               : a == tf::InvAction::Dividend ? wxString("paid into cash")
                                                              : wxString());
@@ -719,7 +776,6 @@ private:
         newRow_->ShowItems(isNew && canCreate);
         wxString note;
         if (sec) {
-            note = theme::u8(sec->name) + wxString(L"  \x00B7  ") + theme::u8(tf::securityTypeName(sec->type));
             int64_t held = 0;
             if (auto h = tf::findHoldingAccount(L, acct_, sec->id)) {
                 auto st = L.db().prepare("SELECT COALESCE(SUM(quantity),0) FROM splits WHERE account_id=?");
@@ -727,7 +783,8 @@ private:
                 st.step();
                 held = st.i64(0);
             }
-            note += wxString(L"  \x00B7  ") + (held ? qtyText(held) + " held" : wxString("none held"));
+            note = FitSecurityNote(theme::u8(sec->name), theme::u8(tf::securityTypeName(sec->type)),
+                                   held ? qtyText(held) + " held" : wxString("none held"));
             auto lp = tf::latestPrice(L, sec->id);
             if (prefill && lp && !priceTouched_ && (a == tf::InvAction::Buy || a == tf::InvAction::Sell || a == tf::InvAction::Reinvest)) {
                 filling_ = true;
@@ -754,6 +811,21 @@ private:
         secNote_->SetLabel(note);
         Body()->Layout();
         if (IsShown()) Refit();
+    }
+
+    // "Name, Type, 10 held" (dot-separated) in the room beside the symbol (the form does not
+    // widen): the type goes first, then the name is shortened; the shares held always show.
+    wxString FitSecurityNote(const wxString& name, const wxString& type, const wxString& held) const {
+        const wxString dot(L"  \x00B7  ");
+        int room = secNote_->GetSize().x;
+        if (room < 60) room = leftW_ - (kLabelW + 12) - (symbol_->GetMinSize().x + 2 * FormPanel::kFieldPad) - 8;
+        wxClientDC dc(secNote_);
+        dc.SetFont(secNote_->GetFont());
+        wxString full = name + dot + type + dot + held;
+        if (dc.GetTextExtent(full).x <= room) return full;
+        wxString tail = dot + held;
+        if (dc.GetTextExtent(name + tail).x <= room) return name + tail;
+        return wxControl::Ellipsize(name, dc, wxELLIPSIZE_END, std::max(20, room - dc.GetTextExtent(tail).x)) + tail;
     }
 
     struct Gathered {
@@ -891,6 +963,17 @@ private:
             if (msg.empty()) {
                 ok = true;
                 if (!p.warning.empty()) { msg = theme::u8(p.warning); warn = true; }
+                // an edit that takes away the shares behind a later dividend: allowed (the books
+                // balance), but said first
+                if (edit_) {
+                    auto orphans = tf::incomeOrphanedBy(L, g.t);
+                    if (!orphans.empty()) {
+                        wxString o = "This leaves " + orphanText(orphans) + " with no " + orphanSymbols(orphans) +
+                                     " shares held on " + (orphans.size() == 1 ? "its date" : "their dates") + ".";
+                        msg = msg.empty() ? o : msg + "\n" + o;
+                        warn = true;
+                    }
+                }
             }
         }
         for (wxTextCtrl* t : {shares_, price_, amount_, comm_, num_, den_, date_}) Body()->SetError(t, false);
@@ -898,7 +981,7 @@ private:
         if (g.errField) Body()->SetError(g.errField, true);
         msg_->SetLabel(hide ? wxString() : (warn ? wxString(L"\x26A0  ") : wxString()) + msg);
         msg_->SetForegroundColour(warn ? theme::blend(c.warning, c.text, 0.3) : c.negative);
-        msg_->Wrap(kCardW - 56 - kSummaryW - 26 - 2 * (FormPanel::kFieldPad + 4));
+        msg_->Wrap(leftW_ - 2 * (FormPanel::kFieldPad + 4));
         msg_->Show(!hide && !msg.empty());
         BuildSummary(g, p, ok || (p.ok() && g.parseError.empty()));
         primary_->SetLabelText(warn ? verb_ + " anyway" : verb_);
@@ -925,6 +1008,14 @@ private:
         };
         auto sharesLine = [&] {
             s.push_back({sym + " shares", qtyText(p.sharesBefore) + wxString(L"  \x2192  ") + qtyText(p.sharesAfter)});
+        };
+        // A sale splits a lot's cost by shares, rounded to the cent, so the basis sold and the basis
+        // left can differ by a cent (752.48 sold, 752.47 left of 1,504.95): show what stays, which
+        // is what the holdings table will say.
+        auto basisLine = [&] {
+            tf::Money held;
+            for (auto& l : p.lotsAvailable) held += l.cost;
+            s.push_back({sym + " cost basis", theme::money(held) + wxString(L"  \x2192  ") + theme::money(held - p.basis)});
         };
         if (!valid) {
             s.push_back({"Fill in the form to see what will be recorded.", "", "", SumLine::Muted});
@@ -958,6 +1049,7 @@ private:
                 s.push_back({"", "", "", SumLine::Rule});
                 cashLine();
                 sharesLine();
+                basisLine();
                 break;
             }
             case tf::InvAction::Dividend:
@@ -1004,6 +1096,7 @@ private:
                 s.push_back({"Cost basis, FIFO", theme::money(p.basis), "no cash moves", SumLine::Bold});
                 s.push_back({"", "", "", SumLine::Rule});
                 sharesLine();
+                basisLine();
                 break;
             case tf::InvAction::Split:
                 s.push_back({wxString::Format("%lld-for-%lld split", static_cast<long long>(t.splitNum), static_cast<long long>(t.splitDen)), ""});
@@ -1026,12 +1119,13 @@ private:
         wxString sym = g.isNewSecurity ? theme::u8(g.newSec.symbol) : wxString();
         if (auto sec = tf::security(*ctx_.ledger, g.t.securityId)) sym = theme::u8(sec->symbol);
         std::string label = edit ? "Edit Investment Transaction" : std::string(tf::invActionName(g.t.action)) + (sym.empty() ? "" : " " + theme::s8(sym));
-        bool ok = runOp(this, ctx_, label, [g, edit](tf::Ledger& l) {
+        auto savedId = std::make_shared<tf::Id>(edit_);
+        bool ok = runOp(this, ctx_, label, [g, edit, savedId](tf::Ledger& l) {
             tf::InvTxn t = g.t;
             t.newSymbol.clear();
             if (g.isNewSecurity) t.securityId = tf::createSecurity(l, g.newSec);
             if (edit) tf::editInvTxn(l, t, true);
-            else tf::recordInvTxn(l, t, true);
+            else *savedId = tf::recordInvTxn(l, t, true);
         }, &err);
         if (!ok) {
             msg_->SetLabel(err);
@@ -1041,6 +1135,7 @@ private:
             Refit();
             return;
         }
+        saved_ = *savedId;
         const auto& t = g.t;
         switch (t.action) {
             case tf::InvAction::Buy:
@@ -1053,6 +1148,7 @@ private:
             default: done_ = theme::u8(p.description) + " recorded."; break;
         }
         if (edit) done_ = "Saved " + theme::u8(p.description) + ".";
+        ctx_.lastInvDate = t.date;
         status(ctx_, done_ + "  Ctrl+Z undoes this.");
         Accept();
     }
@@ -1073,10 +1169,34 @@ private:
     std::vector<wxString> otherLabels_;
     std::vector<tf::Id> lotIds_;
     tf::Id lotWanted_ = tf::kNoId;
+    tf::Id saved_ = tf::kNoId;
+    int leftW_ = 0;
     wxString verb_ = "Buy", lastLookup_, done_;
     bool priceTouched_ = false, filling_ = false, showAll_ = false, deleteRequested_ = false;
     tf::InvPreview preview_;
     Gathered gathered_;
+};
+
+// ---------------------------------------------------------------- confirmation
+
+// "Delete this buy?" with the dividends it would leave without shares; Enter confirms.
+class ConfirmCard : public ModalCard {
+public:
+    ConfirmCard(wxWindow* parent, const wxString& title, const wxString& subtitle, const wxString& text, const wxString& verb)
+        : ModalCard(parent, title, subtitle, 600) {
+        auto* B = Body();
+        auto* t = B->AddLabel(text);
+        t->Wrap(600 - 56);
+        Content()->Add(t, 0, wxEXPAND | wxBOTTOM, 4);
+        auto* cancel = new FlatButton(B, "Cancel", ButtonStyle::Secondary);
+        auto* ok = new FlatButton(B, verb, ButtonStyle::Danger);
+        cancel->onClick = [this] { Cancel(); };
+        ok->onClick = [this] { Accept(); };
+        FooterRight()->Add(cancel, 0);
+        FooterRight()->Add(ok, 0, wxLEFT, 8);
+        onAccept = [this] { Accept(); };
+        initialFocus = ok;
+    }
 };
 
 // ---------------------------------------------------------------- prices
@@ -1094,7 +1214,7 @@ public:
                                         "Type the prices that changed; empty ones stay as they are.");
         auto* top = new wxBoxSizer(wxHORIZONTAL);
         top->Add(B->AddLabel("Prices as of &date"), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 12);
-        date_ = B->AddText(theme::date(todayOf(ctx_)), 0, "mm/dd/yyyy");
+        date_ = B->AddText(theme::date(startDate(ctx_)), 0, "mm/dd/yyyy");
         date_->SetMinSize(wxSize(112, -1));
         top->Add(date_, 0, wxALL, FormPanel::kFieldPad);
         Content()->Add(top, 0, wxBOTTOM, 10);
@@ -1162,6 +1282,7 @@ private:
                 for (auto& [s, p] : set) tf::setPrice(l, s, d, p);
             }, &err))
             return Fail(err, nullptr);
+        ctx_.lastInvDate = d;
         status(ctx_, "Prices on " + theme::date(d) + ": " + names + ".  Ctrl+Z undoes this.");
         Accept();
     }
@@ -1232,7 +1353,7 @@ public:
         Content()->Add(prices_, 0, wxEXPAND);
         auto* addRow = new wxBoxSizer(wxHORIZONTAL);
         addRow->Add(B->AddLabel("Add a price: &date"), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
-        pdate_ = B->AddText(theme::date(todayOf(ctx_)), 0, "mm/dd/yyyy");
+        pdate_ = B->AddText(theme::date(startDate(ctx_)), 0, "mm/dd/yyyy");
         pdate_->SetMinSize(wxSize(104, -1));
         addRow->Add(pdate_, 0, wxALL, FormPanel::kFieldPad);
         addRow->Add(B->AddLabel("&price"), 0, wxALIGN_CENTER_VERTICAL | wxLEFT | wxRIGHT, 8);
@@ -1300,6 +1421,7 @@ private:
         history_.push_back({d, *p, true, tf::kNoId});
         std::stable_sort(history_.begin(), history_.end(), [](auto& a, auto& b) { return a.date != b.date ? a.date > b.date : a.manual > b.manual; });
         added_[d.ymd] = *p;
+        lastAdded_ = d;
         removed_.erase(d.ymd);
         pval_->Clear();
         Fill();
@@ -1334,6 +1456,7 @@ private:
                 for (auto& [d, p] : added) tf::setPrice(l, id, tf::Date(d), p);
             }, &err))
             return Fail(err);
+        if (lastAdded_.valid() && added_.count(lastAdded_.ymd)) ctx_.lastInvDate = lastAdded_;
         status(ctx_, "Saved " + theme::u8(s.symbol) + ".  Ctrl+Z undoes this.");
         Accept();
     }
@@ -1352,11 +1475,13 @@ private:
     std::vector<tf::PricePoint> history_;
     std::map<int, int64_t> added_;
     std::set<int> removed_;
+    tf::Date lastAdded_;
 };
 
 }  // namespace
 
-bool NewTransaction(wxWindow* parent, AppContext& ctx, tf::Id account, tf::InvAction action, tf::Id securityId) {
+bool NewTransaction(wxWindow* parent, AppContext& ctx, tf::Id account, tf::InvAction action, tf::Id securityId, tf::Id* saved) {
+    if (saved) *saved = tf::kNoId;
     auto* a = ctx.ledger->account(account);
     if (!a || !tf::isInvestmentAccount(*a)) return false;
     if (a->hidden) {
@@ -1365,7 +1490,9 @@ bool NewTransaction(wxWindow* parent, AppContext& ctx, tf::Id account, tf::InvAc
         return false;
     }
     InvTxnDialog dlg(parent, ctx, account, action, securityId, tf::kNoId);
-    return dlg.RunModal() == wxID_OK;
+    bool ok = dlg.RunModal() == wxID_OK;
+    if (ok && saved) *saved = dlg.Saved();
+    return ok;
 }
 
 bool EditTransaction(wxWindow* parent, AppContext& ctx, tf::Id account, tf::Id txnId) {
@@ -1387,6 +1514,22 @@ bool DeleteTransaction(wxWindow* parent, AppContext& ctx, tf::Id account, tf::Id
     wxString what;
     for (auto& r : rows)
         if (r.txnId == txnId) what = theme::u8(r.description) + " on " + theme::date(r.date);
+    // Taking away the shares behind a later dividend is allowed (the books still balance) but is
+    // usually a mistake: name them and ask. A deletion that is refused anyway skips the question.
+    if (tf::deleteInvTxnRefusal(*ctx.ledger, txnId).empty()) {
+        auto orphans = tf::incomeOrphanedByDelete(*ctx.ledger, txnId);
+        if (!orphans.empty()) {
+            wxString syms = orphanSymbols(orphans);
+            wxString text = "Deleting it leaves " + orphanText(orphans) + " with no " + syms + " shares held on " +
+                            (orphans.size() == 1 ? "that date" : "those dates") +
+                            ". The books still balance; " + wxString(orphans.size() == 1 ? "the dividend just has" : "they just have") +
+                            " no shares behind " + (orphans.size() == 1 ? "it" : "them") +
+                            ".\n\nDelete it anyway? Ctrl+Z brings it back.";
+            ConfirmCard card(parent, "Delete " + what + "?", wxString(orphans.size() == 1 ? "A later dividend depends on it" : "Later dividends depend on it"),
+                             text, "Delete anyway");
+            if (card.RunModal() != wxID_OK) return false;
+        }
+    }
     if (!runOp(parent, ctx, "Delete Investment Transaction", [txnId](tf::Ledger& l) { tf::deleteInvTxn(l, txnId); })) return false;
     status(ctx, "Deleted " + what + ".  Ctrl+Z brings it back.");
     return true;

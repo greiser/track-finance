@@ -445,6 +445,12 @@ public:
     // Index into the portfolio's holdings, or -1 (cash / total / nothing).
     int HoldingAt(int row) const { return row >= 0 && row < static_cast<int>(p_.holdings.size()) ? row : -1; }
     bool IsCashRow(int row) const { return row == static_cast<int>(p_.holdings.size()); }
+    int CashRow() const { return static_cast<int>(p_.holdings.size()); }
+    int RowOfSecurity(tf::Id sec) const {
+        for (size_t i = 0; i < p_.holdings.size(); ++i)
+            if (p_.holdings[i].security.id == sec) return static_cast<int>(i);
+        return -1;
+    }
 
 protected:
     int RowCount() const override { return static_cast<int>(p_.holdings.size()) + 2; }
@@ -781,10 +787,8 @@ HoldingsView::HoldingsView(wxWindow* parent, AppContext& ctx) : ViewBase(parent,
     prices->onClick = [this] { UpdatePrices(); };
     div->onClick = [this] { StartAction(tf::InvAction::Dividend); };
     sell_->onClick = [this] { StartAction(tf::InvAction::Sell); };
-    buy_->onClick = [this] {
-        // the toolbar button starts empty: most buys are of something new or chosen by typing
-        if (account_ != tf::kNoId) invui::NewTransaction(this, ctx_, account_, tf::InvAction::Buy);
-    };
+    // the toolbar button starts empty: most buys are of something new or chosen by typing
+    buy_->onClick = [this] { StartAction(tf::InvAction::Buy, false); };
     bs->Add(more, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4);
     bs->Add(prices, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
     bs->Add(div, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
@@ -1014,35 +1018,104 @@ tf::Id HoldingsView::SelectedSecurity() const {
     return r >= 0 ? port_.holdings[r].security.id : tf::kNoId;
 }
 
-void HoldingsView::StartAction(tf::InvAction a) {
+void HoldingsView::StartAction(tf::InvAction a, bool fromSelection) {
     if (account_ == tf::kNoId) return;
+    Return from = Origin();
     // start from the selected holding; with none selected the symbol starts empty (type it)
-    tf::Id sec = tf::actionUsesSecurity(a) ? SelectedSecurity() : tf::kNoId;
-    invui::NewTransaction(this, ctx_, account_, a, sec);
+    tf::Id sec = fromSelection && tf::actionUsesSecurity(a) ? SelectedSecurity() : tf::kNoId;
+    tf::Id saved = tf::kNoId;
+    invui::NewTransaction(this, ctx_, account_, a, sec, &saved);
+    RefocusAfterTxn(from, saved);
 }
 
 void HoldingsView::UpdatePrices() {
-    if (account_ != tf::kNoId) invui::UpdatePrices(this, ctx_, account_, SelectedSecurity());
+    if (account_ == tf::kNoId) return;
+    Return from = Origin();
+    invui::UpdatePrices(this, ctx_, account_, SelectedSecurity());
+    Refocus(from);  // prices can reorder the holdings: the same holding stays selected
 }
 
 void HoldingsView::EditSelectedSecurity() {
     tf::Id sec = SelectedSecurity();
     if (sec == tf::kNoId && !port_.holdings.empty()) sec = port_.holdings.front().security.id;
-    if (sec != tf::kNoId) invui::EditSecurity(this, ctx_, account_, sec);
+    if (sec == tf::kNoId) return;
+    Return from = Origin();
+    invui::EditSecurity(this, ctx_, account_, sec);
+    if (!from.txns) {
+        from.sec = sec;
+        from.cash = false;
+    }
+    Refocus(from);
 }
 
 void HoldingsView::EditTxn(tf::Id txnId) {
+    Return from;
+    from.txns = true;
+    from.txn = txnId;
+    from.txnRow = std::max(0, txns_->RowOf(txnId));
     invui::EditTransaction(this, ctx_, account_, txnId);
+    Refocus(from);  // the edited row, or the row now in its place when the form deleted it
 }
 
 void HoldingsView::DeleteTxn(tf::Id txnId) {
-    int row = txns_->Selection();
-    if (invui::DeleteTransaction(this, ctx_, account_, txnId)) {
-        // keep the cursor where the row was
-        if (row >= 0) {
-            txns_->Select(row);
-            if (txns_->Selection() != row) txns_->Select(row - 1);
-        }
-        txns_->SetFocus();
+    Return from;
+    from.txns = true;
+    from.txn = txnId;
+    from.txnRow = txns_->Selection();
+    invui::DeleteTransaction(this, ctx_, account_, txnId);
+    Refocus(from);  // keep the cursor where the row was
+}
+
+HoldingsView::Return HoldingsView::Origin() const {
+    Return r;
+    wxWindow* f = FindFocus();
+    if (f == txns_ && txns_->Row(txns_->Selection())) {
+        r.txns = true;
+        r.txn = txns_->Row(txns_->Selection())->txnId;
+        r.txnRow = txns_->Selection();
+        return r;
     }
+    r.sec = SelectedSecurity();
+    r.cash = holdings_->IsCashRow(holdings_->Selection());
+    return r;
+}
+
+void HoldingsView::Refocus(const Return& r) {
+    auto apply = [this, r] {
+        if (!IsShownOnScreen()) return;
+        if (r.txns) {
+            int row = r.txn != tf::kNoId ? txns_->RowOf(r.txn) : -1;
+            if (row < 0 && r.txnRow >= 0) row = r.txnRow;  // gone: the row now in its place
+            if (row >= 0) {
+                txns_->Select(row);
+                if (txns_->Selection() != row) txns_->Select(row - 1);
+            }
+            txns_->SetFocus();
+            return;
+        }
+        int row = r.sec != tf::kNoId ? holdings_->RowOfSecurity(r.sec) : r.cash ? holdings_->CashRow() : -1;
+        if (row < 0 && r.txn != tf::kNoId && txns_->RowOf(r.txn) >= 0) {
+            // the holding is gone (sold out): show the transaction instead
+            txns_->Select(txns_->RowOf(r.txn));
+            txns_->SetFocus();
+            return;
+        }
+        if (row >= 0) holdings_->Select(row);
+        holdings_->SetFocus();
+    };
+    apply();
+    CallAfter(apply);
+}
+
+void HoldingsView::RefocusAfterTxn(const Return& from, tf::Id saved) {
+    if (saved == tf::kNoId) return Refocus(from);
+    Return r;
+    r.txns = from.txns;
+    r.txn = saved;
+    if (!r.txns) {
+        auto t = tf::invTxn(*ctx_.ledger, saved, account_);
+        if (t && tf::actionUsesSecurity(t->action)) r.sec = t->securityId;
+        else r.cash = true;
+    }
+    Refocus(r);
 }

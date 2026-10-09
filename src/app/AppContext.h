@@ -22,6 +22,9 @@ struct AppContext {
     bool screenshotMode = false;    // deterministic rendering: no caret blink, no animations, fixed "today"
     tf::Date today;                 // fixed to 2026-09-30 in screenshot mode
     std::string shotSourcePath;     // screenshot mode: the book file copied into the in-memory ledger
+    // The date last saved in an investment form this session (the next form starts on it, as the
+    // register entry row keeps its date for the next entry). Invalid: start on today.
+    tf::Date lastInvDate;
     std::function<void(const NavRequest&)> navigate;
     std::function<void(const wxString&)> setStatus;
     // Replaces the open ledger file (File > Open/New). Implemented by the app object.

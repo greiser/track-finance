@@ -33,8 +33,9 @@ public:
     tf::Id SelectedAccount() const override { return account_; }
     tf::Id AccountId() const { return account_; }
 
-    // Opens the transaction form for `a`, starting from the selected holding when it applies.
-    void StartAction(tf::InvAction a);
+    // Opens the transaction form for `a`, starting from the selected holding when it applies
+    // (fromSelection false: with the symbol empty, as the toolbar's Buy does).
+    void StartAction(tf::InvAction a, bool fromSelection = true);
     void UpdatePrices();
     void EditSelectedSecurity();
     void EditTxn(tf::Id txnId);
@@ -44,6 +45,23 @@ public:
 private:
     void Layout_();
     bool HandleKey(wxKeyEvent& e);
+    // Where the keyboard goes back to once a form closes: a table and the row the change is about.
+    struct Return {
+        bool txns = false;       // the transactions table (else the holdings table)
+        tf::Id txn = tf::kNoId;  // that transaction's row
+        int txnRow = -1;         // ... or this row index when it is gone (deleted)
+        tf::Id sec = tf::kNoId;  // the holding's row (holdings table)
+        bool cash = false;       // the Cash row (holdings table)
+    };
+    // The table and row that have the keyboard now (before opening a form).
+    Return Origin() const;
+    // Selects the row and focuses its table, now and again once the closing form has handed the
+    // frame back its activation (which would otherwise restore an unrelated focus).
+    void Refocus(const Return& r);
+    // After the transaction form: the saved transaction's holding (or the Cash row for a cash
+    // action) when it is still held, else its row in the transactions table; back to `from` when
+    // nothing was saved.
+    void RefocusAfterTxn(const Return& from, tf::Id saved);
 
     tf::Id account_ = tf::kNoId;
     tf::Portfolio port_;

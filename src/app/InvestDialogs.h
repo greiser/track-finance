@@ -19,10 +19,15 @@
 
 namespace invui {
 
-// New transaction in investment account `account`. securityId preselects a holding.
-bool NewTransaction(wxWindow* parent, AppContext& ctx, tf::Id account, tf::InvAction action, tf::Id securityId = tf::kNoId);
+// New transaction in investment account `account`. securityId preselects a holding. *saved gets
+// the new transaction's id (kNoId when nothing was saved).
+bool NewTransaction(wxWindow* parent, AppContext& ctx, tf::Id account, tf::InvAction action, tf::Id securityId = tf::kNoId,
+                    tf::Id* saved = nullptr);
+// Saving an edit that would leave a later dividend with no shares behind it says so in the form
+// first ("Save changes anyway").
 bool EditTransaction(wxWindow* parent, AppContext& ctx, tf::Id account, tf::Id txnId);
-// Deletes at once (undoable); explains when a later sale depends on it.
+// Deletes at once (undoable); explains when a later sale depends on it, and asks first when it
+// would leave a later dividend or reinvestment with no shares behind it (naming them).
 bool DeleteTransaction(wxWindow* parent, AppContext& ctx, tf::Id account, tf::Id txnId);
 // Prices of every holding of `account` on one date; focusSecurity's field gets the focus.
 bool UpdatePrices(wxWindow* parent, AppContext& ctx, tf::Id account, tf::Id focusSecurity = tf::kNoId);
