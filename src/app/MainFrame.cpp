@@ -20,6 +20,7 @@
 #include "views/FindView.h"
 #include "Find.h"
 #include "views/HoldingsView.h"
+#include "views/CsvMapPanel.h"
 #include "views/ImportView.h"
 #include "views/ReconcileView.h"
 #include "views/RegisterView.h"
@@ -52,6 +53,7 @@ enum MenuIds {
     ID_FIND_SAVE,
     ID_FIND_RENAME,
     ID_FIND_DELETE,
+    ID_CSV_PROFILES,
     ID_FIND_SAVED_FIRST,  // saved searches: ID_FIND_SAVED_FIRST + index (up to 50)
     ID_FIND_SAVED_LAST = ID_FIND_SAVED_FIRST + 49,
 };
@@ -128,7 +130,8 @@ void MainFrame::BuildMenu() {
     file->Append(ID_ACCT_CLOSE, "&Close or Reopen Account...");
     file->Append(ID_ACCT_DELETE, "&Delete Account...");
     file->AppendSeparator();
-    file->Append(ID_IMPORT, "&Import Statement or QIF...\tCtrl+I");
+    file->Append(ID_IMPORT, "&Import Statement, CSV or QIF...\tCtrl+I");
+    file->Append(ID_CSV_PROFILES, "CSV Import &Profiles...");
     file->Append(ID_RECONCILE, "&Reconcile Account...\tCtrl+R");
     file->AppendSeparator();
     file->Append(wxID_EXIT, "E&xit");
@@ -174,6 +177,7 @@ void MainFrame::BuildMenu() {
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { OnOpen(); }, wxID_OPEN);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { OnNew(); }, wxID_NEW);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { OnImport(); }, ID_IMPORT);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { csvui::ManageProfiles(this, ctx_); }, ID_CSV_PROFILES);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) {
         NavRequest r{ViewId::Reconcile, currentAccount_};
         NavigateTo(r);
@@ -441,9 +445,16 @@ void MainFrame::OnNew() {
 }
 
 void MainFrame::OnImport() {
-    wxFileDialog dlg(this, "Import", "", "", "Statements and QIF (*.ofx;*.qfx;*.qif)|*.ofx;*.qfx;*.qif|All files (*.*)|*.*",
+    // the account being looked at is where a new CSV format goes by default
+    tf::Id hint = tf::kNoId;
+    if (auto* v = CurrentView()) hint = v->SelectedAccount();
+    wxFileDialog dlg(this, "Import", "", "",
+                     "Bank files (*.ofx;*.qfx;*.qif;*.csv;*.txt)|*.ofx;*.qfx;*.qif;*.csv;*.txt|OFX / QFX statements (*.ofx;*.qfx)|*.ofx;*.qfx|"
+                     "CSV exports (*.csv;*.txt)|*.csv;*.txt|QIF (*.qif)|*.qif|All files (*.*)|*.*",
                      wxFD_OPEN | wxFD_FILE_MUST_EXIST);
     if (dlg.ShowModal() != wxID_OK) return;
     NavigateTo(NavRequest{ViewId::Import});
-    static_cast<ImportView*>(View(ViewId::Import))->LoadFile(dlg.GetPath());
+    auto* iv = static_cast<ImportView*>(View(ViewId::Import));
+    iv->SetAccountHint(hint);
+    iv->LoadFile(dlg.GetPath());
 }

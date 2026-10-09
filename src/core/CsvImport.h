@@ -1,0 +1,217 @@
+// CSV / delimited-text bank export import.
+//
+//   bytes --detect()--> Detection (a complete Mapping guessed from the file, how sure it is)
+//   bytes + Mapping --parse()--> Parsed (every row with its parsed values and per-cell errors)
+//   Parsed --toStatement()--> OfxStatement (rows as bank items with stable synthetic ids)
+//   OfxStatement --planCsvImport()--> OfxPlan, applied with applyOfxImport() like an OFX file.
+//
+// Detection covers: encoding (UTF-8, UTF-8 with BOM, UTF-16 with BOM, else Windows-1252),
+// delimiter (, ; tab |), quote character, junk lines before the table and after it, the header
+// row, what each column holds (by header name in English, German, French, Dutch, Spanish and
+// Italian, then by content), date order (MDY / DMY / YMD with / - . or no separator, 2-digit
+// years, month names), number style (1,234.56 or 1.234,56) and negative styles (-12.34,
+// (12.34), 12.34-, 12.34 DR, a CR/DR column, separate debit and credit columns). A running
+// balance column is used to check every row and, when the amounts are the wrong way round, to
+// flip them.
+//
+// Mapping profiles: the mapping that worked for a file is stored in the book under the file's
+// header signature, so the next file in the same format imports with no mapping at all.
+#pragma once
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "Ledger.h"
+#include "OfxImport.h"
+
+namespace tf::csv {
+
+// ---------------------------------------------------------------- text
+enum class Encoding { Utf8, Utf8Bom, Utf16LE, Utf16BE, Windows1252 };
+const char* encodingLabel(Encoding e);  // "UTF-8", "UTF-8 (BOM)", "Windows-1252", ...
+Encoding detectEncoding(std::string_view bytes);
+// To UTF-8 (BOM removed). Windows-1252 maps 0x80-0x9F through the code page (0x80 = euro sign).
+std::string decode(std::string_view bytes, Encoding e);
+
+struct Record {
+    std::vector<std::string> fields;
+    int line = 0;  // 1-based line in the file where the record starts
+};
+// RFC 4180 with the usual bank quirks: quoted fields may hold the delimiter, doubled quotes and
+// line breaks; CR, LF and CRLF all end a record; whitespace around a quoted field is dropped.
+// Blank lines are skipped.
+std::vector<Record> parseRecords(std::string_view text, char delimiter, char quote = '"');
+char detectDelimiter(std::string_view text);  // ',', ';', '\t' or '|'
+char detectQuote(std::string_view text, char delimiter);  // '"' or '\''
+
+// ---------------------------------------------------------------- values
+enum class DateOrder { MDY, DMY, YMD };
+const char* dateOrderLabel(DateOrder o);  // "Month Day Year"
+// One date in the given field order. Accepts / - . space or no separator, 2- or 4-digit years
+// (00-69 -> 20xx), month names or abbreviations in any position ("05-Jan-2026", "Jan 5, 2026"),
+// and a trailing time ("2026-01-05 13:45", "1/5/2026 12:00:00 AM", ISO "T"). Strict otherwise:
+// "Total" or "01.09.2026 - 30.09.2026" are not dates.
+std::optional<Date> parseDate(std::string_view s, DateOrder o);
+// How the dates in a column are written, as a pattern: "MM/DD/YYYY", "DD.MM.YYYY", "YYYY-MM-DD",
+// "DD-Mon-YYYY", "M/D/YY". `order` decides the field names for numeric dates.
+std::string datePattern(const std::vector<std::string>& samples, DateOrder o);
+
+struct DateGuess {
+    DateOrder order = DateOrder::MDY;
+    int parsed = 0;           // non-empty values that parse with `order`
+    int total = 0;            // non-empty values
+    bool ambiguous = false;   // another order also parses every value (every day <= 12)
+};
+DateGuess detectDateOrder(const std::vector<std::string>& values);
+
+enum class NumberStyle { DotDecimal, CommaDecimal };  // 1,234.56 | 1.234,56
+const char* numberStyleLabel(NumberStyle s);          // "1,234.56"
+// Amount text to money: thousands separators (, . ' space), currency symbols and codes, signs
+// before or after, parentheses, a CR (+) or DR (-) suffix, the Unicode minus. nullopt when the
+// text is not a number; blank text is nullopt too (check blank separately).
+std::optional<Money> parseAmount(std::string_view s, NumberStyle style);
+NumberStyle detectNumberStyle(const std::vector<std::string>& values);
+// "CR"/"credit"/"C" -> +1, "DR"/"debit"/"D" -> -1, else 0.
+int creditDebitSign(std::string_view s);
+
+// ---------------------------------------------------------------- mapping
+enum class Role { Ignore, Date, Payee, Amount, Debit, Credit, Memo, Category, CheckNum, Balance, DrCr };
+constexpr int kRoleCount = 11;
+const char* roleLabel(Role r);  // "Date", "Payee / description", "Amount (signed)", ...
+const char* roleShort(Role r);  // "Date", "Payee", "Amount", ...
+
+struct Mapping {
+    Encoding encoding = Encoding::Utf8;
+    char delimiter = ',';
+    char quote = '"';
+    int skipLeading = 0;      // records before the table (the header row, if any, comes next)
+    int skipTrailing = 0;     // records after the table
+    bool header = true;       // the first table record names the columns
+    DateOrder dateOrder = DateOrder::MDY;
+    NumberStyle numbers = NumberStyle::DotDecimal;
+    bool flipSign = false;    // amounts are from the other side (a card company's "charges positive")
+    std::vector<Role> roles;  // one per column
+
+    // Stored in a profile as "key=value;..." text; unknown keys are ignored when read back.
+    std::string serialize() const;
+    static std::optional<Mapping> deserialize(const std::string& s);
+    bool operator==(const Mapping&) const = default;
+};
+
+// What a mapping must have before it can import: a date, an amount (or a debit or credit
+// column) and a payee. Empty when complete, else a plain sentence of what is missing.
+std::string missingRoles(const Mapping& m);
+
+struct Detection {
+    Mapping mapping;
+    std::vector<std::string> headers;  // column names (the header row, or "Column 1", ...)
+    std::string signature;             // profile key
+    std::string formatName;            // a known bank format ("Chase checking"), else ""
+    bool confident = false;            // header names matched, dates unambiguous, no row errors
+    bool dateAmbiguous = false;
+    bool flipFromBalance = false;      // the balance column showed the amounts the wrong way round
+    std::vector<std::string> notes;    // why it is not confident, in plain words
+};
+// Text settings the user fixed on the mapping screen; detection works out the rest under them.
+struct TextOverrides {
+    std::optional<Encoding> encoding;
+    std::optional<char> delimiter;
+    std::optional<int> skipLeading, skipTrailing;
+    std::optional<bool> header;
+};
+Detection detect(std::string_view bytes, const TextOverrides& fixed = {});
+
+// Header signature: what identifies a bank's file format, independent of its rows. Normalized
+// header names joined with '|' (plus the delimiter); a file without a header row is keyed on its
+// column count and the kind of value in each column.
+std::string signatureOf(const std::vector<Record>& table, bool header, char delimiter);
+
+// ---------------------------------------------------------------- parse with a mapping
+struct CellError {
+    int column = -1;      // -1: the row as a whole
+    std::string message;  // "Not a date in Month Day Year order", ...
+};
+struct Row {
+    int line = 0;                  // source line
+    std::vector<std::string> raw;  // fields as in the file
+    Date date;
+    Money amount;                  // signed, after debit/credit, CR/DR and flip
+    std::string payee, memo, category, num;
+    std::optional<Money> balance;
+    bool balanceChecked = false, balanceOk = true;  // agrees with the previous row's balance + amount
+    std::vector<CellError> errors;
+    bool ok() const { return errors.empty(); }
+    bool cellError(int col) const {
+        for (auto& e : errors)
+            if (e.column == col) return true;
+        return false;
+    }
+};
+struct Parsed {
+    Mapping mapping;
+    std::vector<std::string> headers;
+    int columns = 0;
+    std::vector<Record> skippedLeading, skippedTrailing;
+    int headerLine = 0;            // source line of the header row (0: none)
+    std::vector<Row> rows;
+    int okRows = 0, errorRows = 0;
+    Money deposits, withdrawals;   // ok rows
+    Date first, last;              // ok rows
+    bool newestFirst = false;      // the file lists the newest row first
+    // balance column
+    bool hasBalance = false;
+    int balanceChecked = 0, balanceMismatches = 0;
+    std::optional<Money> closingBalance;  // on the newest row
+    Date closingDate;
+    std::string missing;           // missingRoles()
+};
+Parsed parse(std::string_view bytes, const Mapping& m);
+
+// Bank items for planning. Each ok row gets a stable id "csv:<hash>" of its date, amount,
+// description and occurrence (the 2nd identical coffee on a day is a different item), so a
+// re-import of the same rows is recognised exactly. The closing balance is used only when the
+// balance column agrees on every row.
+OfxStatement toStatement(const Parsed& p);
+
+// Duplicate matching against the register of `accountId`:
+//   1. a split already carrying the row's id -> Duplicate (imported before)
+//   2. an existing split with the same amount, dated within matchWindowDays, with a similar
+//      payee (or within 2 days, or the same check number): if it came from the bank already
+//      (it has a bank id) or is reconciled -> Duplicate; otherwise -> Match (cleared, id stamped).
+//      Opening balances never match.
+//   3. else New, with the payee cleaned up and a category learned from history, else the file's
+//      category column (an existing category of that name, else created on import), else a
+//      category whose name matches the description.
+OfxPlan planCsvImport(const Ledger& ledger, Id accountId, const OfxStatement& st, const OfxImportOptions& opt = {});
+// A new payee from bank text: "KROGER #1234" -> "Kroger"; text that is not all capitals is kept as
+// written ("Transfer from Checking").
+std::string tidyPayee(const std::string& raw);
+
+// ---------------------------------------------------------------- profiles
+struct Profile {
+    Id id = kNoId;
+    std::string name;
+    std::string signature;
+    Mapping mapping;
+    Id accountId = kNoId;
+    int64_t lastUsed = 0;   // ordinal; larger = more recent
+    int useCount = 0;
+};
+std::vector<Profile> profiles(const Ledger& l);  // most recently used first
+std::optional<Profile> profileBySignature(const Ledger& l, const std::string& signature);
+std::optional<Profile> profileById(const Ledger& l, Id id);
+// Inserts or updates the profile for p.signature (keeping its id and name when it exists and
+// p.name is empty); bumps use. Returns the id.
+Id saveProfile(Ledger& l, const Profile& p);
+// Plain-language problem with a new name, or "" when fine (empty, duplicate).
+std::string checkProfileName(const Ledger& l, const std::string& name, Id self);
+void renameProfile(Ledger& l, Id id, const std::string& name);
+void deleteProfile(Ledger& l, Id id);
+
+// Applies a stored profile to a freshly detected file: roles, date order, number style, flip and
+// the header flag come from the profile; text settings (encoding, delimiter, junk lines) stay as
+// detected, since they can differ between two exports of the same format.
+Mapping overlayProfile(const Mapping& detected, const Mapping& profile);
+
+}  // namespace tf::csv

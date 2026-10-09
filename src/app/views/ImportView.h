@@ -6,6 +6,10 @@
 //              Every bank item has an include checkbox; New items have a category picker; the
 //              account is a picker too. One click "Import N transactions".
 //              QIF: summary card.
+//   MapCsv  -> CSV column mapping (CsvMapPanel): shown for a file whose format is new and not
+//              recognised with confidence, or on "Edit mapping". A known format (stored profile, by
+//              header signature) or a confidently detected one goes straight to the review, which
+//              is the same table as OFX (duplicates, matches, new items with payee and category).
 //   Done    -> the target account's register right after the import: a bank-reconciliation strip
 //              (bank opening -> cleared = bank closing, not yet cleared, register balance), then
 //              the register newest first, grouped into "this statement" and earlier, with every row
@@ -15,16 +19,18 @@
 #include <memory>
 #include <vector>
 
+#include "CsvImport.h"
 #include "OfxImport.h"
 #include "ViewBase.h"
 
 class HeaderBar;
 class FlatButton;
 class ImportCanvas;
+class CsvMapPanel;
 
 class ImportView : public ViewBase {
 public:
-    enum class Stage { Empty, PreviewOfx, PreviewQif, Done };
+    enum class Stage { Empty, PreviewOfx, PreviewQif, Done, MapCsv };
 
     // One display row of the OFX review table (built from the plan + ledger, not in paint).
     struct Row {
@@ -85,12 +91,22 @@ public:
 
     ImportView(wxWindow* parent, AppContext& ctx);
     void Reload() override;
-    bool ApplyState(const wxString& state) override;  // "default"/"preview" (sample OFX), "empty", "done"
+    // "default"/"preview" (sample OFX), "empty", "done"; "csv_map" / "csv_review" (sample CSV)
+    bool ApplyState(const wxString& state) override;
     wxString Title() const override { return "Import"; }
+    // after an import, the account it went into (the next CSV of a new format defaults to it)
+    tf::Id SelectedAccount() const override { return stage_ == Stage::Done ? lastAccount_ : tf::kNoId; }
 
     bool LoadFile(const wxString& path);
     void ChooseFile();
     void DoImport();
+    // The account the user was looking at when they started the import (CSV default target).
+    void SetAccountHint(tf::Id account) { accountHint_ = account; }
+    // CSV: back to the column mapping of the file under review / on to its review.
+    void EditMapping();
+    void ReviewCsv();
+    bool IsCsv() const { return csv_; }
+    const wxString& CsvFormatName() const { return csvFormat_; }
 
     // Review-table actions (called by the canvas).
     void ToggleInclude(int item);
@@ -114,6 +130,8 @@ public:
     wxString TxnCategoryLabel(const tf::Transaction& t, tf::Id account) const;
 
 private:
+    bool LoadCsv(const std::string& bytes);
+    tf::Id DefaultAccount() const;
     void UpdateChrome();
     void Replan(tf::Id account);
     void BuildModel();
@@ -139,4 +157,19 @@ private:
     FlatButton* import_;
     FlatButton* reconcile_;
     ImportCanvas* canvas_;
+    // ---- CSV
+    bool csv_ = false;
+    std::string csvBytes_;
+    tf::csv::Detection csvDet_;
+    tf::csv::Mapping csvMap_;
+    tf::Id csvAccount_ = tf::kNoId;
+    wxString csvProfileName_;    // name to save the profile under
+    wxString csvFormat_;         // shown: the profile or known format name
+    bool csvFromProfile_ = false;
+    bool csvAccountChosen_ = false;  // the user picked the account (not a guess)
+    tf::Id csvProfileAccount_ = tf::kNoId;
+    tf::Id accountHint_ = tf::kNoId;
+    CsvMapPanel* map_ = nullptr;
+    FlatButton* editMap_ = nullptr;
+    FlatButton* profiles_ = nullptr;
 };

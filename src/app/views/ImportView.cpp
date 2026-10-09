@@ -12,10 +12,14 @@
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <fstream>
+#include <map>
 #include <set>
+#include <sstream>
 
 #include "QifImport.h"
 #include "Widgets.h"
+#include "views/CsvMapPanel.h"
 
 using theme::colors;
 using theme::Font;
@@ -59,7 +63,7 @@ const wxFont& capsFont() {
 }
 
 // Hot zones recorded during paint, hit-tested on click / motion.
-enum class Hot { Toggle, Section, Category, Account, Filter };
+enum class Hot { Toggle, Section, Category, Account, Filter, More };
 struct HotZone {
     wxRect r;
     Hot what;
@@ -84,11 +88,11 @@ void drawCheckbox(wxDC& dc, const wxRect& box, int state /*0 off, 1 on, 2 mixed*
     dc.DrawLines(3, pts);
 }
 
-wxString sectionTitle(Kind k) {
+wxString sectionTitle(Kind k, bool csv) {
     switch (k) {
         case Kind::New: return "New";
         case Kind::Match: return "Matched to register";
-        case Kind::Duplicate: return "Already imported";
+        case Kind::Duplicate: return csv ? "Already in register" : "Already imported";
         case Kind::Outstanding: return "In register, not on statement";
     }
     return {};
@@ -98,7 +102,7 @@ wxString sectionTitle(Kind k) {
 class ImportCanvas : public wxScrolled<wxWindow> {
 public:
     ImportCanvas(wxWindow* parent, ImportView* view, AppContext& ctx)
-        : wxScrolled<wxWindow>(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxVSCROLL), view_(view), ctx_(ctx) {
+        : wxScrolled<wxWindow>(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxVSCROLL | wxWANTS_CHARS), view_(view), ctx_(ctx) {
         SetBackgroundStyle(wxBG_STYLE_PAINT);
         SetScrollRate(0, kRowH);
         Bind(wxEVT_PAINT, &ImportCanvas::OnPaint, this);
@@ -108,13 +112,191 @@ public:
             if (hoverRow_ != -1) { hoverRow_ = -1; Refresh(); }
         });
         Bind(wxEVT_LEFT_DOWN, [this](wxMouseEvent& e) { OnClick(e); });
+        // keyboard: Up/Down move through the account picker and the rows, Space includes or
+        // excludes a row, Enter (or F4) opens the category of a new row or the account picker
+        Bind(wxEVT_SET_FOCUS, [this](wxFocusEvent& e) {
+            auto order = FocusOrder();
+            if (cursor_ < 0 || cursor_ >= static_cast<int>(order.size())) cursor_ = order.size() > 1 ? 1 : 0;
+            Refresh();
+            e.Skip();
+        });
+        Bind(wxEVT_KILL_FOCUS, [this](wxFocusEvent& e) { Refresh(); e.Skip(); });
+        Bind(wxEVT_KEY_DOWN, [this](wxKeyEvent& e) { OnKey(e); });
+        auto* acc = new SimpleAccessible(this);
+        acc->count = [this] { return static_cast<int>(FocusOrder().size()); };
+        acc->name = [this](int id) {
+            if (id == 0) return view_->GetStage() == ImportView::Stage::PreviewOfx ? wxString("Transactions to import") : wxString("Import");
+            return Describe(FocusOrder()[id - 1]);
+        };
+        acc->role = [this](int id) {
+            if (id == 0) return wxROLE_SYSTEM_LIST;
+            int e = FocusOrder()[id - 1];
+            if (e == kAccountItem) return wxROLE_SYSTEM_COMBOBOX;
+            if (e <= kMoreBase) return wxROLE_SYSTEM_PUSHBUTTON;
+            return view_->Rows()[e].toggleable ? wxROLE_SYSTEM_CHECKBUTTON : wxROLE_SYSTEM_LISTITEM;
+        };
+        acc->state = [this](int id) -> long {
+            if (id == 0) return 0;
+            long st = wxACC_STATE_SYSTEM_FOCUSABLE | wxACC_STATE_SYSTEM_SELECTABLE;
+            int e = FocusOrder()[id - 1];
+            if (e >= 0 && view_->Rows()[e].toggleable && view_->Rows()[e].include) st |= wxACC_STATE_SYSTEM_CHECKED;
+            if (HasFocus() && cursor_ == id - 1) st |= wxACC_STATE_SYSTEM_FOCUSED | wxACC_STATE_SYSTEM_SELECTED;
+            return st;
+        };
+        acc->value = [this](int id) {
+            if (id == 0) return wxString();
+            int e = FocusOrder()[id - 1];
+            if (e == kAccountItem) return view_->Sum().accountName;
+            if (e < 0) return wxString();
+            return view_->Rows()[e].category;
+        };
+        acc->action = [this](int id) {
+            if (id == 0) return;
+            cursor_ = id - 1;
+            Activate(false);
+        };
+        acc->actionName = [this](int id) {
+            if (id == 0) return wxString();
+            int e = FocusOrder()[id - 1];
+            if (e == kAccountItem) return wxString("Choose account");
+            if (e < 0) return wxString("Show");
+            return view_->Rows()[e].toggleable ? wxString("Toggle") : wxString();
+        };
+        acc->focusedChild = [this] { return HasFocus() && cursor_ >= 0 ? cursor_ + 1 : 0; };
+        acc->rect = [this](int id) {
+            int e = FocusOrder()[id - 1];
+            wxRect r = ItemRect(e);
+            return wxRect(CalcScrolledPosition(r.GetPosition()), r.GetSize());
+        };
+        SetAccessible(acc);
     }
     void Update() {
         SetVirtualSize(-1, ContentHeight());
         Refresh();
     }
+    bool AcceptsFocusFromKeyboard() const override { return view_->GetStage() == ImportView::Stage::PreviewOfx; }
+    // A new review: show every row again unless it does not fit (decided at the next paint).
+    void ResetLimits() {
+        limit_.clear();
+        limitDecided_ = false;
+        cursor_ = -1;
+        Scroll(0, 0);
+    }
 
 private:
+    static constexpr int kAccountItem = -2;
+    // What the keyboard moves through: the account picker, then every row in display order.
+    std::vector<int> FocusOrder() const {
+        std::vector<int> out;
+        if (view_->GetStage() != ImportView::Stage::PreviewOfx) return out;
+        out.push_back(kAccountItem);
+        for (auto& sec : Sections()) {
+            int shown = Shown(sec.first, static_cast<int>(sec.second.size()));
+            for (int n = 0; n < shown; ++n) out.push_back(sec.second[n]);
+            if (shown < static_cast<int>(sec.second.size())) out.push_back(kMoreBase - static_cast<int>(sec.first));
+        }
+        return out;
+    }
+    static constexpr int kMoreBase = -100;  // kMoreBase - kind: the "Show N more" row of a section
+    int Shown(Kind k, int total) const {
+        auto it = limit_.find(static_cast<int>(k));
+        return it == limit_.end() ? total : std::min(total, it->second);
+    }
+    wxRect ItemRect(int e) const {
+        if (e <= kMoreBase) {
+            for (auto& z : hot_)
+                if (z.what == Hot::More && z.item == kMoreBase - e) return z.r;
+            return wxRect();
+        }
+        if (e == kAccountItem) {
+            for (auto& z : hot_)
+                if (z.what == Hot::Account) return z.r;
+            return wxRect();
+        }
+        for (auto& [r, i] : rowRects_)
+            if (i == e) return r;
+        return wxRect();
+    }
+    wxString Describe(int e) const {
+        if (e <= kMoreBase) return "Show the rest of " + sectionTitle(static_cast<Kind>(kMoreBase - e), view_->IsCsv());
+        if (e == kAccountItem) return "Into account: " + view_->Sum().accountName + ". " + view_->Sum().accountHow;
+        auto& r = view_->Rows()[e];
+        wxString s = sectionTitle(r.kind, view_->IsCsv()) + ": " + theme::date(r.date) + ", " + r.payee + ", " + amountText(r.amount);
+        if (!r.category.empty()) s += ", " + r.category;
+        if (!r.match.empty()) s += ", " + r.match;
+        if (r.toggleable) s += r.include ? ", included" : ", left out";
+        return s;
+    }
+    void EnsureVisible(int e) {
+        wxRect r = ItemRect(e);
+        if (r.IsEmpty()) return;
+        int ppuX, ppuY;
+        GetScrollPixelsPerUnit(&ppuX, &ppuY);
+        if (ppuY <= 0) return;
+        wxPoint top = CalcUnscrolledPosition(wxPoint(0, 0));
+        int h = GetClientSize().y;
+        if (r.y < top.y) Scroll(-1, std::max(0, (r.y - kSectionH) / ppuY));
+        else if (r.GetBottom() > top.y + h) Scroll(-1, (r.GetBottom() - h) / ppuY + 2);
+    }
+    // Enter / F4 / Space on the cursor item.
+    void Activate(bool space) {
+        auto order = FocusOrder();
+        if (cursor_ < 0 || cursor_ >= static_cast<int>(order.size())) return;
+        int e = order[cursor_];
+        wxRect r = ItemRect(e);
+        wxPoint below = ClientToScreen(CalcScrolledPosition(wxPoint(r.x, r.GetBottom() + 2)));
+        if (e == kAccountItem) {
+            if (!space) view_->PickAccount(below);
+            return;
+        }
+        if (e <= kMoreBase) {
+            limit_.erase(kMoreBase - e);
+            Update();
+            return;
+        }
+        auto& row = view_->Rows()[e];
+        if (space || row.kind != Kind::New) {
+            if (row.toggleable) view_->ToggleInclude(row.item);
+            return;
+        }
+        for (auto& z : hot_)
+            if (z.what == Hot::Category && z.item == row.item)
+                below = ClientToScreen(CalcScrolledPosition(wxPoint(z.r.x, z.r.GetBottom() + 2)));
+        view_->PickCategory(row.item, below);
+    }
+    void OnKey(wxKeyEvent& e) {
+        int k = e.GetKeyCode();
+        if (k == WXK_TAB) { HandleAsNavigationKey(e); return; }
+        auto order = FocusOrder();
+        int n = static_cast<int>(order.size());
+        if (n == 0) { e.Skip(); return; }
+        auto move = [&](int to) {
+            cursor_ = std::clamp(to, 0, n - 1);
+            Refresh();
+            int target = order[cursor_];
+            CallAfter([this, target] { EnsureVisible(target); });
+        };
+        if (k == WXK_DOWN) { move(cursor_ + 1); return; }
+        if (k == WXK_UP) { move(cursor_ - 1); return; }
+        if (k == WXK_HOME) { move(0); return; }
+        if (k == WXK_END) { move(n - 1); return; }
+        if (k == WXK_PAGEDOWN) { move(cursor_ + std::max(1, GetClientSize().y / kRowH - 2)); return; }
+        if (k == WXK_PAGEUP) { move(cursor_ - std::max(1, GetClientSize().y / kRowH - 2)); return; }
+        if (k == WXK_SPACE && !e.HasAnyModifiers()) { Activate(true); return; }
+        if ((k == WXK_RETURN || k == WXK_NUMPAD_ENTER || k == WXK_F4) && !e.ControlDown()) { Activate(false); return; }
+        e.Skip();
+    }
+    void PaintCursor(wxDC& dc) {
+        if (!HasFocus() || !theme::focusRings()) return;
+        auto order = FocusOrder();
+        if (cursor_ < 0 || cursor_ >= static_cast<int>(order.size())) return;
+        wxRect r = ItemRect(order[cursor_]);
+        if (r.IsEmpty()) return;
+        dc.SetPen(wxPen(colors().accent, 2));
+        dc.SetBrush(*wxTRANSPARENT_BRUSH);
+        dc.DrawRoundedRectangle(r.Deflate(1), 4);
+    }
+
     // Rows in display order, grouped by section.
     std::vector<std::pair<Kind, std::vector<int>>> Sections() const {
         std::vector<std::pair<Kind, std::vector<int>>> out;
@@ -158,7 +340,10 @@ private:
         if (view_->GetStage() != ImportView::Stage::PreviewOfx) return 400;
         auto secs = Sections();
         int h = (theme::kPadLarge - 4) + kSummaryH + kGapY + kColHeadH + kFooterH + 12;
-        for (auto& s : secs) h += kSectionH + static_cast<int>(s.second.size()) * kRowH;
+        for (auto& s : secs) {
+            int total = static_cast<int>(s.second.size()), shown = Shown(s.first, total);
+            h += kSectionH + shown * kRowH + (shown < total ? kRowH : 0);
+        }
         return h;
     }
 
@@ -199,6 +384,10 @@ private:
             case Hot::Category: view_->PickCategory(hit.item, below); break;
             case Hot::Account: view_->PickAccount(below); break;
             case Hot::Filter: view_->SetDoneFilter(static_cast<DoneFilter>(hit.item)); break;
+            case Hot::More:
+                limit_.erase(hit.item);
+                Update();
+                break;
         }
     }
 
@@ -230,8 +419,32 @@ private:
                 if (DoneOfx()) PaintDone(dc, left, right, top);
                 else PaintResult(dc, left, right, top);
                 break;
-            case ImportView::Stage::PreviewOfx: PaintReview(dc, left, right, top); break;
+            case ImportView::Stage::PreviewOfx:
+                DecideLimits();
+                PaintReview(dc, left, right, top);
+                PaintCursor(dc);
+                break;
+            case ImportView::Stage::MapCsv: break;
         }
+    }
+
+    // A long review that does not fit: the matched section (bank items already in the register,
+    // the least to check) shows the rows that fit and a "Show N more" row, so the new items, the
+    // ones already imported and the bank's totals stay in view. Decided once per review.
+    void DecideLimits() {
+        if (limitDecided_) return;
+        int avail = GetClientSize().y;
+        if (avail < 200) return;
+        limitDecided_ = true;
+        int over = ContentHeight() - avail;
+        if (over <= 0) return;
+        for (auto& [kind, idx] : Sections()) {
+            if (kind != Kind::Match) continue;
+            int total = static_cast<int>(idx.size());
+            int hide = (over + kRowH - 1) / kRowH + 1;  // + the "Show more" row itself
+            if (total - hide >= 3) limit_[static_cast<int>(kind)] = total - hide;
+        }
+        SetVirtualSize(-1, ContentHeight());
     }
 
     void PaintEmpty(wxDC& dc, int left, int right, int top) {
@@ -245,7 +458,7 @@ private:
         dc.SetFont(theme::font(Font::Big));
         auto s1 = dc.GetTextExtent(t1);
         Text(dc, t1, dropRect_.x + (dropRect_.width - s1.x) / 2, dropRect_.y + 80, theme::font(Font::Big), c.text);
-        wxString t2 = "OFX / QFX statements are matched against your register; QIF files import whole books. Or click to choose a file.";
+        wxString t2 = "OFX / QFX statements and CSV exports are matched against your register; QIF files import whole books. Or click to choose a file.";
         dc.SetFont(theme::font(Font::Body));
         auto s2 = dc.GetTextExtent(t2);
         Text(dc, t2, dropRect_.x + (dropRect_.width - s2.x) / 2, dropRect_.y + 124, theme::font(Font::Body), c.textMuted);
@@ -300,10 +513,10 @@ private:
         label(1, "Statement balance");
         if (s.hasStmtBalance) {
             value(1, amountText(s.stmtBalance), c.text);
-            sub(1, "Bank's ledger balance on " + theme::date(s.stmtDate), c.textMuted);
+            sub(1, (view_->IsCsv() ? "Balance column on " : "Bank's ledger balance on ") + theme::date(s.stmtDate), c.textMuted);
         } else {
             value(1, kDash, c.textFaint);
-            sub(1, "Not in file", c.textMuted);
+            sub(1, view_->IsCsv() ? "No balance column in this file" : "Not in file", c.textMuted);
         }
 
         // 3. cleared after import vs statement
@@ -337,7 +550,10 @@ private:
         auto secs = Sections();
         int ty = top + kSummaryH + kGapY;
         int bodyH = kColHeadH + kFooterH;
-        for (auto& sec : secs) bodyH += kSectionH + static_cast<int>(sec.second.size()) * kRowH;
+        for (auto& sec : secs) {
+            int total = static_cast<int>(sec.second.size()), shown = Shown(sec.first, total);
+            bodyH += kSectionH + shown * kRowH + (shown < total ? kRowH : 0);
+        }
         wxRect card(left, ty, right - left, bodyH);
         theme::fillRoundRect(dc, card, 8, c.surface, c.border);
 
@@ -396,7 +612,7 @@ private:
                 drawCheckbox(dc, box, on == 0 ? 0 : (on == toggleable ? 1 : 2));
                 hot_.push_back({box.Inflate(6), Hot::Section, static_cast<int>(kind)});
             }
-            wxString title = sectionTitle(kind);
+            wxString title = sectionTitle(kind, view_->IsCsv());
             const wxFont& tf = theme::font(Font::BodyBold);
             dc.SetFont(tf);
             int th = dc.GetTextExtent(title).y;
@@ -416,7 +632,10 @@ private:
             switch (kind) {
                 case Kind::New: note = "Will be added to " + s.accountName + " as cleared. Check the category."; break;
                 case Kind::Match: note = "Already in your register. Import stamps the bank ID and marks them cleared."; break;
-                case Kind::Duplicate: note = "This file was imported before. Nothing to do."; break;
+                case Kind::Duplicate:
+                    note = view_->IsCsv() ? "Imported before, or already reconciled in your register. Skipped."
+                                          : "This file was imported before. Nothing to do.";
+                    break;
                 case Kind::Outstanding: note = "Not cleared by the bank yet; stays uncleared and outstanding at reconcile."; break;
             }
             dc.SetFont(theme::font(Font::Small));
@@ -429,7 +648,8 @@ private:
             theme::drawTextRight(dc, amountText(subtotal), xAmt, bcy - sh / 2);
             y += kSectionH;
 
-            for (size_t n = 0; n < idx.size(); ++n) {
+            const size_t shown = static_cast<size_t>(Shown(kind, static_cast<int>(idx.size())));
+            for (size_t n = 0; n < shown; ++n) {
                 int i = idx[n];
                 auto& r = rows[i];
                 wxRect rr(card.x + 1, y, card.width - 2, kRowH);
@@ -494,6 +714,28 @@ private:
                 theme::drawTextRight(dc, amountText(r.amount), xAmt, ry);
                 y += kRowH;
             }
+            if (shown < idx.size()) {
+                // the rest of a long section, one click (or Enter) away
+                int more = static_cast<int>(idx.size() - shown);
+                tf::Money rest;
+                for (size_t n = shown; n < idx.size(); ++n) rest += rows[idx[n]].amount;
+                wxRect mr(card.x + 1, y, card.width - 2, kRowH);
+                dc.SetPen(wxPen(theme::blend(c.border, c.surface, 0.4)));
+                dc.DrawLine(xDate, y, card.GetRight() - 1, y);
+                int cy = y + kRowH / 2;
+                dc.SetFont(theme::font(Font::BodyBold));
+                int mth = dc.GetTextExtent("Ag").y;
+                wxString label = wxString::Format(L"Show %d more \x2193", more);
+                dc.SetTextForeground(c.accent);
+                dc.DrawText(label, xDate, cy - mth / 2);
+                int lw = dc.GetTextExtent(label).x;
+                dc.SetFont(theme::font(Font::Small));
+                int msh = dc.GetTextExtent("Ag").y;
+                dc.SetTextForeground(c.textMuted);
+                dc.DrawText(L"matched the same way, " + amountText(rest) + " together", xDate + lw + 12, cy - msh / 2);
+                hot_.push_back({mr, Hot::More, static_cast<int>(kind)});
+                y += kRowH;
+            }
         }
 
         // footer: the bank's own arithmetic (all statement items) and the tie-out of its opening
@@ -538,7 +780,8 @@ private:
                 tieCol = c.warning;
             }
         } else {
-            tie = "Matched on amount, date within 5 days and check number";
+            tie = view_->IsCsv() ? "Matched on amount, date within 5 days, payee and check number"
+                                 : "Matched on amount, date within 5 days and check number";
         }
         dc.SetFont(theme::font(Font::Small));
         dc.SetTextForeground(tieCol);
@@ -867,6 +1110,9 @@ private:
     std::vector<std::pair<wxRect, int>> rowRects_;
     int hoverRow_ = -1;
     bool hoverPick_ = false;
+    int cursor_ = -1;
+    std::map<int, int> limit_;  // section kind -> rows shown
+    bool limitDecided_ = false;
 };
 
 class ImportDropTarget : public wxFileDropTarget {
@@ -891,6 +1137,17 @@ ImportView::ImportView(wxWindow* parent, AppContext& ctx) : ViewBase(parent, ctx
     undo_->onClick = [this] { UndoImport(); };
     reconcile_ = new FlatButton(header_, "Reconcile now", ButtonStyle::Primary);
     reconcile_->onClick = [this] { ctx_.navigate(NavRequest{ViewId::Reconcile, lastAccount_}); };
+    profiles_ = new FlatButton(header_, L"Profiles\x2026", ButtonStyle::Ghost);
+    profiles_->SetAccessibleName("Manage CSV import profiles");
+    profiles_->onClick = [this] {
+        csvui::ManageProfiles(this, ctx_);
+        UpdateChrome();
+    };
+    editMap_ = new FlatButton(header_, "Edit mapping", ButtonStyle::Secondary);
+    editMap_->SetAccessibleName("Edit the column mapping (Ctrl+M)");
+    editMap_->onClick = [this] { EditMapping(); };
+    header_->Right()->Add(profiles_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
+    header_->Right()->Add(editMap_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
     header_->Right()->Add(choose_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
     header_->Right()->Add(undo_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
     header_->Right()->Add(import_, 0, wxALIGN_CENTER_VERTICAL);
@@ -898,13 +1155,25 @@ ImportView::ImportView(wxWindow* parent, AppContext& ctx) : ViewBase(parent, ctx
     s->Add(header_, 0, wxEXPAND);
     canvas_ = new ImportCanvas(this, this, ctx);
     s->Add(canvas_, 1, wxEXPAND);
+    map_ = new CsvMapPanel(this, ctx);
+    map_->Hide();
+    map_->onChanged = [this] { UpdateChrome(); };
+    s->Add(map_, 1, wxEXPAND);
     SetSizer(s);
     SetDropTarget(new ImportDropTarget(this));
-    // Ctrl+Enter imports from anywhere in the view.
+    // Ctrl+Enter imports from anywhere in the view; on the CSV mapping, Enter goes on to the review.
     Bind(wxEVT_CHAR_HOOK, [this](wxKeyEvent& e) {
-        if ((e.GetKeyCode() == WXK_RETURN || e.GetKeyCode() == WXK_NUMPAD_ENTER) && e.ControlDown() &&
-            (stage_ == Stage::PreviewOfx || stage_ == Stage::PreviewQif)) {
+        bool enter = e.GetKeyCode() == WXK_RETURN || e.GetKeyCode() == WXK_NUMPAD_ENTER;
+        if (enter && e.ControlDown() && (stage_ == Stage::PreviewOfx || stage_ == Stage::PreviewQif)) {
             DoImport();
+            return;
+        }
+        if (enter && stage_ == Stage::MapCsv && !e.AltDown() && !e.ShiftDown()) {
+            ReviewCsv();
+            return;
+        }
+        if (e.ControlDown() && !e.AltDown() && e.GetKeyCode() == 'M' && csv_ && stage_ == Stage::PreviewOfx) {
+            EditMapping();
             return;
         }
         e.Skip();
@@ -913,6 +1182,7 @@ ImportView::ImportView(wxWindow* parent, AppContext& ctx) : ViewBase(parent, ctx
 }
 
 void ImportView::Reload() {
+    if (stage_ == Stage::MapCsv) map_->RefreshAccounts();
     if (stage_ == Stage::PreviewOfx && plan_) Replan(plan_->accountId);
     if (stage_ == Stage::Done && done_.account != tf::kNoId) {
         // undone from the Edit menu: the bank ids are gone, so show the review again
@@ -956,7 +1226,24 @@ void ImportView::BuildModel() {
     const auto& st = plan_->stmt;
 
     // ---- account + why it was chosen
-    if (auto a = L.account(acct)) {
+    if (auto ca = L.account(acct); ca && csv_) {
+        sum_.accountName = theme::u8(ca->name);
+        sum_.accountRecognised = true;
+        if (csvFromProfile_ && acct == csvProfileAccount_)
+            sum_.accountHow = "Remembered for this file format";
+        else if (acct == accountHint_)
+            sum_.accountHow = "The account you were in";
+        else if (wxFileName(path_).GetName().Lower().Contains(sum_.accountName.Lower()))
+            sum_.accountHow = "Named in the file name";
+        else if (csvAccountChosen_ && acct == csvAccount_)
+            sum_.accountHow = "Chosen for this file";
+        else if (csvFromProfile_)
+            sum_.accountHow = "Chosen for this file";
+        else {
+            sum_.accountHow = "No other bank format goes here yet " + kDash + " check the account";
+            sum_.accountRecognised = false;
+        }
+    } else if (auto a = L.account(acct)) {
         sum_.accountName = theme::u8(a->name);
         wxString last4 = st.acctId.size() >= 4 ? theme::u8(st.acctId.substr(st.acctId.size() - 4)) : wxString();
         if (!st.acctId.empty() && a->ofxAcctId == st.acctId) {
@@ -972,6 +1259,16 @@ void ImportView::BuildModel() {
 
     sum_.bank = tf::statementTotals(st);
     sum_.hasRec = LastReconciled(acct, sum_.recDate, sum_.recBalance);
+    if (csv_ && sum_.hasRec && st.start.valid() && sum_.recDate >= st.start) {
+        // a CSV export often reaches back into reconciled months: its opening is the balance
+        // reconciled before its first day, not through the last reconciliation
+        auto q = db.prepare(
+            "SELECT COALESCE(SUM(s.amount),0) FROM splits s JOIN transactions t ON t.id=s.txn_id WHERE s.account_id=? AND s.state='y' AND t.date<?");
+        q.bindAll(acct, st.start.ymd);
+        q.step();
+        sum_.recBalance = tf::Money(q.i64(0));
+        sum_.recDate = st.start.addDays(-1);
+    }
     sum_.stmtDate = st.ledgerBalanceDate.valid() ? st.ledgerBalanceDate : st.end;
     if (st.ledgerBalance) {
         sum_.hasStmtBalance = true;
@@ -1046,7 +1343,14 @@ void ImportView::BuildModel() {
                     if (!t->num.empty() && t->num == it.src.checkNum) how = "Check #" + theme::u8(t->num);
                     else if (dist == 0) how = "Same day";
                     else if (dist < (1 << 20)) how = wxString::Format("%d day%s apart", dist, dist == 1 ? "" : "s");
-                    if (dup) how = "Already imported";
+                    if (dup && csv_) {
+                        auto fq = db.prepare("SELECT fitid FROM splits WHERE id=?");
+                        fq.bind(1, it.matchedSplitId);
+                        std::string fid = fq.step() ? fq.str(0) : std::string();
+                        if (fid == it.src.fitid) how = "Imported before";
+                        else if (state == 'y') how = "Reconciled" + (how.empty() ? wxString() : ", " + how.Lower());
+                        else how = "From the bank already" + (how.empty() ? wxString() : ", " + how.Lower());
+                    } else if (dup) how = "Already imported";
                     else if (state == 'c') how += ", already cleared";
                     r.match = how;
                 }
@@ -1151,6 +1455,15 @@ void ImportView::BuildDone() {
     for (auto& f : done_.matchedFitids)
         if (tf::Id t = txnOf(f); t != tf::kNoId) matched.insert(t);
     done_.hasRec = LastReconciled(acct, done_.recDate, done_.recBalance);
+    if (csv_ && done_.hasRec && done_.start.valid() && done_.recDate >= done_.start) {
+        // the file reaches back into reconciled months: tie its opening to the balance before it
+        auto q = L.db().prepare(
+            "SELECT COALESCE(SUM(s.amount),0) FROM splits s JOIN transactions t ON t.id=s.txn_id WHERE s.account_id=? AND s.state='y' AND t.date<?");
+        q.bindAll(acct, done_.start.ymd);
+        q.step();
+        done_.recBalance = tf::Money(q.i64(0));
+        done_.recDate = done_.start.addDays(-1);
+    }
     const int through = done_.stmtDate.valid() ? done_.stmtDate.ymd : 99991231;
     done_.cleared = tf::Money();
     done_.notCleared = tf::Money();
@@ -1197,7 +1510,9 @@ void ImportView::UndoImport() {
 }
 
 void ImportView::ChooseFile() {
-    wxFileDialog dlg(this, "Import", ctx_.dataDir, "", "Statements and QIF (*.ofx;*.qfx;*.qif)|*.ofx;*.qfx;*.qif|All files (*.*)|*.*",
+    wxFileDialog dlg(this, "Import", ctx_.dataDir, "",
+                     "Bank files (*.ofx;*.qfx;*.qif;*.csv;*.txt)|*.ofx;*.qfx;*.qif;*.csv;*.txt|OFX / QFX statements (*.ofx;*.qfx)|*.ofx;*.qfx|"
+                     "CSV exports (*.csv;*.txt)|*.csv;*.txt|QIF (*.qif)|*.qif|All files (*.*)|*.*",
                      wxFD_OPEN | wxFD_FILE_MUST_EXIST);
     if (dlg.ShowModal() == wxID_OK) LoadFile(dlg.GetPath());
 }
@@ -1206,8 +1521,31 @@ bool ImportView::LoadFile(const wxString& path) {
     path_ = path;
     plan_.reset();
     stmts_.clear();
+    csv_ = false;
     wxString ext = wxFileName(path).GetExt().Lower();
     try {
+        // what the file is: by extension, else by its first bytes (a .txt can hold any of them)
+        std::string bytes;
+        if (ext != "qif" && ext != "ofx" && ext != "qfx") {
+            std::ifstream f(theme::s8(path), std::ios::binary);
+            if (!f) throw std::runtime_error("Cannot open the file.");
+            std::stringstream ss;
+            ss << f.rdbuf();
+            bytes = ss.str();
+            std::string head = bytes.substr(0, 4096);
+            std::string up = head;
+            for (auto& ch : up) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+            if (up.find("OFXHEADER") != std::string::npos || up.find("<OFX>") != std::string::npos) ext = "ofx";
+            else if (up.rfind("!TYPE", 0) == 0 || up.rfind("!ACCOUNT", 0) == 0 || up.rfind("!OPTION", 0) == 0) ext = "qif";
+            else ext = "csv";
+        }
+        if (ext == "csv") {
+            bool ok = LoadCsv(bytes);
+            UpdateChrome();
+            if (ok && stage_ == Stage::MapCsv) map_->FocusFirst();
+            else if (ok) canvas_->SetFocus();
+            return ok;
+        }
         if (ext == "qif") {
             stage_ = Stage::PreviewQif;
             result_ = wxFileName(path).GetFullName() + ": accounts, categories and transfers will be created; this can be undone.";
@@ -1230,6 +1568,7 @@ bool ImportView::LoadFile(const wxString& path) {
             plan_ = std::make_unique<tf::OfxPlan>(tf::planOfxImport(*ctx_.ledger, acct, st));
             TidyPayees();
             stage_ = Stage::PreviewOfx;
+            canvas_->ResetLimits();
         }
     } catch (const std::exception& e) {
         wxMessageBox(theme::u8(e.what()), "Import failed", wxICON_ERROR, this);
@@ -1241,8 +1580,128 @@ bool ImportView::LoadFile(const wxString& path) {
 
 void ImportView::Replan(tf::Id account) {
     if (stmts_.empty() || !plan_) return;
-    plan_ = std::make_unique<tf::OfxPlan>(tf::planOfxImport(*ctx_.ledger, account, stmts_.front()));
+    if (csv_) {
+        if (account != csvAccount_) csvAccountChosen_ = true;
+        csvAccount_ = account;
+        plan_ = std::make_unique<tf::OfxPlan>(tf::csv::planCsvImport(*ctx_.ledger, account, stmts_.front()));
+    } else {
+        plan_ = std::make_unique<tf::OfxPlan>(tf::planOfxImport(*ctx_.ledger, account, stmts_.front()));
+    }
     TidyPayees();
+}
+
+// Where a CSV in a format never seen before most likely goes: an account named in the file name
+// ("savings_sept.csv"), else the account the user was looking at unless another bank format already
+// goes there, else a bank account no format goes to yet, else the account in view, else the first.
+tf::Id ImportView::DefaultAccount() const {
+    auto& L = *ctx_.ledger;
+    auto usable = [&](const tf::Account* a) {
+        return a && !a->placeholder && !a->hidden && a->kind != tf::AccountKind::Security &&
+               (a->type == tf::AccountType::Asset || a->type == tf::AccountType::Liability);
+    };
+    std::set<tf::Id> claimed;
+    for (auto& p : tf::csv::profiles(L)) claimed.insert(p.accountId);
+    wxString stem = wxFileName(path_).GetName().Lower();
+    tf::Id byName = tf::kNoId;
+    size_t longest = 0;
+    for (auto& a : L.accounts()) {
+        wxString n = theme::u8(a.name).Lower();
+        if (usable(&a) && n.length() >= 4 && stem.Contains(n) && n.length() > longest) { byName = a.id; longest = n.length(); }
+    }
+    if (byName != tf::kNoId) return byName;
+    if (usable(L.account(accountHint_)) && !claimed.count(accountHint_)) return accountHint_;
+    for (auto& a : L.accounts())
+        if (usable(&a) && a.kind == tf::AccountKind::Bank && !claimed.count(a.id)) return a.id;
+    if (usable(L.account(accountHint_))) return accountHint_;
+    for (auto& a : L.accounts())
+        if (usable(&a) && a.kind == tf::AccountKind::Bank) return a.id;
+    for (auto& a : L.accounts())
+        if (usable(&a)) return a.id;
+    return tf::kNoId;
+}
+
+// A CSV export: detect its layout, use the stored profile for its columns if there is one, and go
+// straight to the review when nothing needs a person's eye; otherwise show the mapping.
+bool ImportView::LoadCsv(const std::string& bytes) {
+    csv_ = true;
+    csvBytes_ = bytes;
+    csvDet_ = tf::csv::detect(bytes);
+    csvMap_ = csvDet_.mapping;
+    csvFromProfile_ = false;
+    csvAccountChosen_ = false;
+    csvProfileAccount_ = tf::kNoId;
+    csvAccount_ = DefaultAccount();
+    wxString stem = wxFileName(path_).GetName();
+    csvProfileName_ = csvDet_.formatName.empty() ? stem : theme::u8(csvDet_.formatName);
+    csvFormat_ = csvDet_.formatName.empty() ? wxString("New CSV format") : theme::u8(csvDet_.formatName) + " CSV";
+    if (auto prof = tf::csv::profileBySignature(*ctx_.ledger, csvDet_.signature)) {
+        csvMap_ = tf::csv::overlayProfile(csvDet_.mapping, prof->mapping);
+        csvFromProfile_ = true;
+        csvProfileName_ = theme::u8(prof->name);
+        csvFormat_ = theme::u8(prof->name);
+        if (auto* a = ctx_.ledger->account(prof->accountId); a && !a->hidden) {
+            csvAccount_ = prof->accountId;
+            csvProfileAccount_ = prof->accountId;
+        }
+    }
+    if (csvAccount_ == tf::kNoId) {
+        wxMessageBox("Create an account first (or import a QIF).", "Import", wxICON_INFORMATION, this);
+        csv_ = false;
+        stage_ = Stage::Empty;
+        return false;
+    }
+    auto parsed = tf::csv::parse(bytes, csvMap_);
+    bool ready = parsed.okRows > 0 && parsed.missing.empty() && parsed.errorRows == 0;
+    if (ready && (csvFromProfile_ || csvDet_.confident)) {
+        stmts_ = {tf::csv::toStatement(parsed)};
+        plan_ = std::make_unique<tf::OfxPlan>(tf::csv::planCsvImport(*ctx_.ledger, csvAccount_, stmts_.front()));
+        TidyPayees();
+        stage_ = Stage::PreviewOfx;
+        canvas_->ResetLimits();
+        return true;
+    }
+    stage_ = Stage::MapCsv;
+    map_->Load(csvBytes_, csvDet_, csvMap_, csvAccount_, csvProfileName_, csvFromProfile_);
+    return true;
+}
+
+void ImportView::EditMapping() {
+    if (!csv_) return;
+    if (plan_) csvAccount_ = plan_->accountId;
+    plan_.reset();
+    stmts_.clear();
+    stage_ = Stage::MapCsv;
+    map_->Load(csvBytes_, csvDet_, csvMap_, csvAccount_, csvProfileName_, csvFromProfile_);
+    UpdateChrome();
+    map_->FocusFirst();
+}
+
+void ImportView::ReviewCsv() {
+    if (stage_ != Stage::MapCsv) return;
+    if (!map_->Ready()) {
+        wxBell();
+        return;
+    }
+    tf::Id acct = map_->Account();
+    if (acct == tf::kNoId) {
+        map_->FocusFirst();
+        return;
+    }
+    csvMap_ = map_->Mapping();
+    if (acct != csvAccount_) csvAccountChosen_ = true;
+    csvAccount_ = acct;
+    wxString name = map_->ProfileName();
+    if (!name.empty()) {
+        if (name != csvProfileName_) csvFormat_ = name;
+        csvProfileName_ = name;
+    }
+    stmts_ = {tf::csv::toStatement(map_->Parsed())};
+    plan_ = std::make_unique<tf::OfxPlan>(tf::csv::planCsvImport(*ctx_.ledger, acct, stmts_.front()));
+    TidyPayees();
+    stage_ = Stage::PreviewOfx;
+    canvas_->ResetLimits();
+    UpdateChrome();
+    canvas_->SetFocus();
 }
 
 // Proposed payees are title-cased bank text ("Atm Fee Rebate"); restore common banking acronyms
@@ -1333,7 +1792,36 @@ void ImportView::PickAccount(const wxPoint& screenPos) {
 }
 
 void ImportView::DoImport() {
+    if (stage_ == Stage::MapCsv) {
+        ReviewCsv();
+        return;
+    }
+    if (stage_ == Stage::PreviewOfx && plan_ && IncludedCount() == 0) {
+        // every row is already in the register (or left out): nothing to add or clear
+        wxBell();
+        if (ctx_.setStatus)
+            ctx_.setStatus(plan_->count(tf::OfxAction::Duplicate) == static_cast<int>(plan_->items.size())
+                               ? wxString::Format("Nothing to import: all %d rows are already in the register.", static_cast<int>(plan_->items.size()))
+                               : wxString("Nothing to import: every row is left out."));
+        return;
+    }
     if (stage_ == Stage::PreviewOfx && plan_) {
+        if (csv_) {
+            tf::csv::Profile prof;
+            prof.name = theme::s8(csvProfileName_);
+            prof.signature = csvDet_.signature;
+            prof.mapping = csvMap_;
+            prof.accountId = plan_->accountId;
+            if (auto old = tf::csv::profileBySignature(*ctx_.ledger, prof.signature); old && old->name == prof.name) prof.name.clear();
+            else if (old && !tf::csv::checkProfileName(*ctx_.ledger, prof.name, old->id).empty()) prof.name.clear();
+            tf::Id pid = tf::csv::saveProfile(*ctx_.ledger, prof);
+            if (auto saved = tf::csv::profileById(*ctx_.ledger, pid)) {
+                csvProfileName_ = theme::u8(saved->name);
+                csvFormat_ = csvProfileName_;
+                csvFromProfile_ = true;
+                csvProfileAccount_ = saved->accountId;
+            }
+        }
         tf::OfxPlan plan = *plan_;
         tf::OfxApplyResult res;
         const tf::Money before = ctx_.ledger->balance(plan.accountId, std::nullopt, false);
@@ -1357,6 +1845,9 @@ void ImportView::DoImport() {
             else if (it.action == tf::OfxAction::Match) done_.matchedFitids.push_back(it.src.fitid);
         }
         doneFilter_ = DoneFilter::All;
+        if (csv_ && ctx_.setStatus)
+            ctx_.setStatus(L"Imported. The column mapping is saved as \x201C" + csvProfileName_ +
+                           L"\x201D: the next file with these columns needs no mapping. Ctrl+Z undoes the import.");
         auto a = ctx_.ledger->account(lastAccount_);
         result_ = wxString::Format("%d added, %d matched to existing, %d duplicates skipped into ", res.added, res.matched, res.duplicates) +
                   (a ? theme::u8(a->name) : wxString()) + ".";
@@ -1379,8 +1870,16 @@ void ImportView::DoImport() {
 
 void ImportView::UpdateChrome() {
     bool ofx = stage_ == Stage::PreviewOfx;
+    bool mapping = stage_ == Stage::MapCsv;
     BuildModel();
-    import_->Show(ofx || stage_ == Stage::PreviewQif);
+    if (map_->IsShown() != mapping) {
+        map_->Show(mapping);
+        canvas_->Show(!mapping);
+        Layout();
+    }
+    import_->Show(ofx || stage_ == Stage::PreviewQif || mapping);
+    editMap_->Show(ofx && csv_);
+    profiles_->Show(mapping);
     bool ofxDone = stage_ == Stage::Done && done_.account != tf::kNoId;
     reconcile_->Show(ofxDone);
     undo_->Show(ofxDone);
@@ -1399,9 +1898,37 @@ void ImportView::UpdateChrome() {
         import_->SetEnabledLook(n > 0);
         auto& st = plan_->stmt;
         header_->SetTitle("Review " + wxFileName(path_).GetFullName());
-        wxString sub = wxString::Format("%d bank transactions", static_cast<int>(st.txns.size())) + kDot + theme::date(st.start) + " " + kDash + " " +
-                       theme::date(st.end) + kDot + wxString::Format("%d new, %d matched, %d already imported", plan_->count(tf::OfxAction::New),
-                                                                       plan_->count(tf::OfxAction::Match), plan_->count(tf::OfxAction::Duplicate));
+        wxString sub;
+        if (csv_) {
+            sub = csvFormat_ + (csvFromProfile_ ? wxString(", mapped by its profile") : wxString(", columns recognised")) + kDot +
+                  wxString::Format("%d rows", static_cast<int>(st.txns.size())) + kDot + theme::date(st.start) + " " + kDash + " " +
+                  theme::date(st.end) + kDot +
+                  wxString::Format("%d new, %d matched, %d already in register", plan_->count(tf::OfxAction::New),
+                                   plan_->count(tf::OfxAction::Match), plan_->count(tf::OfxAction::Duplicate));
+        } else {
+            sub = wxString::Format("%d bank transactions", static_cast<int>(st.txns.size())) + kDot + theme::date(st.start) + " " + kDash + " " +
+                  theme::date(st.end) + kDot + wxString::Format("%d new, %d matched, %d already imported", plan_->count(tf::OfxAction::New),
+                                                                  plan_->count(tf::OfxAction::Match), plan_->count(tf::OfxAction::Duplicate));
+        }
+        header_->SetSubtitle(sub);
+    } else if (mapping) {
+        auto& p = map_->Parsed();
+        int n = p.okRows;
+        import_->SetLabelText(wxString::Format(n == 1 ? "Review 1 transaction" : "Review %d transactions", n));
+        import_->SetAccessibleName("Review the transactions (Enter)");
+        import_->SetEnabledLook(map_->Ready() && map_->Account() != tf::kNoId);
+        header_->SetTitle("Map columns: " + wxFileName(path_).GetFullName());
+        const auto& m = map_->Mapping();
+        wxString delim = m.delimiter == ';' ? "semicolon" : m.delimiter == '\t' ? "tab" : m.delimiter == '|' ? "pipe" : "comma";
+        wxString what = map_->FromProfile() ? L"Profile \x201C" + csvFormat_ + L"\x201D"
+                        : !csvDet_.formatName.empty() ? "Looks like " + theme::u8(csvDet_.formatName)
+                                                      : wxString("New format");
+        wxString sub = what + kDot + wxString::Format("%d rows", static_cast<int>(p.rows.size())) + kDot + delim + "-separated, " +
+                       tf::csv::encodingLabel(m.encoding);
+        if (m.header) sub += wxString::Format(", header on line %d", m.skipLeading + 1);
+        if (m.skipLeading + m.skipTrailing > 0) sub += wxString::Format(", %d junk lines skipped", m.skipLeading + m.skipTrailing);
+        wxString pat = map_->DatePatternText();
+        if (!pat.empty()) sub += kDot + "dates " + pat;
         header_->SetSubtitle(sub);
     } else if (stage_ == Stage::PreviewQif) {
         import_->SetLabelText("Import");
@@ -1418,7 +1945,7 @@ void ImportView::UpdateChrome() {
         header_->SetSubtitle(wxFileName(path_).GetFullName());
     } else {
         header_->SetTitle("Import");
-        header_->SetSubtitle("OFX, QFX or QIF");
+        header_->SetSubtitle("OFX, QFX, CSV or QIF");
     }
     header_->Layout();
     canvas_->Update();
@@ -1429,6 +1956,31 @@ bool ImportView::ApplyState(const wxString& state) {
         stage_ = Stage::Empty;
         plan_.reset();
         UpdateChrome();
+        return true;
+    }
+    if (state.StartsWith("csv_map=") || state.StartsWith("csv_review=")) {
+        // any file: --state csv_map=<path> (checks the mapping screen on a given export)
+        wxString file = state.AfterFirst('=');
+        if (!LoadFile(file)) return false;
+        if (state.StartsWith("csv_map")) EditMapping();
+        else if (stage_ == Stage::MapCsv) ReviewCsv();
+        if (ctx_.screenshotMode) SetFocus();
+        return true;
+    }
+    if (state == "csv_done") {
+        if (auto* chk = ctx_.ledger->findAccount("Assets:Checking")) accountHint_ = chk->id;
+        if (!LoadFile(wxFileName(ctx_.dataDir, "chase_checking_sep.csv").GetFullPath())) return false;
+        if (stage_ == Stage::MapCsv) ReviewCsv();
+        DoImport();
+        return true;
+    }
+    if (state == "csv_map" || state == "csv_review") {
+        // the sample Chase checking export, started from the Checking register
+        if (auto* chk = ctx_.ledger->findAccount("Assets:Checking")) accountHint_ = chk->id;
+        if (!LoadFile(wxFileName(ctx_.dataDir, "chase_checking_sep.csv").GetFullPath())) return false;
+        if (state == "csv_map") EditMapping();
+        else if (stage_ == Stage::MapCsv) ReviewCsv();
+        if (ctx_.screenshotMode) SetFocus();  // no focus ring on a field in the picture
         return true;
     }
     wxString sample = wxFileName(ctx_.dataDir, "checking_sep.ofx").GetFullPath();
