@@ -22,6 +22,8 @@
 #include "CategoryDialogs.h"
 #include "CategoryOps.h"
 #include "DateField.h"
+#include "Export.h"
+#include "ExportPrint.h"
 #include "Find.h"
 #include "Invest.h"
 #include "InvestDialogs.h"
@@ -84,7 +86,14 @@ bool resolve(const std::string& view, const std::string& stateOverride, AppConte
             tf::insertReport(L, tf::SavedReport{tf::kNoId, "Checking cash flow", chk, 3, 20260928});
         }
     }
-    else if (view == "report_pnl" || view == "report_drill") { r.view = ViewId::Report; r.state = "pnl"; }
+    else if (view == "report_pnl" || view == "report_drill" || view == "export" || view == "print_preview") { r.view = ViewId::Report; r.state = "pnl"; }
+    else if (view == "check_print") {
+        // Checking with two checks marked "Print" (in memory only): 1,234.56 to ACME Plumbing, 87.05
+        r.view = ViewId::Register;
+        r.state = "top";
+        checkui::AddShotChecks(*ctx.ledger);
+        if (auto* chk = ctx.ledger->findAccount("Assets:Checking")) r.accountId = chk->id;
+    }
     else if (view == "report_custom" || view == "report_save") { r.view = ViewId::Report; r.state = "custom"; }
     else if (view.rfind("report_", 0) == 0 && tf::reportKindFromKey(view.substr(7))) {
         // any standard report with its standard options: report_<kind key>, e.g. report_balance_sheet
@@ -386,6 +395,11 @@ private:
 
 void run(MainFrame* frame, AppContext& ctx, const std::string& view, const std::string& state, const std::string& out, int* exitCode) {
     NavRequest req;
+    // the book is loaded into memory: printed and exported headers name the file it came from
+    if (!ctx.shotSourcePath.empty() && ctx.ledger->meta("display_name").empty()) {
+        wxFileName fn(wxString::FromUTF8(ctx.shotSourcePath));
+        ctx.ledger->setMeta("display_name", theme::s8(fn.GetName()));
+    }
     if (!resolve(view, state, ctx, req)) {
         std::fprintf(stderr, "unknown --shot view '%s'\n", view.c_str());
         *exitCode = 2;
@@ -414,6 +428,23 @@ void run(MainFrame* frame, AppContext& ctx, const std::string& view, const std::
     }
     if (view == "schedule_edit" || view == "schedule_due") {
         t->pre = [frame, &ctx, view] { return schedui::ShowForShot(frame, ctx, view); };
+        t->StartOnce(450);
+        return;
+    }
+    if (view == "export" || view == "print_preview") {
+        t->pre = [frame, &ctx, view] {
+            tf::TableDoc d;
+            if (!frame->View(ViewId::Report)->BuildExportDoc(d)) return static_cast<wxWindow*>(nullptr);
+            return exportui::ShowForShot(frame, ctx, d, wxString::FromUTF8(view));
+        };
+        t->StartOnce(450);
+        return;
+    }
+    if (view == "check_print") {
+        t->pre = [frame, &ctx] {
+            auto* chk = ctx.ledger->findAccount("Assets:Checking");
+            return checkui::ShowForShot(frame, ctx, chk ? chk->id : tf::kNoId);
+        };
         t->StartOnce(450);
         return;
     }

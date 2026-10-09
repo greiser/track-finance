@@ -57,6 +57,11 @@ add_library(ledger_core STATIC
   src/core/CsvImport.cpp
   src/core/Schedule.cpp
   src/core/Reports.cpp
+  src/core/Export.cpp
+  src/core/PrintLayout.cpp
+  src/core/Pdf.cpp
+  src/core/QifExport.cpp
+  src/core/Checks.cpp
 )
 target_include_directories(ledger_core PUBLIC src/core)
 target_link_libraries(ledger_core PUBLIC unofficial::sqlite3::sqlite3)
@@ -98,6 +103,7 @@ set(TF_APP_SOURCES
   src/app/views/FindView.cpp
   src/app/views/SchedulesView.cpp
   src/app/ScheduleDialogs.cpp
+  src/app/ExportPrint.cpp
 )
 add_executable(track-finance WIN32 ${TF_APP_SOURCES} src/app/app.rc src/app/track-finance.manifest)
 target_include_directories(track-finance PRIVATE src/app)
@@ -125,6 +131,7 @@ add_executable(ledger_tests
   tests/test_csv.cpp
   tests/test_schedule.cpp
   tests/test_reports.cpp
+  tests/test_export.cpp
 )
 target_link_libraries(ledger_tests PRIVATE ledger_core Catch2::Catch2WithMain)
 target_compile_definitions(ledger_tests PRIVATE TF_DATA_DIR="${CMAKE_SOURCE_DIR}/data")

@@ -1,3 +1,6 @@
+#include "Checks.h"
+#include "Export.h"
+#include "ExportPrint.h"
 #include "views/RegisterView.h"
 
 #include <wx/dcbuffer.h>
@@ -1056,6 +1059,17 @@ RegisterView::RegisterView(wxWindow* parent, AppContext& ctx) : ViewBase(parent,
     search_->Text()->Bind(wxEVT_TEXT, [this](wxCommandEvent& e) { Refilter(); e.Skip(); });
     schedBtn_ = new FlatButton(bar, "Scheduled", ButtonStyle::Ghost);
     schedBtn_->onClick = [this] { SetShowScheduled(!ShowScheduled()); };
+    printChecks_ = new FlatButton(bar, "Print checks", ButtonStyle::Ghost);
+    printChecks_->SetToolTip("Print the checks marked \"Print\" (Ctrl+K)");
+    printChecks_->onClick = [this] { checkui::PrintChecks(this, ctx_, account_); };
+    printChecks_->Hide();
+    exportBtn_ = new FlatButton(bar, "Export", ButtonStyle::Ghost);
+    exportBtn_->SetAccessibleName("Export this register (Ctrl+E)");
+    exportBtn_->SetToolTip("CSV, PDF or a web page (Ctrl+E); Ctrl+P prints");
+    exportBtn_->onClick = [this] {
+        tf::TableDoc d;
+        if (BuildExportDoc(d)) exportui::ExportDoc(this, ctx_, &d);
+    };
     auto* rec = rec_ = new FlatButton(bar, "Reconcile", ButtonStyle::Secondary);
     rec->onClick = [this] { ctx_.navigate(NavRequest{ViewId::Reconcile, account_}); };
     auto* add = add_ = new FlatButton(bar, "+ New transaction", ButtonStyle::Primary);
@@ -1067,6 +1081,8 @@ RegisterView::RegisterView(wxWindow* parent, AppContext& ctx) : ViewBase(parent,
     bs->Add(status_, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, kMargin);
     bs->Add(search_, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, 12);
     bs->AddStretchSpacer(1);
+    bs->Add(printChecks_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4);
+    bs->Add(exportBtn_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4);
     bs->Add(schedBtn_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4);
     bs->Add(rec, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
     bs->Add(add, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, kMargin);
@@ -1105,6 +1121,12 @@ void RegisterView::OnSizeChanged() {
 }
 
 tf::Date RegisterView::Today() const { return ctx_.screenshotMode && ctx_.today.valid() ? ctx_.today : tf::Date::today(); }
+
+bool RegisterView::BuildExportDoc(tf::TableDoc& out) const {
+    if (!ctx_.ledger->account(account_)) return false;
+    out = tf::docFromRegister(*ctx_.ledger, account_);
+    return true;
+}
 
 wxString RegisterView::Title() const {
     auto a = ctx_.ledger->account(account_);
@@ -1168,6 +1190,15 @@ void RegisterView::Reload() {
     cols_.layout(GetClientSize().x);
     auto rows = ctx_.ledger->registerRows(account_);
     UpdateSummary(rows);
+    {
+        int toPrint = 0;
+        for (auto& r : rows)
+            if (tf::isToPrint(r.num) && r.amount.cents < 0) ++toPrint;
+        printChecks_->SetLabelText(wxString::Format("Print checks (%d)", toPrint));
+        printChecks_->SetAccessibleName(wxString::Format("Print %d checks (Ctrl+K)", toPrint));
+        if (printChecks_->IsShown() != (toPrint > 0)) printChecks_->Show(toPrint > 0);
+        printChecks_->GetParent()->Layout();
+    }
     {
         std::vector<RegisterSchedRow> sr;
         bool on = ShowScheduled();

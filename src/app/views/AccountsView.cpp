@@ -1,3 +1,4 @@
+#include "Export.h"
 #include "views/AccountsView.h"
 
 #include "Invest.h"
@@ -1305,4 +1306,9 @@ bool AccountsView::ApplyState(const wxString& state) {
     if (state.empty() || state == "default") return true;
     if (state == "expanded") { canvas_->ExpandAll(); return true; }
     return false;
+}
+
+bool AccountsView::BuildExportDoc(tf::TableDoc& out) const {
+    out = tf::docAccountList(*ctx_.ledger, ctx_.screenshotMode && ctx_.today.valid() ? ctx_.today : tf::Date::today());
+    return true;
 }

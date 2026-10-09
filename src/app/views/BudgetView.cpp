@@ -1,3 +1,6 @@
+#include "Budgets.h"
+#include "Export.h"
+#include "ExportPrint.h"
 #include "views/BudgetView.h"
 
 #include <algorithm>
@@ -210,6 +213,13 @@ public:
         manage_->SetAccessibleName("Manage budgets (Ctrl+Alt+M)");
         manage_->SetToolTip("Rename, duplicate, delete, make default (Ctrl+Alt+M)");
         manage_->onClick = [this] { budgetui::ManageBudgets(this, ctx_); };
+        export_ = new FlatButton(headHost_, "Export", ButtonStyle::Ghost);
+        export_->SetAccessibleName("Export this budget month (Ctrl+E)");
+        export_->SetToolTip("CSV, PDF or a web page of this month (Ctrl+E); Ctrl+P prints");
+        export_->onClick = [this] {
+            tf::TableDoc d;
+            if (view_->BuildExportDoc(d)) exportui::ExportDoc(this, ctx_, &d);
+        };
         SetupAccessible();
         editor_->Bind(wxEVT_TEXT_ENTER, [this](wxCommandEvent&) { CommitEdit(+1); });
         editor_->Bind(wxEVT_TEXT, [this](wxCommandEvent&) { UpdatePreview(); });
@@ -342,9 +352,14 @@ public:
         wxSize chip = chip_->GetBestSize();
         int h = std::max(chip.y, withManage ? man.y : 0);
         int w = chip.x + (withManage ? 4 + man.x : 0);
+        wxSize ex = export_->GetBestSize();
+        bool withExport = withManage && x + w + 4 + ex.x <= StripLeft(showToday_) - 16;
+        if (withExport) w += 4 + ex.x;
         manage_->Show(withManage);
+        export_->Show(withExport);
         chip_->SetSize(0, (h - chip.y) / 2, chip.x, chip.y);
         if (withManage) manage_->SetSize(chip.x + 4, (h - man.y) / 2, man.x, man.y);
+        if (withExport) export_->SetSize(chip.x + 4 + man.x + 4, (h - ex.y) / 2, ex.x, ex.y);
         if (compactHeader_) headHost_->SetSize(20, 37, w, h);
         else headHost_->SetSize(x, 10 + th / 2 - h / 2, w, h);
     }
@@ -1423,6 +1438,7 @@ private:
     bool compactHeader_ = false;  // switcher on the subtitle line (narrow windows)
     bool showToday_ = true;
     FlatButton* manage_ = nullptr;
+    FlatButton* export_ = nullptr;
     std::vector<Row> rows_;
     std::set<int64_t> collapsed_;
     std::vector<HitBox> hits_;
@@ -1592,4 +1608,11 @@ void BudgetView::FillFromAverage() {
             v.push_back({l.categoryId, it == avgSpent3_.end() ? tf::Money() : it->second});
         }
     SetMany("Budget 3-month average", v);
+}
+
+bool BudgetView::BuildExportDoc(tf::TableDoc& out) const {
+    if (month_ == 0) return false;
+    auto b = tf::getBudget(*ctx_.ledger, ctx_.ledger->activeBudget());
+    out = tf::docFromBudget(*ctx_.ledger, data_, b ? b->name : std::string("Budget"));
+    return true;
 }

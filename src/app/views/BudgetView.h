@@ -28,6 +28,7 @@ public:
     void Reload() override;
     bool ApplyState(const wxString& state) override;  // "default", "edit" (budgeted editor open), "yyyymm"
     wxString Title() const override { return "Budget"; }
+    bool BuildExportDoc(tf::TableDoc& out) const override;
 
     int Month() const { return month_; }
     int TodayMonth() const;

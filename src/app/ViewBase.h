@@ -13,6 +13,10 @@
 #include "AppContext.h"
 #include "Theme.h"
 
+namespace tf {
+struct TableDoc;
+}
+
 class ViewBase : public wxPanel {
 public:
     ViewBase(wxWindow* parent, AppContext& ctx) : wxPanel(parent, wxID_ANY), ctx_(ctx) {
@@ -25,6 +29,9 @@ public:
     // The account the user is looking at (register) or has selected (account tree), for the
     // shell's Edit / Close / Delete Account commands. kNoId when none.
     virtual tf::Id SelectedAccount() const { return tf::kNoId; }
+    // What File > Export / Print (Ctrl+E / Ctrl+P) and the view's Export button work on: the
+    // table on screen as a printable / exportable document. False when the view has none.
+    virtual bool BuildExportDoc(tf::TableDoc& out) const { (void)out; return false; }
 
     void EnsureFresh() {
         if (loadedRevision_ != ctx_.ledger->revision()) {

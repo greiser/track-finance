@@ -31,6 +31,8 @@
 #include "views/ReportView.h"
 #include "views/ReportsHomeView.h"
 #include "Reports.h"
+#include "Export.h"
+#include "ExportPrint.h"
 
 namespace {
 enum MenuIds {
@@ -81,6 +83,11 @@ enum MenuIds {
     ID_REPORT_DUPLICATE,
     ID_REPORT_DELETE,
     ID_REPORT_OPTIONS,
+    ID_EXPORT,
+    ID_EXPORT_QIF,
+    ID_EXPORT_CSV_ALL,
+    ID_EXPORT_ACCOUNTS,
+    ID_PRINT_CHECKS,
     ID_REPORT_SAVED_FIRST,  // saved reports: ID_REPORT_SAVED_FIRST + index (up to 50)
     ID_REPORT_SAVED_LAST = ID_REPORT_SAVED_FIRST + 49,
 };
@@ -191,6 +198,15 @@ void MainFrame::BuildMenu() {
     file->Append(ID_CSV_PROFILES, "CSV Import &Profiles...");
     file->Append(ID_RECONCILE, "&Reconcile Account...\tCtrl+R");
     file->AppendSeparator();
+    file->Append(ID_EXPORT, "&Export...\tCtrl+E");
+    file->Append(ID_EXPORT_QIF, "Export Book to &QIF...");
+    file->Append(ID_EXPORT_CSV_ALL, "Export All &Transactions to CSV...");
+    file->Append(ID_EXPORT_ACCOUNTS, "Export Account &List to CSV...");
+    file->Append(wxID_PRINT, "&Print...\tCtrl+P");
+    file->Append(wxID_PREVIEW, "Print Pre&view...");
+    file->Append(wxID_PAGE_SETUP, "Page Set&up...");
+    file->Append(ID_PRINT_CHECKS, "Print C&hecks...\tCtrl+K");
+    file->AppendSeparator();
     file->Append(wxID_EXIT, "E&xit");
     auto* edit = new wxMenu;
     edit->Append(wxID_UNDO, "&Undo\tCtrl+Z");
@@ -281,6 +297,34 @@ void MainFrame::BuildMenu() {
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { OnNew(); }, wxID_NEW);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { OnImport(); }, ID_IMPORT);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { csvui::ManageProfiles(this, ctx_); }, ID_CSV_PROFILES);
+    // Export & print: the current view's table (a report, register, find results, holdings, budget)
+    auto viewDoc = [this](tf::TableDoc& d) {
+        auto* v = CurrentView();
+        return v && v->BuildExportDoc(d);
+    };
+    Bind(wxEVT_MENU, [this, viewDoc](wxCommandEvent&) {
+        tf::TableDoc d;
+        bool has = viewDoc(d);
+        exportui::ExportDoc(this, ctx_, has ? &d : nullptr, has ? exportui::Target::ViewCsv : exportui::Target::BookQif);
+    }, ID_EXPORT);
+    Bind(wxEVT_MENU, [this, viewDoc](wxCommandEvent& e) {
+        tf::TableDoc d;
+        bool has = viewDoc(d);
+        auto t = e.GetId() == ID_EXPORT_QIF ? exportui::Target::BookQif : e.GetId() == ID_EXPORT_CSV_ALL ? exportui::Target::BookCsv : exportui::Target::AccountList;
+        exportui::ExportDoc(this, ctx_, has ? &d : nullptr, t);
+    }, ID_EXPORT_QIF, ID_EXPORT_ACCOUNTS);
+    auto printIt = [this, viewDoc](wxCommandEvent&) {
+        tf::TableDoc d;
+        if (viewDoc(d)) exportui::PrintDoc(this, ctx_, d);
+        else SetStatusText("Nothing to print on this screen: open a report, a register, the budget, holdings, accounts or find results.", 0);
+    };
+    Bind(wxEVT_MENU, printIt, wxID_PRINT);
+    Bind(wxEVT_MENU, printIt, wxID_PREVIEW);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { exportui::PageSetup(this, ctx_); }, wxID_PAGE_SETUP);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) {
+        tf::Id acct = (current_ == ViewId::Register || current_ == ViewId::Reconcile) ? currentAccount_ : tf::kNoId;
+        checkui::PrintChecks(this, ctx_, acct);
+    }, ID_PRINT_CHECKS);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) {
         NavRequest r{ViewId::Reconcile, currentAccount_};
         NavigateTo(r);

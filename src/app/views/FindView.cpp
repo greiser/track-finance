@@ -1,3 +1,5 @@
+#include "Export.h"
+#include "ExportPrint.h"
 #include "views/FindView.h"
 
 #include <wx/checkbox.h>
@@ -761,6 +763,10 @@ public:
         recat_ = add(L"Recategorize\x2026", "Recategorize selected (C)", [this] { view_->RecategorizeSelection(); });
         clear_ = add("Mark cleared", "Mark selected cleared (Space)", [this] { view_->ToggleClearedSelection(); });
         del_ = add("Delete", "Delete selected (Delete)", [this] { view_->DeleteSelection(); }, ButtonStyle::Danger);
+        export_ = add("Export", "Export the results (Ctrl+E)", [this] {
+            tf::TableDoc d;
+            if (view_->BuildExportDoc(d)) exportui::ExportDoc(view_, view_->Ctx(), &d);
+        }, ButtonStyle::Ghost);
         s->AddSpacer(kMargin);
         SetSizer(s);
         Bind(wxEVT_PAINT, &FindResultsBar::OnPaint, this);
@@ -782,6 +788,7 @@ public:
         open_->SetEnabledLook(selected == 1);
         edit_->SetEnabledLook(selected == 1 && canEdit);
         clear_->SetLabelText(selected > 0 && allCleared ? "Mark uncleared" : "Mark cleared");
+        export_->SetEnabledLook(!r.hits.empty());
         Layout();
         Refresh();
     }
@@ -802,7 +809,7 @@ private:
         dc.DrawText(sub_, x, y + 2);
     }
     FindView* view_;
-    FlatButton *open_, *edit_, *recat_, *clear_, *del_;
+    FlatButton *open_, *edit_, *recat_, *clear_, *del_, *export_;
     wxString text_, sub_;
 };
 
@@ -1879,6 +1886,15 @@ void FindView::BuildCard() {
 }
 
 tf::Date FindView::Today() const { return ctx_.screenshotMode && ctx_.today.valid() ? ctx_.today : tf::Date::today(); }
+
+bool FindView::BuildExportDoc(tf::TableDoc& out) const {
+    out = tf::docFromFind(*ctx_.ledger, result_, theme::s8(Describe(spec_.current())));
+    if (searchId_ != tf::kNoId && !savedName_.empty()) {
+        out.title = theme::s8(savedName_);
+        out.fileStem = tf::safeFileStem(out.title);
+    }
+    return true;
+}
 
 wxString FindView::Title() const { return searchId_ != tf::kNoId ? savedName_ : wxString("Find"); }
 
