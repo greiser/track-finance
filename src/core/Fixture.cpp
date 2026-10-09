@@ -5,6 +5,7 @@
 #include <sstream>
 #include <vector>
 
+#include "CategoryOps.h"
 #include "QifImport.h"
 
 namespace tf {
@@ -57,6 +58,16 @@ FixtureInfo buildFixture(const std::string& dbPath, const std::string& dataDir) 
     FixtureInfo info;
     info.budgetCells = importBudgetCsv(l, (fs::path(dataDir) / "budget_2026.csv").string(), 2026);
     info.transactions = l.transactionCount();
+    // tax lines, as a user preparing a return would map them
+    const char* map[][2] = {
+        {"Income:Salary", "W2:1"},          {"Income:Bonus", "W2:1"},
+        {"Income:Interest", "SchB:1"},      {"Expenses:Taxes:Federal", "W2:2"},
+        {"Expenses:Taxes:State", "W2:17"},  {"Expenses:Taxes:Social Security", "W2:4"},
+        {"Expenses:Taxes:Medicare", "W2:6"}, {"Expenses:Health:Medical", "SchA:1"},
+        {"Expenses:Health:Pharmacy", "SchA:1"},
+    };
+    for (auto& m : map)
+        if (auto* a = l.findAccount(m[0])) setCategoryTaxLine(l, a->id, m[1]);
     l.setMeta("fixture", "sample.qif+budget_2026.csv");
     l.db().exec("PRAGMA wal_checkpoint(TRUNCATE)");
     return info;

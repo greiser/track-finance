@@ -36,7 +36,7 @@ struct MonthFunds {
 BudgetMonth BudgetEngine::month(int monthKey) const {
     BudgetMonth out;
     out.monthKey = monthKey;
-    auto cats = ledger_.budgetCategories();
+    auto cats = ledger_.budgetCategories(true);
     int start = firstMonth();
     if (start == 0 || start > monthKey) start = monthKey;
 
@@ -107,9 +107,16 @@ BudgetMonth BudgetEngine::month(int monthKey) const {
         for (auto& [id, v] : f.withheldBy) withheldOnly.insert(id);
     for (auto& [k, v] : assignedAll) withheldOnly.erase(k.first);
     for (auto id : envelopeUse) withheldOnly.erase(id);
+    // A hidden category stays an envelope while it holds history (activity or budget amounts), so
+    // hiding one never makes money disappear from the budget; the view decides whether to list it.
+    std::set<Id> budgeted;
+    for (auto& [k, v] : assignedAll) budgeted.insert(k.first);
     std::vector<const Account*> envs;
-    for (auto c : cats)
-        if (!withheldOnly.count(c->id)) envs.push_back(c);
+    for (auto c : cats) {
+        if (withheldOnly.count(c->id)) continue;
+        if (c->hidden && !envelopeUse.count(c->id) && !budgeted.count(c->id)) continue;
+        envs.push_back(c);
+    }
 
     std::unordered_map<Id, bool> carryNeg;
     for (auto c : envs) carryNeg[c->id] = ledger_.carryNegative(c->id);
@@ -155,6 +162,7 @@ BudgetMonth BudgetEngine::month(int monthKey) const {
                 BudgetLine l;
                 l.categoryId = c->id;
                 l.groupId = c->parentId;
+                l.hidden = c->hidden;
                 l.carryIn = carry;
                 l.assigned = a;
                 l.activity = ac;

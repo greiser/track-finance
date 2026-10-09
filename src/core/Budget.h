@@ -34,6 +34,7 @@ struct BudgetLine {
     Money assigned;
     Money activity;
     Money available;
+    bool hidden = false;  // hidden category that still carries history (listed only while it matters)
 };
 
 struct BudgetGroup {

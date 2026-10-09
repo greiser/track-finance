@@ -5,10 +5,13 @@
 #include <set>
 
 #include <wx/dcbuffer.h>
+#include <wx/menu.h>
 #include <wx/graphics.h>
 #include <wx/sizer.h>
 #include <wx/textctrl.h>
 
+#include "CategoryDialogs.h"
+#include "CategoryOps.h"
 #include "Widgets.h"
 
 using theme::colors;
@@ -112,6 +115,11 @@ public:
             if (!dragThumb_) SetHover(-1);
         });
         Bind(wxEVT_LEFT_DOWN, &BudgetCanvas::OnLeftDown, this);
+        Bind(wxEVT_RIGHT_DOWN, [this](wxMouseEvent& e) { ShowMenu(e.GetPosition()); });
+        Bind(wxEVT_CONTEXT_MENU, [this](wxContextMenuEvent& e) {
+            if (e.GetPosition() == wxDefaultPosition) ShowMenu(wxPoint(TableRect().x + 40, TableRect().y + kHeadH));
+            else e.Skip();
+        });
         Bind(wxEVT_LEFT_UP, [this](wxMouseEvent&) {
             if (dragThumb_) { dragThumb_ = false; if (HasCapture()) ReleaseMouse(); }
         });
@@ -128,6 +136,8 @@ public:
                 case WXK_UP: ScrollBy(-kLineH); break;
                 case WXK_DOWN: ScrollBy(kLineH); break;
                 case WXK_RETURN: BeginEditFirst(); break;
+                case WXK_INSERT:
+                case WXK_NUMPAD_INSERT: AddCategory(tf::kNoId); break;
                 default: e.Skip();
             }
         });
@@ -141,7 +151,9 @@ public:
             gr.group = true;
             gr.id = g.groupId;
             gr.name = theme::u8(g.name);
-            gr.count = static_cast<int>(g.lines.size());
+            gr.count = 0;
+            for (auto& l : g.lines)
+                if (!(l.hidden && l.assigned.isZero() && l.activity.isZero() && l.available.isZero())) gr.count++;
             gr.assigned = g.assigned;
             gr.activity = g.activity;
             gr.available = g.available;
@@ -149,12 +161,14 @@ public:
             rows_.push_back(gr);
             if (collapsed_.count(g.groupId)) continue;
             for (auto& l : g.lines) {
+                if (l.hidden && l.assigned.isZero() && l.activity.isZero() && l.available.isZero()) continue;
                 auto a = ctx_.ledger->account(l.categoryId);
                 Row r;
                 r.id = l.categoryId;
                 r.groupId = g.groupId;
                 r.group = false;
                 r.name = a ? theme::u8(a->name) : wxString("?");
+                if (l.hidden) r.name += " (hidden)";
                 r.carry = l.carryIn;
                 r.assigned = l.assigned;
                 r.activity = l.activity;
@@ -190,7 +204,7 @@ private:
         tf::Money carry, assigned, activity, available;
     };
 
-    enum class Hit { None, Prev, Next, Month, Today, Group, Cell, Row, Cover, CoverAll, CopyLast, Average, Thumb };
+    enum class Hit { None, Prev, Next, Month, Today, Group, Cell, Row, Cover, CoverAll, CopyLast, Average, Thumb, AddCat };
     struct HitBox {
         wxRect r;
         Hit kind;
@@ -374,7 +388,9 @@ private:
             } else if (hb.kind == Hit::Average) {
                 tip = "Set every category's budget to its average spending over the last 3 months (undo with Ctrl+Z)";
             } else if (hb.kind == Hit::Group) {
-                tip = "Collapse or expand";
+                tip = "Collapse or expand. Right-click for category actions";
+            } else if (hb.kind == Hit::AddCat) {
+                tip = hb.arg ? wxString("Add a category to this group") : wxString("Add a spending category (Insert)");
             }
         }
         if (tip != tip_) {
@@ -430,6 +446,7 @@ private:
             case Hit::CoverAll: view_->CoverAll(); break;
             case Hit::CopyLast: view_->FillFromLastMonth(); break;
             case Hit::Average: view_->FillFromAverage(); break;
+            case Hit::AddCat: AddCategory(hb.arg); break;
             case Hit::Thumb:
                 dragThumb_ = true;
                 dragY0_ = e.GetY();
@@ -439,6 +456,57 @@ private:
             case Hit::None: break;
         }
     }
+    // New category from the budget: inside `group` (a parent account; kNoId = top level). The new
+    // category is listed right away with its budget cell open, so the amount can be typed next.
+    void AddCategory(tf::Id group) {
+        if (editCat_ != tf::kNoId) CommitEdit(0);
+        tf::Id made = catui::NewCategory(this, ctx_, tf::AccountType::Expense, group);
+        if (made == tf::kNoId) return;
+        if (auto* a = ctx_.ledger->account(made)) collapsed_.erase(a->parentId);
+        view_->EnsureFresh();
+        Rebuild();
+        int idx = IndexOf(made);
+        if (idx >= 0) BeginEdit(idx);
+    }
+    void ShowMenu(const wxPoint& pt) {
+        int h = HitIndex(pt);
+        tf::Id cat = tf::kNoId, group = tf::kNoId;
+        if (h >= 0) {
+            auto& hb = hits_[h];
+            if ((hb.kind == Hit::Row || hb.kind == Hit::Cell) && hb.arg >= 0 && hb.arg < static_cast<int64_t>(rows_.size())) {
+                cat = rows_[static_cast<size_t>(hb.arg)].id;
+                group = rows_[static_cast<size_t>(hb.arg)].groupId;
+            } else if (hb.kind == Hit::Group || (hb.kind == Hit::AddCat && hb.arg)) {
+                group = hb.arg;
+            }
+        }
+        auto& L = *ctx_.ledger;
+        enum { kNewIn = 1, kNewTop, kManage, kCat = 100 };
+        wxMenu m;
+        auto* g = L.account(group);
+        bool realGroup = g && g->parentId != tf::kNoId;
+        if (realGroup) m.Append(kNewIn, wxString::Format("&New category in %s...", theme::u8(g->name)));
+        m.Append(kNewTop, "New &top-level category...\tIns");
+        tf::Id target = cat != tf::kNoId ? cat : (realGroup ? group : tf::kNoId);
+        if (target != tf::kNoId) {
+            auto* a = L.account(target);
+            wxString nm = theme::u8(a->name);
+            m.AppendSeparator();
+            m.Append(kCat + 2, wxString::Format("&Rename %s...", nm));
+            m.Append(kCat + 3, wxString::Format("&Move %s...", nm));
+            if (L.children(target).empty()) m.Append(kCat + 4, wxString::Format("Mer&ge %s into...", nm));
+            m.Append(kCat + 5, a->hidden ? wxString::Format("S&how %s", nm) : wxString::Format("&Hide %s", nm));
+            m.Append(kCat + 6, wxString::Format("&Delete %s...", nm));
+        }
+        m.AppendSeparator();
+        m.Append(kManage, "Manage &categories...\tCtrl+Shift+C");
+        int choice = GetPopupMenuSelectionFromUser(m, pt);
+        if (choice == kNewIn) AddCategory(group);
+        else if (choice == kNewTop) AddCategory(tf::kNoId);
+        else if (choice == kManage) { if (ctx_.navigate) ctx_.navigate(NavRequest{ViewId::Categories, target}); }
+        else catui::HandleCategoryItem(choice, this, ctx_, target, kCat);
+    }
+
     bool IsHover(Hit k, int64_t arg) const { return hoverKind_ == k && hoverArg_ == arg; }
     void AddHit(const wxRect& r, Hit k, int64_t arg = 0) { hits_.push_back({r, k, arg}); }
 
@@ -621,6 +689,19 @@ private:
         // ---- sticky header with column totals
         int ly = t.y + 9, vy = t.y + 26;
         Label(dc, "CATEGORY", cols.name, ly, c.textMuted);
+        {
+            // "+ Add category": always visible, next to the column label
+            dc.SetFont(theme::font(Font::SmallBold));
+            int lx = cols.name + dc.GetTextExtent("CATEGORY").x + 14;
+            wxString add = "+ Add category";
+            auto as = dc.GetTextExtent(add);
+            wxRect ar(lx - 6, ly - 3, as.x + 12, as.y + 6);
+            bool hov = IsHover(Hit::AddCat, 0);
+            if (hov) theme::fillRoundRect(dc, ar, 4, c.accentSoft);
+            dc.SetTextForeground(c.accent);
+            dc.DrawText(add, lx, ly);
+            AddHit(ar, Hit::AddCat, 0);
+        }
         dc.SetFont(theme::font(Font::Small));
         dc.SetTextForeground(c.textFaint);
         dc.DrawText(collapsed_.empty() ? wxString("Click a budgeted amount to edit") : wxString::Format("%d groups collapsed", static_cast<int>(collapsed_.size())),
@@ -704,6 +785,18 @@ private:
                 dc.SetTextForeground(!gd.isZero() ? c.accent : (gav.cents < 0 ? c.negative : c.text));
                 theme::drawTextRight(dc, Amount(gav), cols.available, ty);
                 AddHit(wxRect(rr.x, std::max(rr.y, b.y), rr.width, h), Hit::Group, r.id);
+                if (IsHover(Hit::Group, r.id) || IsHover(Hit::AddCat, r.id)) {
+                    dc.SetFont(theme::font(Font::Small));
+                    int px = cols.name + 18 + nw + 7 + dc.GetTextExtent(wxString::Format("%d", r.count)).x + 12;
+                    wxRect pr(px, cy - 10, 20, 20);
+                    bool on = IsHover(Hit::AddCat, r.id);
+                    theme::fillRoundRect(dc, pr, 10, on ? c.accent : c.surface, on ? c.accent : c.borderStrong);
+                    dc.SetFont(theme::font(Font::BodyBold));
+                    dc.SetTextForeground(on ? c.accentText : c.accent);
+                    auto ps = dc.GetTextExtent("+");
+                    dc.DrawText("+", pr.x + (pr.width - ps.x) / 2, pr.y + (pr.height - ps.y) / 2 - 1);
+                    if (pr.y >= b.y) AddHit(pr, Hit::AddCat, r.id);
+                }
             } else {
                 AddHit(wxRect(rr.x, std::max(rr.y, b.y), rr.width, std::min(rr.GetBottom(), b.GetBottom()) - std::max(rr.y, b.y) + 1), Hit::Row, idx);
                 dc.SetFont(theme::font(Font::Body));

@@ -7,7 +7,7 @@
 #include "Commands.h"
 #include "Ledger.h"
 
-enum class ViewId { Accounts, Register, Budget, Reports, Import, Reconcile };
+enum class ViewId { Accounts, Register, Budget, Reports, Import, Reconcile, Categories };
 
 struct NavRequest {
     ViewId view = ViewId::Accounts;
