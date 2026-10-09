@@ -206,6 +206,17 @@ CREATE TABLE IF NOT EXISTS saved_searches(
   spec TEXT NOT NULL,
   sort_order INTEGER NOT NULL DEFAULT 0);
 )SQL");
+    // Saved reports (Reports.h). Older books gain the table when opened; the options are stored
+    // as text, so new report options need no migration and nothing else in the book changes.
+    db_.exec(R"SQL(
+CREATE TABLE IF NOT EXISTS saved_reports(
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  kind TEXT NOT NULL,
+  spec TEXT NOT NULL,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created INTEGER NOT NULL DEFAULT 0);
+)SQL");
     // CSV import profiles (CsvImport.h): one per bank file format, found again by the file's
     // header signature. Older books gain the table when opened; the mapping is stored as text, so
     // new mapping options need no migration.

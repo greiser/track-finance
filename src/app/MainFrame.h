@@ -33,6 +33,7 @@ private:
     void OnImport();
     void RebuildFindMenu();  // saved searches at the bottom of the Find menu
     void RebuildBudgetMenu();  // named budgets: switch, compare, new, duplicate, rename, delete, manage
+    void RebuildReportsMenu();  // saved reports at the bottom of the Reports menu
 
     AppContext& ctx_;
     NavSidebar* sidebar_ = nullptr;
@@ -45,4 +46,7 @@ private:
     wxMenu* budgetMenu_ = nullptr;
     size_t findFixedItems_ = 0;
     std::vector<tf::Id> savedIds_;
+    wxMenu* reportsMenu_ = nullptr;
+    size_t reportsFixedItems_ = 0;
+    std::vector<tf::Id> savedReportIds_;
 };

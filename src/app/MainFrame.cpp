@@ -28,6 +28,9 @@
 #include "views/SchedulesView.h"
 #include "ScheduleDialogs.h"
 #include "views/ReportsView.h"
+#include "views/ReportView.h"
+#include "views/ReportsHomeView.h"
+#include "Reports.h"
 
 namespace {
 enum MenuIds {
@@ -67,6 +70,19 @@ enum MenuIds {
     ID_FIND_SAVED_LAST = ID_FIND_SAVED_FIRST + 49,
     ID_BUDGET_BASE,       // Budget menu: budgetui::AppendBudgetItems ids
     ID_BUDGET_LAST = ID_BUDGET_BASE + budgetui::kMenuSpan - 1,
+    ID_REPORT_KIND_FIRST,  // Reports menu: one item per standard report (ReportKind 1..14)
+    ID_REPORT_KIND_LAST = ID_REPORT_KIND_FIRST + 20,
+    ID_REPORT_DASH_SPENDING,
+    ID_REPORT_DASH_INCOME,
+    ID_REPORT_DASH_NETWORTH,
+    ID_REPORT_SAVE,
+    ID_REPORT_SAVE_AS,
+    ID_REPORT_RENAME,
+    ID_REPORT_DUPLICATE,
+    ID_REPORT_DELETE,
+    ID_REPORT_OPTIONS,
+    ID_REPORT_SAVED_FIRST,  // saved reports: ID_REPORT_SAVED_FIRST + index (up to 50)
+    ID_REPORT_SAVED_LAST = ID_REPORT_SAVED_FIRST + 49,
 };
 }
 
@@ -100,6 +116,8 @@ MainFrame::MainFrame(AppContext& ctx, const wxSize& clientSize)
     add(ViewId::Holdings, new HoldingsView(book_, ctx_));
     add(ViewId::Find, new FindView(book_, ctx_));
     add(ViewId::Schedules, new SchedulesView(book_, ctx_));
+    add(ViewId::ReportsHome, new ReportsHomeView(book_, ctx_));
+    add(ViewId::Report, new ReportView(book_, ctx_));
     root->Add(book_, 1, wxEXPAND);
     SetSizer(root);
 
@@ -111,7 +129,27 @@ MainFrame::MainFrame(AppContext& ctx, const wxSize& clientSize)
     sidebar_->Reload();
     RebuildFindMenu();
     RebuildBudgetMenu();
+    RebuildReportsMenu();
     UpdateTitle();
+}
+
+void MainFrame::RebuildReportsMenu() {
+    if (!reportsMenu_) return;
+    while (reportsMenu_->GetMenuItemCount() > reportsFixedItems_) reportsMenu_->Destroy(reportsMenu_->FindItemByPosition(reportsFixedItems_));
+    savedReportIds_.clear();
+    auto all = tf::savedReports(*ctx_.ledger);
+    reportsMenu_->AppendSeparator();
+    if (all.empty()) {
+        reportsMenu_->Append(ID_REPORT_SAVED_FIRST, "(No saved reports yet)")->Enable(false);
+        return;
+    }
+    for (size_t i = 0; i < all.size() && i < 50; ++i) {
+        wxString label = theme::u8(all[i].name);
+        label.Replace("&", "&&");
+        if (i < 9) label = wxString::Format("&%d  ", static_cast<int>(i) + 1) + label;
+        reportsMenu_->Append(ID_REPORT_SAVED_FIRST + static_cast<int>(i), label);
+        savedReportIds_.push_back(all[i].id);
+    }
 }
 
 void MainFrame::RebuildBudgetMenu() {
@@ -169,7 +207,7 @@ void MainFrame::BuildMenu() {
     view->Append(ID_VIEW_BUDGET, "&Budget\tCtrl+1");
     view->Append(ID_VIEW_REGISTER, "&Register\tCtrl+2");
     view->Append(ID_VIEW_ACCOUNTS, "&Accounts\tCtrl+3");
-    view->Append(ID_VIEW_REPORTS, "R&eports\tCtrl+4");
+    view->Append(ID_VIEW_REPORTS, "R&eports Home\tCtrl+4");
     view->Append(ID_VIEW_IMPORT, "&Import\tCtrl+5");
     view->Append(ID_VIEW_CATEGORIES, "&Categories\tCtrl+6");
     view->Append(ID_VIEW_SCHEDULES, "Bills && &Income\tCtrl+7");
@@ -191,12 +229,47 @@ void MainFrame::BuildMenu() {
     inv->Append(ID_INV_NEW, "Other &Transaction...\tCtrl+T");
     inv->AppendSeparator();
     inv->Append(ID_INV_PRICES, "&Update Prices...\tCtrl+Shift+P");
+    auto* rep = reportsMenu_ = new wxMenu;
+    rep->Append(ID_VIEW_REPORTS + 0, "Reports &Home");
+    rep->AppendSeparator();
+    {
+        // the standard reports by group, as on Reports home
+        bool firstGroup = true;
+        for (auto& g : tf::reportGroups()) {
+            if (!firstGroup) rep->AppendSeparator();
+            firstGroup = false;
+            for (auto k : g.kinds) {
+                wxString label = wxString(tf::reportKindName(k));
+                label.Replace("&", "&&");
+                if (k == tf::ReportKind::IncomeStatement) label = "&Income Statement (Profit && Loss)";
+                else if (k == tf::ReportKind::BalanceSheet) label = "&Balance Sheet";
+                else if (k == tf::ReportKind::Transactions) label = "&Transaction Report";
+                else if (k == tf::ReportKind::CashFlow) label = "&Cash Flow";
+                else if (k == tf::ReportKind::BudgetVsActual) label = "B&udget vs Actual";
+                rep->Append(ID_REPORT_KIND_FIRST + static_cast<int>(k), label);
+            }
+            if (std::string(g.name) == "Charts") {
+                rep->Append(ID_REPORT_DASH_SPENDING, "&Spending Dashboard");
+                rep->Append(ID_REPORT_DASH_INCOME, "Income vs Expense Dashboard");
+                rep->Append(ID_REPORT_DASH_NETWORTH, "&Net Worth Dashboard");
+            }
+        }
+    }
+    rep->AppendSeparator();
+    rep->Append(ID_REPORT_OPTIONS, "Show or Hide &Options\tCtrl+O");
+    rep->Append(ID_REPORT_SAVE, "&Save Report\tCtrl+S");
+    rep->Append(ID_REPORT_SAVE_AS, "Save Report &As...");
+    rep->Append(ID_REPORT_RENAME, "&Rename Saved Report...");
+    rep->Append(ID_REPORT_DUPLICATE, "&Duplicate Saved Report");
+    rep->Append(ID_REPORT_DELETE, "Delete Saved Report");
+    reportsFixedItems_ = rep->GetMenuItemCount();
     auto* bar = new wxMenuBar;
     bar->Append(file, "&File");
     bar->Append(edit, "&Edit");
     bar->Append(view, "&View");
     budgetMenu_ = new wxMenu;
     bar->Append(budgetMenu_, "&Budget");
+    bar->Append(rep, "&Reports");
     bar->Append(find, "Fi&nd");
     bar->Append(inv, "&Investments");
     bar->Append(tools, "&Tools");
@@ -232,6 +305,13 @@ void MainFrame::BuildMenu() {
             static_cast<SchedulesView*>(View(ViewId::Schedules))->EditSelected();
             return;
         }
+        if (current_ == ViewId::ReportsHome || current_ == ViewId::Report) {
+            // F2 on Reports home or a saved report renames the saved report
+            tf::Id id = current_ == ViewId::Report ? static_cast<ReportView*>(View(ViewId::Report))->CurrentSaved()
+                                                   : static_cast<ReportsHomeView*>(View(ViewId::ReportsHome))->SelectedSaved();
+            if (id != tf::kNoId) reportui::RenameReport(this, ctx_, id);
+            return;
+        }
         acctui::EditAccount(this, ctx_, SelectedAccount());
     }, ID_ACCT_EDIT);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) {
@@ -252,6 +332,13 @@ void MainFrame::BuildMenu() {
         acctui::DeleteAccount(this, ctx_, SelectedAccount());
     }, ID_ACCT_DELETE);
     auto acctUi = [this](wxUpdateUIEvent& e) {
+        if ((current_ == ViewId::ReportsHome || current_ == ViewId::Report) && e.GetId() == ID_ACCT_EDIT) {
+            tf::Id id = current_ == ViewId::Report ? static_cast<ReportView*>(View(ViewId::Report))->CurrentSaved()
+                                                   : static_cast<ReportsHomeView*>(View(ViewId::ReportsHome))->SelectedSaved();
+            e.Enable(id != tf::kNoId);
+            e.SetText("&Rename Saved Report...\tF2");
+            return;
+        }
         if (current_ == ViewId::Schedules && e.GetId() == ID_ACCT_EDIT) {
             // F2 on Bills & income edits the selected schedule
             e.Enable(static_cast<SchedulesView*>(View(ViewId::Schedules))->Selected() != nullptr);
@@ -310,9 +397,62 @@ void MainFrame::BuildMenu() {
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { NavigateTo(NavRequest{ViewId::Find, tf::kNoId, "focus"}); }, ID_FIND);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { NavigateTo(NavRequest{ViewId::Find, tf::kNoId, "new"}); }, ID_FIND_NEW);
     Bind(wxEVT_MENU, [this, findView](wxCommandEvent&) {
+        // on a report, Ctrl+Shift+S saves the report as a new one
+        if (current_ == ViewId::Report) {
+            static_cast<ReportView*>(View(ViewId::Report))->SaveReportAs();
+            return;
+        }
         if (current_ != ViewId::Find) NavigateTo(NavRequest{ViewId::Find});
         findView()->SaveSearch();
     }, ID_FIND_SAVE);
+    // Reports
+    auto reportView = [this] { return static_cast<ReportView*>(View(ViewId::Report)); };
+    auto homeView = [this] { return static_cast<ReportsHomeView*>(View(ViewId::ReportsHome)); };
+    Bind(wxEVT_MENU, [this](wxCommandEvent& e) {
+        NavRequest r{ViewId::Report};
+        r.reportKind = e.GetId() - ID_REPORT_KIND_FIRST;
+        NavigateTo(r);
+    }, ID_REPORT_KIND_FIRST, ID_REPORT_KIND_LAST);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { NavigateTo(NavRequest{ViewId::Reports, tf::kNoId, "spending"}); }, ID_REPORT_DASH_SPENDING);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { NavigateTo(NavRequest{ViewId::Reports, tf::kNoId, "income_expense"}); }, ID_REPORT_DASH_INCOME);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { NavigateTo(NavRequest{ViewId::Reports, tf::kNoId, "networth"}); }, ID_REPORT_DASH_NETWORTH);
+    Bind(wxEVT_MENU, [this, reportView](wxCommandEvent&) { if (current_ == ViewId::Report) reportView()->SaveReport(); }, ID_REPORT_SAVE);
+    Bind(wxEVT_MENU, [this, reportView](wxCommandEvent&) { if (current_ == ViewId::Report) reportView()->SaveReportAs(); }, ID_REPORT_SAVE_AS);
+    Bind(wxEVT_MENU, [this, reportView](wxCommandEvent&) { if (current_ == ViewId::Report) reportView()->ToggleOptions(); }, ID_REPORT_OPTIONS);
+    auto selectedReport = [this, reportView, homeView]() -> tf::Id {
+        if (current_ == ViewId::Report) return reportView()->CurrentSaved();
+        if (current_ == ViewId::ReportsHome) return homeView()->SelectedSaved();
+        return tf::kNoId;
+    };
+    Bind(wxEVT_MENU, [this, selectedReport](wxCommandEvent&) {
+        if (tf::Id id = selectedReport()) reportui::RenameReport(this, ctx_, id);
+    }, ID_REPORT_RENAME);
+    Bind(wxEVT_MENU, [this, selectedReport](wxCommandEvent&) {
+        if (tf::Id id = selectedReport()) reportui::DuplicateReport(ctx_, id);
+    }, ID_REPORT_DUPLICATE);
+    Bind(wxEVT_MENU, [this, selectedReport](wxCommandEvent&) {
+        if (tf::Id id = selectedReport()) reportui::DeleteReport(ctx_, id);
+    }, ID_REPORT_DELETE);
+    Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Enable(current_ == ViewId::Report); }, ID_REPORT_SAVE, ID_REPORT_SAVE_AS);
+    Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Enable(current_ == ViewId::Report); }, ID_REPORT_OPTIONS);
+    Bind(wxEVT_UPDATE_UI, [this, selectedReport](wxUpdateUIEvent& e) {
+        tf::Id id = selectedReport();
+        auto r = id != tf::kNoId ? tf::savedReport(*ctx_.ledger, id) : std::nullopt;
+        e.Enable(r.has_value());
+        wxString nm = r ? theme::u8(r->name) : wxString("Saved Report");
+        nm.Replace("&", "&&");
+        if (e.GetId() == ID_REPORT_RENAME) e.SetText(wxString(L"&Rename \x201C") + nm + wxString(L"\x201D..."));
+        if (e.GetId() == ID_REPORT_DUPLICATE) e.SetText(wxString(L"&Duplicate \x201C") + nm + wxString(L"\x201D"));
+        if (e.GetId() == ID_REPORT_DELETE) e.SetText(wxString(L"Delete \x201C") + nm + wxString(L"\x201D"));
+    }, ID_REPORT_RENAME, ID_REPORT_DELETE);
+    Bind(wxEVT_MENU, [this](wxCommandEvent& e) {
+        size_t i = static_cast<size_t>(e.GetId() - ID_REPORT_SAVED_FIRST);
+        if (i < savedReportIds_.size()) {
+            NavRequest r{ViewId::Report};
+            r.reportId = savedReportIds_[i];
+            NavigateTo(r);
+        }
+    }, ID_REPORT_SAVED_FIRST, ID_REPORT_SAVED_LAST);
     Bind(wxEVT_MENU, [this, findView](wxCommandEvent&) {
         if (findView()->CurrentSearch() != tf::kNoId) findui::RenameSearch(this, ctx_, findView()->CurrentSearch());
     }, ID_FIND_RENAME);
@@ -342,7 +482,7 @@ void MainFrame::BuildMenu() {
     Bind(wxEVT_MENU, nav(ViewId::Budget), ID_VIEW_BUDGET);
     Bind(wxEVT_MENU, nav(ViewId::Register), ID_VIEW_REGISTER);
     Bind(wxEVT_MENU, nav(ViewId::Accounts), ID_VIEW_ACCOUNTS);
-    Bind(wxEVT_MENU, nav(ViewId::Reports), ID_VIEW_REPORTS);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { NavigateTo(NavRequest{ViewId::ReportsHome}); }, ID_VIEW_REPORTS);
     Bind(wxEVT_MENU, nav(ViewId::Import), ID_VIEW_IMPORT);
     Bind(wxEVT_MENU, nav(ViewId::Categories), ID_VIEW_CATEGORIES);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { NavigateTo(NavRequest{ViewId::Schedules}); }, ID_VIEW_SCHEDULES);
@@ -455,6 +595,7 @@ void MainFrame::OnLedgerChanged() {
     sidebar_->Reload();
     RebuildFindMenu();
     RebuildBudgetMenu();
+    RebuildReportsMenu();
     // the shown register's account may have been deleted (or un-created by undo)
     if ((current_ == ViewId::Register || current_ == ViewId::Reconcile || current_ == ViewId::Holdings) && !ctx_.ledger->account(currentAccount_)) {
         currentAccount_ = tf::kNoId;

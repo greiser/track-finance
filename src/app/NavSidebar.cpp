@@ -179,7 +179,7 @@ void NavSidebar::ShowMenu(int i, const wxPoint& pt) {
 void NavSidebar::Reload() {
     items_.clear();
     items_.push_back({Item::Nav, "Budget", wxString(theme::icon::Budget), ViewId::Budget});
-    items_.push_back({Item::Nav, "Reports", wxString(theme::icon::Reports), ViewId::Reports});
+    items_.push_back({Item::Nav, "Reports", wxString(theme::icon::Reports), ViewId::ReportsHome});
     items_.push_back({Item::Nav, "All Accounts", wxString(theme::icon::Accounts), ViewId::Accounts});
     items_.push_back({Item::Nav, "Categories", wxString(theme::icon::Categories), ViewId::Categories});
     {
@@ -227,6 +227,8 @@ void NavSidebar::Reload() {
 }
 
 void NavSidebar::SetCurrent(ViewId v, tf::Id accountId, tf::Id searchId) {
+    // every report screen (home, a report, the charts) lights up "Reports"
+    if (v == ViewId::Reports || v == ViewId::Report) v = ViewId::ReportsHome;
     curView_ = v;
     curAccount_ = accountId;
     curSearch_ = searchId;

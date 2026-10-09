@@ -56,6 +56,7 @@ add_library(ledger_core STATIC
   src/core/Find.cpp
   src/core/CsvImport.cpp
   src/core/Schedule.cpp
+  src/core/Reports.cpp
 )
 target_include_directories(ledger_core PUBLIC src/core)
 target_link_libraries(ledger_core PUBLIC unofficial::sqlite3::sqlite3)
@@ -88,6 +89,9 @@ set(TF_APP_SOURCES
   src/app/views/ReportsView.cpp
   src/app/views/SpendingReport.cpp
   src/app/views/NetWorthReport.cpp
+  src/app/views/ReportDraw.cpp
+  src/app/views/ReportView.cpp
+  src/app/views/ReportsHomeView.cpp
   src/app/views/ImportView.cpp
   src/app/views/CsvMapPanel.cpp
   src/app/views/ReconcileView.cpp
@@ -120,6 +124,7 @@ add_executable(ledger_tests
   tests/test_find.cpp
   tests/test_csv.cpp
   tests/test_schedule.cpp
+  tests/test_reports.cpp
 )
 target_link_libraries(ledger_tests PRIVATE ledger_core Catch2::Catch2WithMain)
 target_compile_definitions(ledger_tests PRIVATE TF_DATA_DIR="${CMAKE_SOURCE_DIR}/data")
