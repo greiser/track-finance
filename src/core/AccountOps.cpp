@@ -4,6 +4,8 @@
 #include <cctype>
 #include <stdexcept>
 
+#include "Schedule.h"
+
 namespace tf {
 
 namespace {
@@ -391,6 +393,9 @@ std::string deleteBlocker(const Ledger& l, Id id) {
     if (u.ownSplits > 0)
         return a.name + " has " + std::to_string(u.ownSplits) + (u.ownSplits == 1 ? " transaction" : " transactions") +
                ". Deleting it would erase that history.";
+    if (int n = schedulesUsingAccount(l, id); n > 0)
+        return a.name + " is used by " + std::to_string(n) + (n == 1 ? " scheduled transaction" : " scheduled transactions") +
+               ". Change or delete " + (n == 1 ? "it" : "them") + " first (Bills & income).";
     return {};
 }
 
@@ -421,6 +426,14 @@ int moveTransactions(Ledger& l, Id from, Id to) {
     st.bind(1, to).bind(2, from);
     st.run();
     int moved = l.db().changes();
+    for (const char* sql : {"UPDATE schedule_splits SET account_id=? WHERE account_id=?", "UPDATE schedules SET account_id=? WHERE account_id=?",
+                            "UPDATE schedules SET loan_liability=? WHERE loan_liability=?",
+                            "UPDATE schedules SET loan_interest=? WHERE loan_interest=?",
+                            "UPDATE schedules SET loan_escrow_acct=? WHERE loan_escrow_acct=?"}) {
+        auto u = l.db().prepare(sql);
+        u.bind(1, to).bind(2, from);
+        u.run();
+    }
     if (f.type == AccountType::Expense && t.type == AccountType::Expense) {
         auto mv = l.db().prepare(
             "INSERT INTO budget(account_id,month,assigned) SELECT ?,month,assigned FROM budget WHERE account_id=? "

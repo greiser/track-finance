@@ -25,6 +25,7 @@
 #include "InvestDialogs.h"
 #include "MainFrame.h"
 #include "OfxImport.h"
+#include "ScheduleDialogs.h"
 #include "Theme.h"
 #include "ViewBase.h"
 
@@ -36,6 +37,13 @@ bool resolve(const std::string& view, const std::string& stateOverride, AppConte
     else if (view == "register") { r.view = ViewId::Register; r.state = "top"; }
     else if (view == "register_entry") { r.view = ViewId::Register; r.state = "entry"; }
     else if (view == "register_calendar") { r.view = ViewId::Register; r.state = "calendar"; }
+    else if (view == "register_scheduled") {
+        // Checking with the next 30 days of scheduled transactions shown (in-memory copy only)
+        r.view = ViewId::Register;
+        r.state = "top";
+        schedui::AddShotLoan(*ctx.ledger);
+        ctx.ledger->setMeta("register_show_scheduled", "1");
+    }
     else if (view == "budget") r.view = ViewId::Budget;
     else if (view == "reports_spending") { r.view = ViewId::Reports; r.state = "spending"; }
     else if (view == "reports_income") { r.view = ViewId::Reports; r.state = "income_expense"; }
@@ -138,6 +146,15 @@ bool resolve(const std::string& view, const std::string& stateOverride, AppConte
             tf::insertSearch(L, tf::SavedSearch{tf::kNoId, "Transfers over 1,000", big, 4});
             r.searchId = shown;
         }
+    }
+    else if (view == "schedules" || view == "schedule_edit" || view == "schedule_due") {
+        // The fixture's bills, paycheck, transfers and subscriptions, plus (in-memory copy only)
+        // a car loan with its first payment overdue. schedules: the loan selected, with its
+        // principal / interest split; schedule_edit: the semi-monthly paycheck in the editor;
+        // schedule_due: the due panel.
+        r.view = ViewId::Schedules;
+        schedui::AddShotLoan(*ctx.ledger);
+        r.state = view == "schedules" ? "loan" : "selected";
     }
     else if (view == "reconcile") {
         r.view = ViewId::Reconcile;
@@ -344,6 +361,11 @@ void run(MainFrame* frame, AppContext& ctx, const std::string& view, const std::
     }
     if (view == "holding_buy" || view == "holding_sell" || view == "holding_buy_calendar") {
         t->pre = [frame, &ctx, view] { return invui::ShowForShot(frame, ctx, view); };
+        t->StartOnce(450);
+        return;
+    }
+    if (view == "schedule_edit" || view == "schedule_due") {
+        t->pre = [frame, &ctx, view] { return schedui::ShowForShot(frame, ctx, view); };
         t->StartOnce(450);
         return;
     }

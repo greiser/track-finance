@@ -25,6 +25,7 @@ private:
         tf::Id accountId = tf::kNoId;  // Search: the saved search id
         tf::Money balance;
         wxRect rect;
+        int badge = 0;  // Nav: count shown as a pill (bills due)
     };
     void OnPaint(wxPaintEvent&);
     void Layout_();

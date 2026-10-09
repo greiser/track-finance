@@ -2,6 +2,7 @@
 
 #include <wx/dcbuffer.h>
 #include <wx/graphics.h>
+#include <wx/menu.h>
 #include <wx/scrolwin.h>
 #include <wx/sizer.h>
 #include <wx/textctrl.h>
@@ -9,6 +10,7 @@
 #include <algorithm>
 #include <set>
 
+#include "ScheduleDialogs.h"
 #include "Widgets.h"
 #include "views/RegisterEntry.h"
 
@@ -25,7 +27,7 @@ constexpr int kCellPad = 12;      // text inset inside a column
 
 namespace glyph {
 constexpr wchar_t Search = 0xE721, Check = 0xE73E, ChevronRight = 0xE76C, ChevronDown = 0xE70D, Transfer = 0xE8AB,
-                  Close = 0xE711;
+                  Close = 0xE711, Calendar = 0xE787;
 }
 
 wxString lowerW(const wxString& s) { return s.Lower(); }
@@ -383,6 +385,13 @@ public:
             if (id == 0) return wxString("Transactions");
             auto& it = items_[id - 1];
             if (it.kind == Item::Month) return theme::u8(tf::monthKeyLabel(it.monthKey, true)) + wxString::Format(", %d transactions", it.count);
+            if (it.kind == Item::SchedHead) return wxString::Format("Scheduled, next 30 days, %d", it.count);
+            if (it.kind == Item::Sched) {
+                auto& s = sched_[it.sched];
+                return "Scheduled " + theme::date(s.date) + ", " + s.name + ", " + (s.estimated ? wxString("about ") : wxString()) +
+                       theme::moneySigned(s.amount) + ", projected balance " + theme::money(s.balance) +
+                       (s.daysUntil < 0 ? wxString::Format(", %d days overdue", -s.daysUntil) : wxString());
+            }
             auto& r = rows_[it.row];
             if (it.kind == Item::Child) return wxString("Split line");
             return theme::date(r.date) + ", " + theme::u8(r.payee) + ", " + theme::moneySigned(r.amount) + ", balance " + theme::money(r.balance);
@@ -422,6 +431,16 @@ public:
                 ToggleMonth(it.monthKey);
                 return;
             }
+            if (it.kind == Item::SchedHead) {
+                schedCollapsed_ = !schedCollapsed_;
+                Rebuild();
+                return;
+            }
+            if (it.kind == Item::Sched) {
+                sel_ = r;
+                Refresh();
+                return;
+            }
             sel_ = it.kind == Item::Child ? ParentOf(r) : r;
             int x = CalcUnscrolledPosition(e.GetPosition()).x;
             if (it.kind == Item::Txn) {
@@ -433,14 +452,40 @@ public:
         });
         Bind(wxEVT_LEFT_DCLICK, [this](wxMouseEvent& e) {
             int r = ItemAt(e.GetPosition());
-            if (r < 0 || items_[r].kind == Item::Month) return;
+            if (r < 0 || items_[r].kind == Item::Month || items_[r].kind == Item::SchedHead) return;
+            if (items_[r].kind == Item::Sched) {
+                view_->EnterScheduled(sched_[items_[r].sched], false);
+                return;
+            }
             int p = items_[r].kind == Item::Child ? ParentOf(r) : r;
             auto& row = rows_[items_[p].row];
             if (row.splitCount > 2) ToggleSplit(row.txnId);
             else view_->BeginEdit(row.txnId);
         });
+        Bind(wxEVT_RIGHT_DOWN, [this](wxMouseEvent& e) {
+            SetFocus();
+            int r = ItemAt(e.GetPosition());
+            if (r >= 0 && items_[r].kind != Item::Month && items_[r].kind != Item::SchedHead) {
+                sel_ = items_[r].kind == Item::Child ? ParentOf(r) : r;
+                Refresh();
+            }
+            ContextMenu(ClientToScreen(e.GetPosition()));
+        });
         Bind(wxEVT_KEY_DOWN, [this](wxKeyEvent& e) {
             auto sel = SelectedRow();
+            if (const RegisterSchedRow* sr = SelectedSched()) {
+                switch (e.GetKeyCode()) {
+                    case WXK_RETURN:
+                    case WXK_NUMPAD_ENTER: view_->EnterScheduled(*sr, false); return;
+                    case WXK_DELETE: view_->SkipScheduled(*sr); return;
+                    default: break;
+                }
+            }
+            if (e.GetKeyCode() == WXK_WINDOWS_MENU || (e.GetKeyCode() == WXK_F10 && e.ShiftDown())) {
+                wxRect rr = sel_ >= 0 ? wxRect(view_->Columns().left, (sel_ - GetViewStart().y) * kRowH, 200, kRowH) : wxRect();
+                ContextMenu(ClientToScreen(rr.GetBottomLeft() + wxPoint(view_->Columns().x[RegisterColumns::Payee], 0)));
+                return;
+            }
             switch (e.GetKeyCode()) {
                 case WXK_DOWN: MoveSel(+1); break;
                 case WXK_UP: MoveSel(-1); break;
@@ -521,6 +566,15 @@ public:
         Refresh();
         return sel_ >= 0;
     }
+    void SetScheduled(std::vector<RegisterSchedRow> rows) { sched_ = std::move(rows); }
+    const RegisterSchedRow* SelectedSched() const {
+        if (sel_ < 0 || sel_ >= static_cast<int>(items_.size()) || items_[sel_].kind != Item::Sched) return nullptr;
+        return &sched_[items_[sel_].sched];
+    }
+    void ContextMenu(const wxPoint& screenPt) {
+        auto* tr = SelectedRow();
+        view_->ShowRowMenu(tr ? tr->txnId : tf::kNoId, tr ? tr->splitId : tf::kNoId, SelectedSched(), screenPt);
+    }
     void ScrollTop() { Scroll(0, 0); }
     void ScrollBottom() { Scroll(0, static_cast<int>(items_.size())); }
     // Expands the newest split transaction (screenshot state "split").
@@ -534,7 +588,8 @@ public:
 
 private:
     struct Item {
-        enum Kind { Month, Txn, Child } kind = Txn;
+        enum Kind { Month, Txn, Child, SchedHead, Sched } kind = Txn;
+        int sched = -1;     // index into sched_ (Sched)
         int row = -1;       // index into rows_ (Txn, Child)
         int child = -1;     // index into the split cache (Child)
         int monthKey = 0;   // Month
@@ -560,7 +615,7 @@ private:
     void MoveSel(int dir) {
         int n = static_cast<int>(items_.size());
         int i = sel_ + dir;
-        while (i >= 0 && i < n && items_[i].kind != Item::Txn) i += dir;
+        while (i >= 0 && i < n && items_[i].kind != Item::Txn && items_[i].kind != Item::Sched) i += dir;
         if (i >= 0 && i < n) sel_ = i;
         EnsureVisible(sel_);
         Refresh();
@@ -599,6 +654,29 @@ private:
 
     void Rebuild() {
         items_.clear();
+        if (!sched_.empty() && status_ == RegisterStatusFilter::All) {
+            Item h;
+            h.kind = Item::SchedHead;
+            wxString f = lowerW(filter_.Strip(wxString::both));
+            std::vector<int> shown;
+            for (size_t k = 0; k < sched_.size(); ++k)
+                if (f.empty() || lowerW(sched_[k].name + " " + sched_[k].payee).Contains(f)) shown.push_back(static_cast<int>(k));
+            for (int k : shown) {
+                h.count++;
+                if (sched_[k].amount.cents < 0) h.out += -sched_[k].amount;
+                else h.in += sched_[k].amount;
+            }
+            if (!shown.empty()) {
+                items_.push_back(h);
+                if (!schedCollapsed_)
+                    for (int k : shown) {
+                        Item s;
+                        s.kind = Item::Sched;
+                        s.sched = k;
+                        items_.push_back(s);
+                    }
+            }
+        }
         int curMonth = -1;
         size_t monthItem = 0;
         for (size_t i = 0; i < rows_.size(); ++i) {
@@ -738,6 +816,94 @@ private:
             wxRect rr(cols.left + 1, y, cols.right - cols.left - 2, kRowH);
             auto rightText = [&](const wxString& s, int col) { theme::drawTextRight(dc, s, cols.x[col] + cols.w[col] - kCellPad, ty); };
 
+            if (it.kind == Item::SchedHead) {
+                dc.SetPen(*wxTRANSPARENT_PEN);
+                dc.SetBrush(wxBrush(i == hover_ ? theme::blend(c.accentSoft, c.border, 0.3) : theme::blend(c.accentSoft, c.surface, 0.4)));
+                dc.DrawRectangle(rr);
+                dc.SetPen(wxPen(c.border));
+                dc.DrawLine(rr.x, y + kRowH - 1, rr.GetRight() + 1, y + kRowH - 1);
+                drawGlyph(dc, schedCollapsed_ ? glyph::ChevronRight : glyph::ChevronDown, 7, c.accent, cols.x[RegisterColumns::Date] + kCellPad + 4,
+                          y + kRowH / 2);
+                dc.SetFont(theme::font(Font::SmallBold));
+                dc.SetTextForeground(c.accent);
+                int sty = y + (kRowH - dc.GetCharHeight()) / 2;
+                wxString label = "Scheduled";
+                dc.DrawText(label, cols.x[RegisterColumns::Date] + kCellPad + 16, sty);
+                int lx = cols.x[RegisterColumns::Date] + kCellPad + 16 + dc.GetTextExtent(label).x;
+                dc.SetFont(theme::font(Font::Small));
+                dc.SetTextForeground(c.textMuted);
+                dc.DrawText(wxString::Format("   next 30 days, %d upcoming %s   Enter enters one early, Delete skips it", it.count,
+                                             it.count == 1 ? "item" : "items"),
+                            lx, sty);
+                dc.SetFont(theme::font(Font::SmallBold));
+                if (!it.out.isZero()) {
+                    dc.SetTextForeground(c.textMuted);
+                    theme::drawTextRight(dc, theme::money(it.out), cols.x[RegisterColumns::Out] + cols.w[RegisterColumns::Out] - kCellPad, sty);
+                }
+                if (!it.in.isZero()) {
+                    dc.SetTextForeground(theme::blend(c.positive, c.surface, 0.15));
+                    theme::drawTextRight(dc, theme::money(it.in), cols.x[RegisterColumns::In] + cols.w[RegisterColumns::In] - kCellPad, sty);
+                }
+                continue;
+            }
+            if (it.kind == Item::Sched) {
+                auto& s = sched_[it.sched];
+                bool sel = i == sel_;
+                if (sel || i == hover_) {
+                    dc.SetPen(*wxTRANSPARENT_PEN);
+                    dc.SetBrush(wxBrush(sel ? c.rowSelected : c.rowHover));
+                    dc.DrawRectangle(rr);
+                    if (sel) {
+                        dc.SetBrush(wxBrush(c.accent));
+                        dc.DrawRectangle(cols.left, y, 3, kRowH);
+                    }
+                }
+                if (i > 0 && items_[i - 1].kind == Item::Sched) {
+                    dc.SetPen(wxPen(hair));
+                    dc.DrawLine(rr.x, y, rr.GetRight() + 1, y);
+                }
+                const wxColour faint = theme::blend(c.textMuted, c.surface, 0.25);
+                wxFont italic = theme::font(Font::Body);
+                italic.SetStyle(wxFONTSTYLE_ITALIC);
+                dc.SetFont(italic);
+                dc.SetTextForeground(s.daysUntil < 0 ? c.negative : faint);
+                dc.DrawText(theme::date(s.date), cols.x[RegisterColumns::Date] + kCellPad, ty);
+                drawGlyph(dc, glyph::Calendar, 8, s.daysUntil < 0 ? c.negative : c.accent, cols.x[RegisterColumns::Num] + kCellPad + 6, y + kRowH / 2);
+                dc.SetFont(italic);
+                dc.SetTextForeground(faint);
+                theme::drawTextEllipsized(dc, s.payee.empty() ? s.name : s.payee, cols.x[RegisterColumns::Payee] + kCellPad, ty,
+                                          cols.w[RegisterColumns::Payee] - 2 * kCellPad);
+                int catX = cols.x[RegisterColumns::Category] + kCellPad;
+                int catW = cols.w[RegisterColumns::Category] - 2 * kCellPad;
+                if (s.counterId == tf::kNoId) {
+                    dc.DrawText("Split", catX, ty);
+                } else {
+                    auto* a = ctx_.ledger->account(s.counterId);
+                    wxString lbl = a ? view_->CategoryLabel(s.counterId) : wxString();
+                    if (a && (a->type == tf::AccountType::Asset || a->type == tf::AccountType::Liability)) lbl = "Transfer to " + theme::u8(a->name);
+                    else lbl.Replace(":", wxString(L" \x203A "));
+                    theme::drawTextEllipsized(dc, lbl, catX, ty, catW);
+                }
+                dc.SetFont(theme::font(Font::Small));
+                dc.SetTextForeground(s.daysUntil < 0 ? c.negative : c.accent);
+                wxString when = s.daysUntil < 0 ? wxString::Format("Overdue %d day%s", -s.daysUntil, s.daysUntil == -1 ? "" : "s")
+                                : s.daysUntil == 0 ? wxString("Due today")
+                                : s.daysUntil == 1 ? wxString("Due tomorrow")
+                                                   : wxString::Format("In %d days", s.daysUntil);
+                dc.DrawText(when + (s.name != s.payee && !s.name.empty() ? "  " + s.name : wxString()), cols.x[RegisterColumns::Memo] + kCellPad, ty + 1);
+                dc.SetFont(italic);
+                wxString amt = (s.estimated ? wxString("~") : wxString()) + theme::money(s.amount.abs());
+                if (s.amount.cents < 0) {
+                    dc.SetTextForeground(faint);
+                    rightText(amt, RegisterColumns::Out);
+                } else {
+                    dc.SetTextForeground(theme::blend(c.positive, c.surface, 0.35));
+                    rightText(amt, RegisterColumns::In);
+                }
+                dc.SetTextForeground(s.balance.cents < 0 ? theme::blend(c.negative, c.surface, 0.3) : faint);
+                rightText(theme::money(s.balance), RegisterColumns::Balance);
+                continue;
+            }
             if (it.kind == Item::Month) {
                 dc.SetPen(*wxTRANSPARENT_PEN);
                 dc.SetBrush(wxBrush(i == hover_ ? theme::blend(monthBg, c.border, 0.3) : monthBg));
@@ -862,6 +1028,8 @@ private:
     RegisterView* view_;
     AppContext& ctx_;
     std::vector<tf::RegisterRow> all_, rows_;
+    std::vector<RegisterSchedRow> sched_;
+    bool schedCollapsed_ = false;
     std::vector<Item> items_;
     std::set<tf::Id> expanded_;
     std::set<int> collapsed_;
@@ -886,6 +1054,8 @@ RegisterView::RegisterView(wxWindow* parent, AppContext& ctx) : ViewBase(parent,
     status_->onChange = [this](int) { Refilter(); };
     search_ = new RegisterSearchBox(bar);
     search_->Text()->Bind(wxEVT_TEXT, [this](wxCommandEvent& e) { Refilter(); e.Skip(); });
+    schedBtn_ = new FlatButton(bar, "Scheduled", ButtonStyle::Ghost);
+    schedBtn_->onClick = [this] { SetShowScheduled(!ShowScheduled()); };
     auto* rec = rec_ = new FlatButton(bar, "Reconcile", ButtonStyle::Secondary);
     rec->onClick = [this] { ctx_.navigate(NavRequest{ViewId::Reconcile, account_}); };
     auto* add = add_ = new FlatButton(bar, "+ New transaction", ButtonStyle::Primary);
@@ -897,6 +1067,7 @@ RegisterView::RegisterView(wxWindow* parent, AppContext& ctx) : ViewBase(parent,
     bs->Add(status_, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, kMargin);
     bs->Add(search_, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, 12);
     bs->AddStretchSpacer(1);
+    bs->Add(schedBtn_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4);
     bs->Add(rec, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
     bs->Add(add, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, kMargin);
     bar->SetSizer(bs);
@@ -997,6 +1168,41 @@ void RegisterView::Reload() {
     cols_.layout(GetClientSize().x);
     auto rows = ctx_.ledger->registerRows(account_);
     UpdateSummary(rows);
+    {
+        std::vector<RegisterSchedRow> sr;
+        bool on = ShowScheduled();
+        schedBtn_->SetLabelText(on ? "Hide scheduled" : "Show scheduled");
+        schedBtn_->SetAccessibleName(on ? "Hide scheduled transactions" : "Show scheduled transactions");
+        schedBtn_->GetParent()->Layout();
+        if (on && !IsClosed()) {
+            auto& L = *ctx_.ledger;
+            tf::Date today = Today();
+            tf::Money bal = L.balance(account_);
+            std::map<tf::Id, tf::Schedule> byId;
+            for (auto& s : tf::listSchedules(L)) byId[s.id] = s;
+            for (auto& f : tf::forecast(L, today, today.addDays(30))) {
+                auto it = f.effects.find(account_);
+                if (it == f.effects.end() || it->second.isZero()) continue;
+                auto& s = byId[f.scheduleId];
+                RegisterSchedRow r;
+                r.scheduleId = f.scheduleId;
+                r.occ = f.occ;
+                r.date = f.date;
+                r.amount = it->second;
+                bal += it->second;
+                r.balance = bal;
+                r.name = theme::u8(s.name);
+                r.payee = theme::u8(s.payee);
+                r.estimated = s.estimated;
+                r.daysUntil = f.date.toDays() - today.toDays();
+                if (s.accountId == account_) r.counterId = s.loan.active() ? tf::kNoId : s.counterId();
+                else r.counterId = s.accountId;  // the other side of a transfer
+                sr.push_back(r);
+            }
+            std::reverse(sr.begin(), sr.end());  // newest first, like the register
+        }
+        grid_->SetScheduled(std::move(sr));
+    }
     grid_->SetRows(std::move(rows), search_->GetValue(), static_cast<RegisterStatusFilter>(status_->Selection()));
     entry_->Reset();
     // A closed account keeps its history readable but takes no new postings: no entry row,
@@ -1127,6 +1333,64 @@ void RegisterView::DeleteTxn(tf::Id txnId) {
     if (!t) return;
     ctx_.run(tf::makeDeleteTransaction(*t));
     if (ctx_.setStatus) ctx_.setStatus("Deleted transaction (Ctrl+Z to undo)");
+}
+
+bool RegisterView::ShowScheduled() const { return ctx_.ledger->meta("register_show_scheduled", "1") != "0"; }
+
+void RegisterView::SetShowScheduled(bool on) {
+    ctx_.ledger->setMeta("register_show_scheduled", on ? "1" : "0");
+    Reload();
+    if (ctx_.setStatus)
+        ctx_.setStatus(on ? "Scheduled transactions for the next 30 days are shown above the register (faded). Enter enters one early."
+                          : "Scheduled transactions are hidden in registers (View > Scheduled Transactions in Registers shows them).");
+}
+
+void RegisterView::EnterScheduled(const RegisterSchedRow& r, bool datedToday) {
+    if (RefuseIfClosed()) return;
+    schedui::EnterOccurrence(ctx_, r.scheduleId, r.occ.nominal, datedToday ? Today() : r.date);
+}
+
+void RegisterView::SkipScheduled(const RegisterSchedRow& r) { schedui::SkipOccurrence(ctx_, r.scheduleId, r.occ.nominal); }
+
+void RegisterView::ShowRowMenu(tf::Id txnId, tf::Id splitId, const RegisterSchedRow* sched, const wxPoint& screenPt) {
+    enum { kEnter = 1, kEnterToday, kSkip, kEditSched, kOpenBills, kEdit, kDelete, kClear, kRecurring, kToggle };
+    wxMenu m;
+    RegisterSchedRow sr;
+    if (sched) {
+        sr = *sched;
+        m.Append(kEnter, "&Enter now, dated " + theme::date(sr.date) + "\tEnter");
+        m.Append(kEnterToday, "Enter dated &today (" + theme::date(Today()) + ")");
+        m.Append(kSkip, "&Skip this one\tDel");
+        m.AppendSeparator();
+        m.Append(kEditSched, L"Edit &schedule\x2026");
+        m.Append(kOpenBills, "Open &Bills && income");
+    } else if (txnId != tf::kNoId) {
+        auto t = ctx_.ledger->transaction(txnId);
+        m.Append(kEdit, "&Edit transaction\tEnter");
+        m.Append(kClear, "Mark cleared / &uncleared\tSpace");
+        m.Append(kDelete, "&Delete transaction\tDel");
+        m.AppendSeparator();
+        m.Append(kRecurring, L"Make &recurring\x2026");
+        (void)t;
+    }
+    if (m.GetMenuItemCount()) m.AppendSeparator();
+    m.Append(kToggle, ShowScheduled() ? "&Hide scheduled transactions" : "S&how scheduled transactions");
+    int choice = GetPopupMenuSelectionFromUser(m, ScreenToClient(screenPt));
+    switch (choice) {
+        case kEnter: EnterScheduled(sr, false); break;
+        case kEnterToday: EnterScheduled(sr, true); break;
+        case kSkip: SkipScheduled(sr); break;
+        case kEditSched: schedui::EditSchedule(this, ctx_, sr.scheduleId); break;
+        case kOpenBills: ctx_.navigate(NavRequest{ViewId::Schedules, sr.scheduleId}); break;
+        case kEdit: BeginEdit(txnId); break;
+        case kClear: ToggleCleared(txnId, splitId); break;
+        case kDelete: DeleteTxn(txnId); break;
+        case kRecurring:
+            if (!RefuseIfClosed()) schedui::MakeRecurring(this, ctx_, txnId, account_);
+            break;
+        case kToggle: SetShowScheduled(!ShowScheduled()); break;
+        default: break;
+    }
 }
 
 void RegisterView::ToggleCleared(tf::Id txnId, tf::Id splitId) {
