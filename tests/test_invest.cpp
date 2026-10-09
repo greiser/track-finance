@@ -575,3 +575,78 @@ TEST_CASE("Fixture brokerage: cash, holdings and prices; other balances unchange
     CHECK(bs.imbalance() == Money());
     checkBooksBalance(l);
 }
+
+TEST_CASE("Deleting or editing a buy that a later dividend depends on lists the orphaned dividends") {
+    Reference r;
+    auto& l = r.l;
+    // the tester's case: deleting the VTI buy leaves the 10/06 VTI dividend with no VTI shares
+    auto del = incomeOrphanedByDelete(l, r.buyVti);
+    REQUIRE(del.size() == 1);
+    CHECK(del[0].txnId == r.div);
+    CHECK(del[0].date == Date(20261006));
+    CHECK(del[0].action == InvAction::Dividend);
+    CHECK(del[0].symbol == "VTI");
+    CHECK(del[0].amount == Money(3000));
+    // other deletions leave it alone: the AAPL buy (refused anyway: the sale), the sale, the dividend itself
+    CHECK(incomeOrphanedByDelete(l, r.sale).empty());
+    CHECK(incomeOrphanedByDelete(l, r.div).empty());
+
+    // editing the buy: moving it after the dividend, or to another security, orphans it too
+    auto e = *invTxn(l, r.buyVti, r.acct);
+    CHECK(incomeOrphanedBy(l, e).empty());  // unchanged
+    e.date = Date(20261008);
+    auto moved = incomeOrphanedBy(l, e);
+    REQUIRE(moved.size() == 1);
+    CHECK(moved[0].txnId == r.div);
+    e.date = Date(20261006);  // same day: the buy counts before the dividend
+    CHECK(incomeOrphanedBy(l, e).empty());
+    e.date = Date(20261002);
+    e.securityId = r.aapl;
+    CHECK(incomeOrphanedBy(l, e).size() == 1);
+    e.securityId = r.vti;
+    e.qty = Q(1);  // fewer shares are still shares
+    CHECK(incomeOrphanedBy(l, e).empty());
+
+    // a new sale of every VTI share before the dividend: also listed
+    CHECK(incomeOrphanedBy(l, sell(r.acct, r.vti, Q(20), P(23000), Money(), Date(20261005))).size() == 1);
+    CHECK(incomeOrphanedBy(l, sell(r.acct, r.vti, Q(19), P(23000), Money(), Date(20261005))).empty());
+
+    // a dividend that already had no shares behind it is not newly orphaned
+    Id early = recordInvTxn(l, cashAction(r.acct, InvAction::Dividend, Money(500), Date(20260915), r.vti));
+    auto again = incomeOrphanedByDelete(l, r.buyVti);
+    REQUIRE(again.size() == 1);
+    CHECK(again[0].txnId == r.div);
+    (void)early;
+
+    // reinvested dividends count too; a later buy keeps the reinvestment's own shares alive
+    Id re = recordInvTxn(l, [&] {
+        auto t = cashAction(r.acct, InvAction::Reinvest, Money(2300), Date(20261010), r.vti);
+        t.price = P(23000);
+        return t;
+    }());
+    Id div2 = recordInvTxn(l, cashAction(r.acct, InvAction::Dividend, Money(100), Date(20261020), r.vti));
+    auto both = incomeOrphanedByDelete(l, r.buyVti);
+    REQUIRE(both.size() == 2);
+    CHECK(both[0].txnId == r.div);
+    CHECK(both[1].txnId == re);
+    CHECK(both[1].action == InvAction::Reinvest);
+    (void)div2;  // 10/20: the reinvested 0.1 share is still held
+
+    // the UI asks only about deletions that would go through: the AAPL buy is refused (the sale)
+    std::string why = deleteInvTxnRefusal(l, r.buyAapl);
+    CHECK(why.find("sale on 10/07/2026") != std::string::npos);
+    try {
+        deleteInvTxn(l, r.buyAapl);
+        FAIL("the AAPL buy was deleted");
+    } catch (const std::invalid_argument& e) {
+        CHECK(std::string(e.what()) == why);
+    }
+    CHECK(deleteInvTxnRefusal(l, r.buyVti).empty());
+    CHECK(deleteInvTxnRefusal(l, r.div).empty());
+
+    // the deletion itself still goes through (and balances); detection changes nothing
+    int n = l.transactionCount();
+    deleteInvTxn(l, r.buyVti);
+    CHECK(l.transactionCount() == n - 1);
+    checkBooksBalance(l);
+}

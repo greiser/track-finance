@@ -518,6 +518,7 @@ struct HEvent {
     int64_t qty = 0;             // actual share change in the holding
     Money amount;                // actual money change in the holding
     bool synthetic = false;      // the transaction being previewed
+    bool probe = false;          // a dividend: only asks how many shares are held then
 };
 
 int orderOf(const std::optional<InvTxn>& inv, int64_t qty) {
@@ -1014,6 +1015,16 @@ InvPreview previewInvTxn(const Ledger& l, const InvTxn& tIn) {
 
 // ---------------------------------------------------------------- rebuild
 
+namespace {
+// Why replaying event `e` failed: "The sale on 10/07/2026 would sell 5 AAPL, but only 0 held."
+std::string oversold(const HEvent& e, const std::string& sym, const std::string& why) {
+    bool removal = e.inv && e.inv->action == InvAction::RemoveShares;
+    return "The " + std::string(removal ? "removal" : "sale") + " on " + dateText(e.date) + " would " + (removal ? "remove " : "sell ") +
+           formatQty(e.inv ? e.inv->qty : -e.qty) + " " + sym + ", but " +
+           (why.rfind("only", 0) == 0 ? why : "the shares are not there (" + why + ")") + ".";
+}
+}  // namespace
+
 void rebuildHolding(Ledger& l, Id holding) {
     auto* h = l.account(holding);
     if (!h || !isSecurityAccount(*h)) return;
@@ -1022,11 +1033,7 @@ void rebuildHolding(Ledger& l, Id holding) {
     for (auto& e : holdingEvents(l, holding, kNoId)) {
         Applied a;
         std::string why;
-        if (!applyEvent(e, lots, a, why))
-            fail("The " + std::string(e.inv && e.inv->action == InvAction::RemoveShares ? "removal" : "sale") + " on " +
-                 dateText(e.date) + " would " + (e.inv && e.inv->action == InvAction::RemoveShares ? "remove " : "sell ") +
-                 formatQty(e.inv ? e.inv->qty : -e.qty) + " " + sym + ", but " +
-                 (why.rfind("only", 0) == 0 ? why : "the shares are not there (" + why + ")") + ".");
+        if (!applyEvent(e, lots, a, why)) fail(oversold(e, sym, why));
         if (!e.inv) continue;
         const InvTxn& t = *e.inv;
         if (!isDisposal(t.action) && t.action != InvAction::Split) continue;
@@ -1114,6 +1121,25 @@ void editInvTxn(Ledger& l, InvTxn t, bool allowWarning) {
     guarded(l, [&] { writeInvTxn(l, t, allowWarning, true); });
 }
 
+namespace {
+std::string deleteRefusal(const std::string& why) { return "It can't be deleted: " + why + " Delete or change that one first."; }
+}  // namespace
+
+std::string deleteInvTxnRefusal(const Ledger& l, Id txnId) {
+    if (!l.transaction(txnId)) return "That transaction no longer exists.";
+    for (Id h : holdingsTouched(l, txnId)) {
+        auto* a = l.account(h);
+        std::string sym = symbolOf(l, a ? a->securityId : kNoId);
+        std::vector<Lot> lots;
+        for (auto& e : holdingEvents(l, h, txnId)) {
+            Applied ap;
+            std::string why;
+            if (!applyEvent(e, lots, ap, why)) return deleteRefusal(oversold(e, sym, why));
+        }
+    }
+    return {};
+}
+
 void deleteInvTxn(Ledger& l, Id txnId) {
     if (!l.transaction(txnId)) fail("That transaction no longer exists.");
     auto touched = holdingsTouched(l, txnId);
@@ -1123,11 +1149,105 @@ void deleteInvTxn(Ledger& l, Id txnId) {
         try {
             for (Id h : touched) rebuildHolding(l, h);
         } catch (const std::invalid_argument& e) {
-            fail(std::string("It can't be deleted: ") + e.what() + " Delete or change that one first.");
+            fail(deleteRefusal(e.what()));
         }
         tx.commit();
         l.touch();
     });
+}
+
+// ---------------------------------------------------------------- orphaned income
+
+namespace {
+
+// Shares of `sec` held in `inv` just before each of its dividends and reinvestments, replaying
+// the holding without `exclude` and with `extra` (when it is a share event of that holding).
+std::map<Id, int64_t> sharesAtIncome(const Ledger& l, Id inv, Id sec, Id exclude, const std::optional<InvTxn>& extra) {
+    std::vector<HEvent> ev;
+    if (auto h = findHoldingAccount(l, inv, sec)) ev = holdingEvents(l, *h, exclude);
+    if (extra && extra->accountId == inv && extra->securityId == sec && extra->date.valid() &&
+        (actionUsesShares(extra->action) || extra->action == InvAction::Split)) {
+        InvTxn t = *extra;
+        if (t.action == InvAction::Reinvest && t.qty <= 0 && t.price > 0)
+            t.qty = mulDivRound(t.amount.cents, kQtyScale * kPriceScale / 100, t.price);
+        HEvent me;
+        me.txnId = t.txnId;
+        me.date = t.date;
+        me.inv = t;
+        me.synthetic = true;
+        me.order = orderOf(me.inv, 0);
+        ev.push_back(me);
+    }
+    auto st = l.db().prepare("SELECT txn_id FROM inv_txn WHERE account_id=? AND security_id=? AND action=?");
+    st.bindAll(inv, sec, static_cast<int>(InvAction::Dividend));
+    std::vector<Id> divs;
+    while (st.step()) divs.push_back(st.i64(0));
+    for (Id id : divs) {
+        if (id == exclude) continue;
+        auto d = loadStored(l, id);
+        if (!d) continue;
+        HEvent e;
+        e.txnId = id;
+        e.date = d->date;
+        e.inv = d;
+        e.order = 1;
+        e.probe = true;
+        ev.push_back(e);
+    }
+    std::sort(ev.begin(), ev.end(), eventLess);
+    std::map<Id, int64_t> out;
+    std::vector<Lot> lots;
+    for (auto& e : ev) {
+        if (e.probe) { out[e.txnId] = lotShares(lots); continue; }
+        if (!e.synthetic && e.inv && e.inv->action == InvAction::Reinvest) out[e.txnId] = lotShares(lots);
+        Applied a;
+        std::string why;
+        applyEvent(e, lots, a, why);  // an oversell is refused elsewhere; here it just takes nothing
+    }
+    return out;
+}
+
+// Pairs (investment account, security) whose holding a transaction touches now.
+std::set<std::pair<Id, Id>> holdingsOf(const Ledger& l, Id txnId) {
+    std::set<std::pair<Id, Id>> out;
+    if (txnId == kNoId) return out;
+    if (auto old = loadStored(l, txnId); old && actionUsesSecurity(old->action) && old->securityId != kNoId)
+        out.insert({old->accountId, old->securityId});
+    for (Id h : holdingsTouched(l, txnId))
+        if (auto* a = l.account(h)) out.insert({a->parentId, a->securityId});
+    return out;
+}
+
+std::vector<OrphanedIncome> orphaned(const Ledger& l, const std::set<std::pair<Id, Id>>& pairs, Id exclude,
+                                     const std::optional<InvTxn>& extra) {
+    std::vector<OrphanedIncome> out;
+    for (auto& [inv, sec] : pairs) {
+        auto before = sharesAtIncome(l, inv, sec, kNoId, std::nullopt);
+        auto after = sharesAtIncome(l, inv, sec, exclude, extra);
+        for (auto& [id, held] : after) {
+            auto it = before.find(id);
+            if (held != 0 || it == before.end() || it->second <= 0) continue;
+            auto t = loadStored(l, id);
+            if (!t) continue;
+            out.push_back({id, t->date, t->action, sec, symbolOf(l, sec), t->amount});
+        }
+    }
+    std::sort(out.begin(), out.end(), [](const OrphanedIncome& a, const OrphanedIncome& b) {
+        return a.date != b.date ? a.date < b.date : a.txnId < b.txnId;
+    });
+    return out;
+}
+
+}  // namespace
+
+std::vector<OrphanedIncome> incomeOrphanedBy(const Ledger& l, const InvTxn& t) {
+    auto pairs = holdingsOf(l, t.txnId);
+    if (actionUsesSecurity(t.action) && t.securityId != kNoId) pairs.insert({t.accountId, t.securityId});
+    return orphaned(l, pairs, t.txnId, t);
+}
+
+std::vector<OrphanedIncome> incomeOrphanedByDelete(const Ledger& l, Id txnId) {
+    return orphaned(l, holdingsOf(l, txnId), txnId, std::nullopt);
 }
 
 // ---------------------------------------------------------------- reading

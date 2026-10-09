@@ -184,6 +184,24 @@ void editInvTxn(Ledger& l, InvTxn t, bool allowWarning = false);
 // Deletes an investment transaction (or any transaction of an investment account) and
 // re-derives the holding's later sales. Refused when a later sale would oversell.
 void deleteInvTxn(Ledger& l, Id txnId);
+// "" when deleteInvTxn(txnId) would go through, else the reason it would give.
+std::string deleteInvTxnRefusal(const Ledger& l, Id txnId);
+// A dividend or reinvested dividend that a change would leave on a date when the account holds
+// none of that security, though it holds some there now (e.g. the buy before it is deleted).
+// The books still balance; the income just has no shares behind it, so the UI asks first.
+struct OrphanedIncome {
+    Id txnId = kNoId;
+    Date date;
+    InvAction action = InvAction::Dividend;  // Dividend or Reinvest
+    Id securityId = kNoId;
+    std::string symbol;
+    Money amount;
+};
+// For saving `t` (an edit of t.txnId, or a new transaction when t.txnId is kNoId). The changed
+// transaction itself is never listed. Oldest first.
+std::vector<OrphanedIncome> incomeOrphanedBy(const Ledger& l, const InvTxn& t);
+// For deleting transaction txnId.
+std::vector<OrphanedIncome> incomeOrphanedByDelete(const Ledger& l, Id txnId);
 // The stored action of a transaction, or one inferred from its splits for transactions made
 // elsewhere (an opening balance, a transfer from a checking register). nullopt when the
 // transaction does not touch investment account `accountId`.
