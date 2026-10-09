@@ -199,6 +199,11 @@ CREATE INDEX IF NOT EXISTS inv_acct ON inv_txn(account_id);
     }
 }
 
+void Ledger::upgradeAndReload() {
+    createSchema();
+    reload();
+}
+
 void Ledger::reload() {
     payeeCache_.clear();
     loadAccounts();

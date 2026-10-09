@@ -247,7 +247,13 @@ public:
         SetBackgroundColour(colors().appBg);
         SetName("Category list");
         Bind(wxEVT_PAINT, &CategoryTreeCanvas::OnPaint, this);
-        Bind(wxEVT_SIZE, [this](wxSizeEvent& e) { UpdateScroll(); Refresh(); e.Skip(); });
+        Bind(wxEVT_SIZE, [this](wxSizeEvent& e) {
+            UpdateScroll();
+            // A selection made before the canvas had its real height is scrolled into view now.
+            if (ensurePending_ && ViewH() >= 2 * kRowH) { ensurePending_ = false; EnsureVisible(sel_); }
+            Refresh();
+            e.Skip();
+        });
         Bind(wxEVT_MOTION, [this](wxMouseEvent& e) {
             if (ctx_.screenshotMode) return;
             int r = RowAt(e.GetPosition());
@@ -671,6 +677,9 @@ private:
     }
     void EnsureVisible(int r) {
         if (r < 0) return;
+        // Not laid out yet (a tiny client height would scroll the row to the bottom edge):
+        // defer to the first real size event.
+        if (ViewH() < 2 * kRowH) { ensurePending_ = true; return; }
         int top = rowY_[r], bot = top + kRowH;
         if (top < scrollY_) ScrollTo(top - (visible_[r]->root() && r > 0 ? kSectionGap : 0));
         else if (bot > scrollY_ + ViewH()) ScrollTo(bot - ViewH() + 4);
@@ -1069,6 +1078,7 @@ private:
     bool showHidden_ = true;
     bool initialized_ = false;
     int contentH_ = 0, scrollY_ = 0;
+    bool ensurePending_ = false;
     int hover_ = -1, sel_ = -1;
     bool hoverHide_ = false;
     tf::Id selId_ = tf::kNoId;

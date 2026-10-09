@@ -516,6 +516,39 @@ TEST_CASE("Old books gain the investment schema when opened") {
     checkBooksBalance(l);
 }
 
+TEST_CASE("Old books restored into memory (screenshot path) gain the investment schema") {
+    namespace fs = std::filesystem;
+    auto path = (fs::temp_directory_path() / "tf_invest_migrate_mem.tfdb").string();
+    for (auto sfx : {"", "-wal", "-shm"}) fs::remove(path + sfx);
+    {
+        Ledger l(path);
+        importQifFile(l, kData + "/sample.qif");
+        l.db().exec("DROP TABLE inv_txn; DROP TABLE prices; DROP TABLE securities;");
+        l.db().exec("ALTER TABLE splits DROP COLUMN quantity");
+        l.db().exec("ALTER TABLE accounts DROP COLUMN security_id");
+        l.db().exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    }
+    Ledger l(":memory:");
+    {
+        Db src(path);
+        l.db().restoreFrom(src);
+    }
+    l.upgradeAndReload();
+    CHECK(l.transactionCount() == 491);
+    CHECK(l.balance(l.findAccount("Assets:Checking")->id) == Money(1467128));
+    Id acct = brokerage(l);
+    recordInvTxn(l, buy(acct, sec(l, "AAPL"), Q(10), P(15000), Money(495), Date(20261001)));
+    CHECK(portfolio(l, acct).holdings.size() == 1);
+    checkBooksBalance(l);
+    // the file itself was not touched
+    Db file(path);
+    auto cols = file.prepare("PRAGMA table_info(splits)");
+    bool hasQty = false;
+    while (cols.step())
+        if (cols.str(1) == "quantity") hasQty = true;
+    CHECK_FALSE(hasQty);
+}
+
 TEST_CASE("Fixture brokerage: cash, holdings and prices; other balances unchanged") {
     namespace fs = std::filesystem;
     auto path = (fs::temp_directory_path() / "tf_invest_fixture.tfdb").string();

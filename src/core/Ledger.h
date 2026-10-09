@@ -50,6 +50,9 @@ public:
     void touch() { ++revision_; }
     // Re-read caches after the DB was replaced underneath (undo snapshots, restoreFrom).
     void reload();
+    // After restoreFrom() with a book that may predate the current schema (screenshots load a
+    // file into memory this way): add any missing columns/tables, then reload.
+    void upgradeAndReload();
 
     // ---- accounts ----
     // All accounts in tree display order (type order, then path).

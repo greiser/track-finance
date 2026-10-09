@@ -44,7 +44,7 @@ public:
                 ctx_.shotSourcePath = g_opts.db;
                 tf::Db src(g_opts.db);
                 ledger_->db().restoreFrom(src);
-                ledger_->reload();
+                ledger_->upgradeAndReload();  // an older book gains the current schema in memory
             } else {
                 ledger_ = std::make_unique<tf::Ledger>(g_opts.db.empty() ? defaultBookPath() : g_opts.db);
             }

@@ -297,7 +297,13 @@ public:
         SetBackgroundStyle(wxBG_STYLE_PAINT);
         SetBackgroundColour(colors().appBg);
         Bind(wxEVT_PAINT, &AccountTreeCanvas::OnPaint, this);
-        Bind(wxEVT_SIZE, [this](wxSizeEvent& e) { UpdateScroll(); Refresh(); e.Skip(); });
+        Bind(wxEVT_SIZE, [this](wxSizeEvent& e) {
+            UpdateScroll();
+            // A selection made before the canvas had its real height is scrolled into view now.
+            if (ensurePending_ && ViewH() >= 2 * kRowH) { ensurePending_ = false; EnsureVisible(sel_); }
+            Refresh();
+            e.Skip();
+        });
         Bind(wxEVT_MOTION, [this](wxMouseEvent& e) {
             if (ctx_.screenshotMode) return;  // a stray desktop cursor must not tint rows in shots
             int r = RowAt(e.GetPosition());
@@ -796,6 +802,9 @@ private:
     }
     void EnsureVisible(int r) {
         if (r < 0) return;
+        // Not laid out yet (a tiny client height would scroll the row to the bottom edge):
+        // defer to the first real size event.
+        if (ViewH() < 2 * kRowH) { ensurePending_ = true; return; }
         int top = rowY_[r], bot = top + kRowH;
         if (top < scrollY_) ScrollTo(top - (r > 0 && visible_[r]->depth == 0 ? kSectionGap : 0));
         else if (bot > scrollY_ + ViewH()) ScrollTo(bot - ViewH() + 4);
@@ -1216,6 +1225,7 @@ private:
     int scope_ = 0;
     bool initialized_ = false;
     int contentH_ = 0, scrollY_ = 0;
+    bool ensurePending_ = false;
     int hover_ = -1, sel_ = -1;
     tf::Id selId_ = tf::kNoId;
     wxString typed_;
