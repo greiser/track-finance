@@ -22,6 +22,8 @@ public:
     tf::Id SelectedAccount() const;
     // Called after any ledger change (commands, imports): refresh sidebar + visible view.
     void OnLedgerChanged();
+    // After a book is opened: enter what Auto schedules have due, then show the due panel.
+    void RunSchedulesOnOpen();
 
 private:
     void BuildMenu();

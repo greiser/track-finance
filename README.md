@@ -36,6 +36,11 @@ src/core/            ledger_core: UI-independent static library (no wx)
                      transfer / add and remove shares / split, lots replayed from history, market value, portfolio
   Find.h             find across all accounts: criteria (words, amount range, date presets, accounts, categories
                      split-level, status, kind, all/any), refine stages, in-memory index, saved searches, bulk changes
+  Schedule.h         scheduled & recurring transactions: recurrence rules (once, daily, weekly / every N weeks,
+                     twice a month, monthly on a day / last day / Nth weekday, every N months, yearly) with end
+                     date or count and weekend / US bank holiday moves; schedules with a full template transaction;
+                     due computation, enter / skip / postpone, auto-entry since last run, forecasts; loan payments
+                     from an amortization table (final payment fix-up)
 src/app/             track-finance.exe (wxWidgets)
   App.cpp            wWinMain: headless CLI modes, then wxApp
   Cli.*              argument parsing, --fixture, --bench-import
@@ -47,6 +52,8 @@ src/app/             track-finance.exe (wxWidgets)
   AccountDialogs.*   new / edit / close / reopen / delete account UI, shared by sidebar, File menu, Accounts view
   CategoryDialogs.*  new / edit / move / merge / hide / delete category UI, shared by Categories, Budget, Register
   InvestDialogs.*    investment transaction form (all actions, live summary and postings), update prices, security editor
+  ScheduleDialogs.*  schedule editor (what + when + next dates), loan helper, amortization table, the due panel
+                     ("since you last opened this book"), make recurring, enter / skip / pause / delete actions
   ViewBase.h         view contract (Reload / Navigate / ApplyState / Title)
   AppContext.h       what views get: ledger, command stack, navigate(), setStatus()
   Screenshot.*       --shot harness
@@ -60,6 +67,8 @@ src/app/             track-finance.exe (wxWidgets)
   views/CsvMapPanel.*    CSV column mapping screen (role per column over a live parsed preview) + profiles dialog
   views/ReconcileView.*  reconcile screen
   views/FindView.*       Find across all accounts (Ctrl+Shift+F): criteria card, live totals, results register, saved searches
+  views/SchedulesView.*  Bills & income (Ctrl+7): schedules grouped by what needs attention, 30-day totals and projected
+                         balances, a side panel with the next dates (loan principal / interest) and actions
 tests/               Catch2 tests for ledger_core
 tools/               env.bat, build.bat, test.bat, deps.bat, shoot_all.py/.bat
 data/                shared sample dataset (see data/statement_sep.txt)
@@ -171,6 +180,10 @@ track-finance.exe --bench-import <qif> --db <new.db>
 | `csv_map`           | `data/chase_checking_sep.csv` (Chase checking export, newest first) on the mapping screen: Details and Type ignored, Posting Date / Description / Amount / Balance (check) / Check # mapped, every date and amount parsed, balance column agreeing on all 20 rows, totals | `csv_map=<file>` maps any file |
 | `csv_review`        | the same file reviewed against the fixture's Checking (opened from its register): 3 new (payee and category learned from history), 16 matched (shows 10 + "Show 6 more"), 2 already in register (reconciled in August), #1051 outstanding; cleared after import = the file's closing balance 14,753.35 | `csv_review=<file>`, `csv_done` (after the import) |
 | `holding_sell`      | After the reference buys, price and dividend (in memory): selling 5 AAPL at 180.00 on 10/07/2026, showing proceeds, FIFO cost basis 752.48 and realized gain +147.52 | |
+| `schedules`         | Bills & income: the fixture's 17 schedules plus (in memory) a car loan, 20,000.00 at 6%, first payment 09/28; 4 due (Amazon Prime, the loan and the dental cleaning overdue, rent due tomorrow), the paycheck paid today, the gym paused; 30-day totals (out 3,164.79 in 12 payments, in +6,930.08) and projected balances (Checking 14,671.28 to 14,536.30); the loan selected with each payment's principal and interest | `loan`, `selected` |
+| `schedule_edit`     | The semi-monthly paycheck in the editor: 15th and last day, business day before weekends and holidays, entered automatically, its gross-to-net split lines, and the next dates (10/30 moved from Sat 10/31, 11/13 from Sun 11/15) | |
+| `schedule_due`      | The due panel: 3 overdue (Amazon Prime 3 days late, the car loan 286.66 principal + 100.00 interest, the dental cleaning with its estimated amount being changed to 135.00), rent due tomorrow, the 09/30 paycheck entered automatically, and the balances after them | |
+| `register_scheduled`| Checking with the next 30 days of scheduled transactions as faded rows above the register (overdue in red), each with its projected balance | |
 
 Capture every view:
 
@@ -387,9 +400,65 @@ revision: 10,000 transactions build in well under a second and filter in millise
 | Reopen the saved search | one click in the sidebar: **1** | 4 | - |
 | Refine the results (on or after 07/01) | Refine, click From, type the date: **3** | 4 (add a condition) | 7 (criteria not shown) |
 
+## Scheduled & recurring transactions: model and interaction count
+
+**Bills & income** (sidebar, with a red count of what is due; View > Bills & Income, Ctrl+7; Tools > Scheduled
+Transactions) lists every schedule grouped into *Needs attention* (overdue / due), *Next 30 days*, *Later* and *Paused and
+ended*, each with a status pill (`3 days late`, `Due tomorrow`, `Paid today`, `In 6 days`, `Scheduled`, `Paused`,
+`Ended`), name, account, the rule in words, the next date and amount (`~` for an estimate, income in green). The header
+shows how many are due, what goes out and comes in over the next 30 days, and the projected balance of each account on
+day 30. The side panel shows the selected schedule: amount, rule, how it is entered, the next six dates with the account's
+balance after each (a loan: principal + interest of each payment), what was entered recently, and Enter now / Skip / Edit /
+Pause / Delete / Amortization. Keys in the list: Insert or N new, Enter or F2 edit, E enter the next one now (early when it
+is in the future), S skip it, P pause / resume, Delete delete, L loan helper, the menu key for the context menu.
+
+A **schedule** holds a full template transaction: payee, name, account, category or transfer account, memo and any number
+of split lines (a paycheck's gross pay and withholding), an exact or "about" amount, and a rule: once, daily / every N
+days, weekly / every N weeks on a weekday, twice a month on two days (e.g. the 15th and the last day), monthly / every N
+months on a day, the last day or the Nth weekday, yearly; a start date; never ending, ending on a date or after N times;
+weekends and US bank holidays kept, moved to the business day before, or after. Days past a month's end fall on its last
+day (the 31st is Feb 28, a Feb 29 yearly date is Feb 28 in other years). **Remind** schedules come up N days ahead (3 by
+default); **Enter automatically** schedules are entered when the book is opened (N days early if asked). Occurrences are
+keyed by their nominal date, so changing the weekend rule never loses track of what was entered.
+
+**Due handling.** When a book is opened, everything Auto schedules have due is entered (one undoable step), then the **due
+panel** ("Since you last opened this book"; Tools > Review Due Bills, Ctrl+Shift+R, or "Review due" on Bills & income) lists
+every overdue, due-today and coming-up occurrence with an editable date and amount and **Enter**, **Skip** and **Postpone**
+(to the date in the box, or a week later), plus **Enter all**; what was entered automatically is listed as entered. Each
+action is one undoable command (Ctrl+Z in the panel puts the row back). A changed amount goes to the only category, a loan's
+principal (extra principal) or the largest split line, so the transaction stays balanced. Entered occurrences are normal
+register transactions linked to their schedule (`schedule_occ`). In registers, the next 30 days of scheduled transactions
+are faded rows above the newest month (overdue in red) with the projected balance; Enter enters one early (dated its own
+date; "Enter dated today" in the context menu), Delete skips it; View > Scheduled Transactions in Registers, the register's
+Show / Hide scheduled button or the context menu turn them off. **Make recurring...** (right-click or the menu key on any
+register transaction) opens the editor filled from it, with the rhythm guessed from the payee's history (weekly, every two
+weeks, twice a month, monthly, quarterly, twice a year, yearly) and the amount marked "about" when it varies; the transaction
+counts as the first occurrence.
+
+**Loan helper** (Loan... on Bills & income, Tools > Loan Payments..., L): name, lender, amount, APR, term or payment, first
+payment date, the account it is paid from, the loan account (existing, or a new liability with the amount owed as its
+opening balance), the interest category (created when new) and an optional escrow amount and category. It shows the
+payment, total interest, payoff date and the first payments and the last as you type, and the full amortization table.
+Interest each month is the balance x APR / 12 rounded half up to the cent; the last payment pays off exactly what is left.
+20,000.00 at 6% for 60 months: 386.66 a month, the first 100.00 interest + 286.66 principal, the second 98.57 + 288.09.
+
+Schedules live in the book (`schedules`, `schedule_splits`, `schedule_occ`); older books gain the tables when opened and
+nothing else changes. Accounts and categories used by a schedule follow merges and moves, cannot be deleted while a
+schedule uses them (a category asks for a replacement), and deleting a schedule keeps the transactions it entered.
+
+| Sub-task (reference task, new book) | Ours | Actual | GnuCash | Quicken |
+|---|---|---|---|---|
+| Rent 1,500.00 monthly on the 1st from 09/01, entered automatically | Ctrl+7, Insert, payee, amount, category (new "Rent" created), start date (the day follows it), Enter automatically, Enter: **8** | 11 clicks + 5 fields | 3 + 14 | 14 |
+| Paycheck 2,000.00 twice a month, 15th and last day | Insert, payee "Paycheck" (Deposit is inferred), amount, category, Twice a month, start date (15th and last day follow it), Enter: **7** | 13 clicks + 5 fields | 16 | 10 + frequency |
+| Car loan 20,000.00 at 6%, 60 payments | Loan..., amount, rate, first date, Enter (term 60, Checking, the loan account and "Loan Interest" prefilled): **5** | not supported | 20 (32 creating accounts) | wizard |
+| Enter everything that is due | the panel opens with the book: **Enter all = 1** | 2 per item | 1 (+3 from the menu) | 3 per item |
+| Skip one / change an amount while entering | **1** / type it, Enter: **2** | 2 / - | 3 / - | 3 / 5 |
+| Make a register transaction recurring | right-click, Make recurring..., Enter: **3** | - | Schedule button + dialog | - |
+| Delete a schedule (and undo it) | Delete: **1** (Ctrl+Z restores it) | - | - | 4 |
+
 ## Tests
 
-`tools\test.bat` runs these Catch2 suites (100 cases, 4734 assertions):
+`tools\test.bat` runs these Catch2 suites (116 cases, 5022 assertions):
 
 * QIF import of `data/sample.qif`
   * 511 records, 20 transfers paired, 491 transactions.
@@ -442,6 +511,15 @@ revision: 10,000 transactions build in well under a second and filter in millise
   duplicates, 16 matched, 3 new; cleared = closing 14,753.35), identical rows, opening balances never matching,
   ids from other imports; profiles (save, signature lookup, rename, delete, distinct names) and migration of an
   older book.
+* Schedules: recurrence generation (31st and last day of the month, Feb 29 yearly, semi-monthly incl. a collapsed
+  30th / last day, Nth and last weekday, every N weeks / days / months, once), weekend and US bank holiday moves (the
+  fixture's paycheck dates), end by count and by date; amortization (386.66, interest rounding, final payment fix-up,
+  payment given, zero rate, rates); the tester's scenario on 10/09/2026 (auto-entered rent, the exact due list, entering a
+  paycheck at 2,050.00, skipping Netflix, the loan's principal / interest splits, Checking = 5,647.85, every transaction
+  balanced and linked); status (overdue, due window, paid, upcoming, scheduled, paused, ended); postpone, entering early,
+  amount changes on split and loan templates; validation, make recurring, delete with undo / redo, accounts in use and
+  merged categories; forecasts and projected balances; migration of an older book; the fixture's schedules change no
+  transaction or balance.
 * Investments: fixed-point shares and prices (128-bit rounding), securities (offline names, validation, rename follows the
   holding account), the reference task (buys with commission, manual price, dividend, FIFO sale: cash 5,025.05, AAPL
   basis 752.47, realized 147.52 posted to Income:Capital Gains, market value and unrealized gain, balance sheet identity),

@@ -9,6 +9,7 @@
 
 #include "AccountDialogs.h"
 #include "Find.h"
+#include "Schedule.h"
 #include "views/FindView.h"
 #include "Theme.h"
 #include "Widgets.h"
@@ -93,6 +94,7 @@ NavSidebar::NavSidebar(wxWindow* parent, AppContext& ctx)
         if (!it) return wxString();
         if (it->kind == Item::Account) return it->label + ", " + theme::money(it->balance);
         if (it->kind == Item::Search) return it->label + ", saved search";
+        if (it->badge > 0) return it->label + wxString::Format(", %d due", it->badge);
         return it->label;
     };
     acc->role = [itemOf](int id) {
@@ -180,6 +182,11 @@ void NavSidebar::Reload() {
     items_.push_back({Item::Nav, "Reports", wxString(theme::icon::Reports), ViewId::Reports});
     items_.push_back({Item::Nav, "All Accounts", wxString(theme::icon::Accounts), ViewId::Accounts});
     items_.push_back({Item::Nav, "Categories", wxString(theme::icon::Categories), ViewId::Categories});
+    {
+        Item bills{Item::Nav, "Bills & income", wxString(theme::icon::Bills), ViewId::Schedules};
+        bills.badge = tf::dueCount(*ctx_.ledger, ctx_.screenshotMode && ctx_.today.valid() ? ctx_.today : tf::Date::today());
+        items_.push_back(bills);
+    }
     items_.push_back({Item::Nav, "Import", wxString(theme::icon::Import), ViewId::Import});
     items_.push_back({Item::Nav, "Find", wxString(theme::icon::Find), ViewId::Find});
     items_.push_back({Item::Section, "ACCOUNTS"});
@@ -284,6 +291,17 @@ void NavSidebar::OnPaint(wxPaintEvent&) {
                 dc.SetTextForeground(sel ? *wxWHITE : c.sidebarText);
                 dc.SetFont(sel ? theme::font(theme::Font::BodyBold) : theme::font(theme::Font::Body));
                 dc.DrawText(it.label, it.rect.x + 36, it.rect.y + 8);
+                if (it.badge > 0) {
+                    // bills due: a small count pill at the right edge
+                    dc.SetFont(theme::font(theme::Font::SmallBold));
+                    wxString n = wxString::Format("%d", it.badge);
+                    auto ns = dc.GetTextExtent(n);
+                    int bw = std::max(20, ns.x + 12), bh = 18;
+                    wxRect b(it.rect.GetRight() - 10 - bw, it.rect.y + (it.rect.height - bh) / 2, bw, bh);
+                    theme::fillRoundRect(dc, b, bh / 2, wxColour(0xE0, 0x4F, 0x4F));
+                    dc.SetTextForeground(*wxWHITE);
+                    dc.DrawText(n, b.x + (b.width - ns.x) / 2, b.y + (bh - ns.y) / 2);
+                }
                 break;
             }
             case Item::Section:

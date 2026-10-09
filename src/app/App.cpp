@@ -92,6 +92,7 @@ public:
             frame_->Centre();
             frame_->Show();
             frame_->NavigateTo(NavRequest{ledger_->transactionCount() ? ViewId::Budget : ViewId::Import});
+            frame_->RunSchedulesOnOpen();
         }
         return true;
     }

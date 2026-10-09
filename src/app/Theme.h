@@ -60,7 +60,7 @@ enum class Font { Body, BodyBold, Small, SmallBold, Title, Subtitle, Numeric, Nu
 // Icon glyphs (Segoe Fluent Icons / Segoe MDL2 Assets code points) for Font::Icon.
 namespace icon {
 constexpr wchar_t Budget = 0xEB05, Reports = 0xE9D2, Accounts = 0xE825, Import = 0xE896, Reconcile = 0xE73E, Categories = 0xE8EC,
-                  Find = 0xE721, SavedSearch = 0xE71C;
+                  Find = 0xE721, SavedSearch = 0xE71C, Bills = 0xE787;
 }
 const wxFont& font(Font f);
 // Copy of a theme font at another point size (fractional allowed), e.g. small icon glyphs.

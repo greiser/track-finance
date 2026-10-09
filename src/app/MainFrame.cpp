@@ -24,6 +24,8 @@
 #include "views/ImportView.h"
 #include "views/ReconcileView.h"
 #include "views/RegisterView.h"
+#include "views/SchedulesView.h"
+#include "ScheduleDialogs.h"
 #include "views/ReportsView.h"
 
 namespace {
@@ -54,6 +56,12 @@ enum MenuIds {
     ID_FIND_RENAME,
     ID_FIND_DELETE,
     ID_CSV_PROFILES,
+    ID_VIEW_SCHEDULES,
+    ID_SCHED_LIST,
+    ID_SCHED_NEW,
+    ID_SCHED_LOAN,
+    ID_SCHED_DUE,
+    ID_SCHED_SHOW_IN_REG,
     ID_FIND_SAVED_FIRST,  // saved searches: ID_FIND_SAVED_FIRST + index (up to 50)
     ID_FIND_SAVED_LAST = ID_FIND_SAVED_FIRST + 49,
 };
@@ -88,6 +96,7 @@ MainFrame::MainFrame(AppContext& ctx, const wxSize& clientSize)
     add(ViewId::Categories, new CategoriesView(book_, ctx_));
     add(ViewId::Holdings, new HoldingsView(book_, ctx_));
     add(ViewId::Find, new FindView(book_, ctx_));
+    add(ViewId::Schedules, new SchedulesView(book_, ctx_));
     root->Add(book_, 1, wxEXPAND);
     SetSizer(root);
 
@@ -153,10 +162,18 @@ void MainFrame::BuildMenu() {
     view->Append(ID_VIEW_REPORTS, "R&eports\tCtrl+4");
     view->Append(ID_VIEW_IMPORT, "&Import\tCtrl+5");
     view->Append(ID_VIEW_CATEGORIES, "&Categories\tCtrl+6");
+    view->Append(ID_VIEW_SCHEDULES, "Bills && &Income\tCtrl+7");
+    view->AppendSeparator();
+    view->AppendCheckItem(ID_SCHED_SHOW_IN_REG, "&Scheduled Transactions in Registers");
     auto* tools = new wxMenu;
     tools->Append(ID_CAT_LIST, "&Category List\tCtrl+Shift+C");
     tools->Append(ID_CAT_NEW, "&New Category...\tCtrl+Shift+G");
     tools->Append(ID_TAX_SUMMARY, "&Tax Summary...\tCtrl+Shift+T");
+    tools->AppendSeparator();
+    tools->Append(ID_SCHED_LIST, "&Scheduled Transactions (Bills && Income)");
+    tools->Append(ID_SCHED_NEW, "New Sc&hedule...");
+    tools->Append(ID_SCHED_LOAN, "&Loan Payments...");
+    tools->Append(ID_SCHED_DUE, "&Review Due Bills...\tCtrl+Shift+R");
     auto* inv = new wxMenu;
     inv->Append(ID_INV_BUY, "&Buy...\tCtrl+B");
     inv->Append(ID_INV_SELL, "&Sell...\tCtrl+Shift+B");
@@ -198,6 +215,10 @@ void MainFrame::BuildMenu() {
             static_cast<FindView*>(View(ViewId::Find))->EditSelected();
             return;
         }
+        if (current_ == ViewId::Schedules) {
+            static_cast<SchedulesView*>(View(ViewId::Schedules))->EditSelected();
+            return;
+        }
         acctui::EditAccount(this, ctx_, SelectedAccount());
     }, ID_ACCT_EDIT);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) {
@@ -218,6 +239,12 @@ void MainFrame::BuildMenu() {
         acctui::DeleteAccount(this, ctx_, SelectedAccount());
     }, ID_ACCT_DELETE);
     auto acctUi = [this](wxUpdateUIEvent& e) {
+        if (current_ == ViewId::Schedules && e.GetId() == ID_ACCT_EDIT) {
+            // F2 on Bills & income edits the selected schedule
+            e.Enable(static_cast<SchedulesView*>(View(ViewId::Schedules))->Selected() != nullptr);
+            e.SetText("&Edit Schedule...\tF2");
+            return;
+        }
         if (current_ == ViewId::Find && e.GetId() == ID_ACCT_EDIT) {
             // F2 on the Find screen edits the selected result
             e.Enable(!static_cast<FindView*>(View(ViewId::Find))->Selection().empty());
@@ -305,6 +332,22 @@ void MainFrame::BuildMenu() {
     Bind(wxEVT_MENU, nav(ViewId::Reports), ID_VIEW_REPORTS);
     Bind(wxEVT_MENU, nav(ViewId::Import), ID_VIEW_IMPORT);
     Bind(wxEVT_MENU, nav(ViewId::Categories), ID_VIEW_CATEGORIES);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { NavigateTo(NavRequest{ViewId::Schedules}); }, ID_VIEW_SCHEDULES);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { NavigateTo(NavRequest{ViewId::Schedules}); }, ID_SCHED_LIST);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) {
+        NavigateTo(NavRequest{ViewId::Schedules});
+        static_cast<SchedulesView*>(View(ViewId::Schedules))->NewSchedule();
+    }, ID_SCHED_NEW);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) {
+        NavigateTo(NavRequest{ViewId::Schedules});
+        static_cast<SchedulesView*>(View(ViewId::Schedules))->NewLoan();
+    }, ID_SCHED_LOAN);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { schedui::ShowDue(this, ctx_, false); }, ID_SCHED_DUE);
+    Bind(wxEVT_MENU, [this](wxCommandEvent& e) {
+        ctx_.ledger->setMeta("register_show_scheduled", e.IsChecked() ? "1" : "0");
+        OnLedgerChanged();
+    }, ID_SCHED_SHOW_IN_REG);
+    Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(ctx_.ledger->meta("register_show_scheduled", "1") != "0"); }, ID_SCHED_SHOW_IN_REG);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { NavigateTo(NavRequest{ViewId::Categories}); }, ID_CAT_LIST);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) {
         if (current_ == ViewId::Categories) { static_cast<CategoriesView*>(View(ViewId::Categories))->NewCategory(false); return; }
@@ -419,6 +462,10 @@ void MainFrame::UpdateTitle() {
     SetStatusText(wxString::Format(n == 1 ? "%d transaction in book" : "%d transactions in book", n), 1);
 }
 
+void MainFrame::RunSchedulesOnOpen() {
+    CallAfter([this] { schedui::RunOnOpen(this, ctx_); });
+}
+
 void MainFrame::OnOpen() {
     wxFileDialog dlg(this, "Open book", "", "", "Track Finance books (*.tfdb;*.db)|*.tfdb;*.db|All files (*.*)|*.*",
                      wxFD_OPEN | wxFD_FILE_MUST_EXIST);
@@ -427,6 +474,7 @@ void MainFrame::OnOpen() {
         ctx_.cmds->onChange = [this] { OnLedgerChanged(); };
         OnLedgerChanged();
         NavigateTo(NavRequest{ViewId::Accounts});
+        RunSchedulesOnOpen();
     }
 }
 
@@ -441,6 +489,7 @@ void MainFrame::OnNew() {
         ctx_.cmds->onChange = [this] { OnLedgerChanged(); };
         OnLedgerChanged();
         NavigateTo(NavRequest{ViewId::Accounts});
+        RunSchedulesOnOpen();
     }
 }
 

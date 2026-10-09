@@ -1,5 +1,7 @@
 #include "Fixture.h"
 
+#include <algorithm>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -9,6 +11,7 @@
 #include "CategoryOps.h"
 #include "Invest.h"
 #include "QifImport.h"
+#include "Schedule.h"
 
 namespace tf {
 
@@ -96,6 +99,121 @@ void addBrokerage(Ledger& l) {
     }
 }
 
+
+// Links each past occurrence of a schedule to the transaction that paid it (same payee in the
+// schedule's account within 4 days, the template amount preferred); one with no such
+// transaction is marked skipped. So the fixture's bills read as paid through `upTo`.
+void linkHistory(Ledger& l, Id sid, Date upTo) {
+    auto s = getSchedule(l, sid);
+    if (!s) return;
+    std::vector<Id> used;
+    for (auto& o : occurrencesBetween(s->rec, s->rec.start, upTo)) {
+        auto st = l.db().prepare(
+            "SELECT t.id, t.date, SUM(sp.amount) FROM transactions t JOIN payees p ON p.id=t.payee_id JOIN splits sp ON sp.txn_id=t.id "
+            "WHERE p.name=? COLLATE NOCASE AND sp.account_id=? AND t.date BETWEEN ? AND ? GROUP BY t.id ORDER BY t.date");
+        st.bind(1, s->payee).bind(2, s->accountId).bind(3, o.date.addDays(-4).ymd).bind(4, o.date.addDays(4).ymd);
+        Id best = kNoId;
+        int bestScore = 1 << 30;
+        while (st.step()) {
+            Id id = st.i64(0);
+            if (std::find(used.begin(), used.end(), id) != used.end()) continue;
+            int score = std::abs(Date(st.i32(1)).toDays() - o.date.toDays()) + (Money(st.i64(2)) == s->amount() ? 0 : 10);
+            if (score < bestScore) { bestScore = score; best = id; }
+        }
+        if (best != kNoId) {
+            used.push_back(best);
+            linkOccurrence(l, sid, o.nominal, best);
+        } else {
+            skipOccurrence(l, sid, o.nominal, upTo);
+        }
+    }
+}
+
+// Bills, income and transfers as schedules, their history linked to the existing transactions
+// (nothing is entered, so no transaction or balance changes). As of 09/30/2026: Amazon Prime and
+// the dental cleaning are overdue, rent is due tomorrow (reminded 3 days ahead), the paycheck was
+// paid today, the gym is paused, the rest are upcoming.
+void addSchedules(Ledger& l) {
+    auto id = [&](const char* path) {
+        auto* a = l.findAccount(path);
+        return a ? a->id : kNoId;
+    };
+    const Id chk = id("Assets:Checking"), sav = id("Assets:Savings"), card = id("Liabilities:Credit Card");
+    if (!chk || !sav || !card) return;
+    const Date cutoff(20260930);
+    auto add = [&](const char* name, const char* payee, Id acct, const char* counter, int64_t cents, Freq f, int startYmd,
+                   ScheduleMode mode, bool estimated = false, bool history = true) {
+        Schedule s;
+        s.name = name;
+        s.payee = payee;
+        Id c = id(counter);
+        if (!c) return kNoId;
+        setSimpleTemplate(s, acct, c, Money(cents));
+        s.rec = recurrenceFrom(f, Date(startYmd));
+        s.mode = mode;
+        s.remindDays = mode == ScheduleMode::Auto ? 0 : 3;
+        s.estimated = estimated;
+        Id sid = insertSchedule(l, s);
+        if (history) linkHistory(l, sid, cutoff);
+        return sid;
+    };
+    using M = ScheduleMode;
+    add("Rent", "Maple Court Apartments", chk, "Expenses:Housing:Rent", -215000, Freq::Monthly, 20260101, M::Remind);
+    {
+        // the paycheck: gross pay with its withholding, from the latest payslip
+        auto st = l.db().prepare(
+            "SELECT t.id FROM transactions t JOIN payees p ON p.id=t.payee_id WHERE p.name='Northwind Analytics' AND t.date=20260930");
+        if (st.step()) {
+            auto t = l.transaction(st.i64(0));
+            Schedule s;
+            s.name = "Paycheck";
+            s.payee = "Northwind Analytics";
+            s.memo = "Payroll";
+            s.accountId = chk;
+            for (auto& sp : t->splits) s.splits.push_back({sp.accountId, sp.amount, sp.memo});
+            s.rec = recurrenceFrom(Freq::SemiMonthly, Date(20260115));
+            s.rec.day1 = 15;
+            s.rec.day2 = kLastDay;
+            s.rec.adjust = WeekendAdjust::Before;
+            s.mode = M::Auto;
+            s.remindDays = 0;
+            linkHistory(l, insertSchedule(l, s), cutoff);
+        }
+    }
+    add("Electric", "Pacific Power & Light", chk, "Expenses:Utilities:Electric", -13000, Freq::Monthly, 20260106, M::Remind, true);
+    add("Natural gas", "Cascade Natural Gas", chk, "Expenses:Utilities:Gas", -4500, Freq::Monthly, 20260109, M::Remind, true);
+    add("Internet", "Comcast Xfinity", chk, "Expenses:Utilities:Internet", -7999, Freq::Monthly, 20260112, M::Auto);
+    add("Phone", "Verizon Wireless", chk, "Expenses:Utilities:Phone", -8917, Freq::Monthly, 20260121, M::Remind);
+    if (Id w = add("Water", "City Water Utility", chk, "Expenses:Utilities:Water", -7400, Freq::Monthly, 20260218, M::Remind, true, false)) {
+        auto s = *getSchedule(l, w);
+        s.rec.interval = 2;
+        updateSchedule(l, s);
+        linkHistory(l, w, cutoff);
+    }
+    add("Car insurance", "Geico", chk, "Expenses:Auto:Insurance", -14250, Freq::Monthly, 20260103, M::Auto);
+    if (Id t = add("Savings transfer", "Transfer to Savings", chk, "Assets:Savings", -150000, Freq::Monthly, 20260116, M::Auto, false, false)) {
+        auto s = *getSchedule(l, t);
+        s.memo = "Monthly auto-save";
+        s.rec.adjust = WeekendAdjust::Before;
+        updateSchedule(l, s);
+        linkHistory(l, t, cutoff);
+    }
+    add("Visa card payment", "Visa Card Payment", chk, "Liabilities:Credit Card", -196108, Freq::Monthly, 20260125, M::Remind, true);
+    add("Netflix", "Netflix", card, "Expenses:Subscriptions:Streaming", -1549, Freq::Monthly, 20260104, M::Auto);
+    add("Spotify", "Spotify", card, "Expenses:Subscriptions:Streaming", -1199, Freq::Monthly, 20260107, M::Auto);
+    add("New York Times", "New York Times", card, "Expenses:Subscriptions:News", -1700, Freq::Monthly, 20260114, M::Auto);
+    add("Adobe Creative Cloud", "Adobe Creative Cloud", card, "Expenses:Subscriptions:Software", -2299, Freq::Monthly, 20260122, M::Auto);
+    add("Amazon Prime", "Amazon", card, "Expenses:Shopping:Online", -13900, Freq::Yearly, 20260927, M::Remind, false, false);
+    if (Id d = add("Dental cleaning", "Bright Smile Dental", chk, "Expenses:Health:Medical", -12000, Freq::Monthly, 20260929, M::Remind, true, false)) {
+        auto s = *getSchedule(l, d);
+        s.rec.interval = 6;
+        updateSchedule(l, s);
+    }
+    if (Id g = add("Climbing gym", "Rose City Climbing Gym", chk, "Expenses:Health:Gym", -6900, Freq::Monthly, 20260105, M::Auto))
+        setSchedulePaused(l, g, true);
+    // the fixture's registers stay as they were: scheduled rows are switched off in this book
+    l.setMeta("register_show_scheduled", "0");
+}
 }  // namespace
 
 int importBudgetCsv(Ledger& ledger, const std::string& path, int year) {
@@ -142,6 +260,7 @@ FixtureInfo buildFixture(const std::string& dbPath, const std::string& dataDir) 
     for (auto& m : map)
         if (auto* a = l.findAccount(m[0])) setCategoryTaxLine(l, a->id, m[1]);
     addBrokerage(l);
+    addSchedules(l);
     l.setMeta("fixture", "sample.qif+budget_2026.csv");
     l.db().exec("PRAGMA wal_checkpoint(TRUNCATE)");
     return info;

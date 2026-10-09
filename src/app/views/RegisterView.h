@@ -9,6 +9,7 @@
 #include <map>
 #include <vector>
 
+#include "Schedule.h"
 #include "ViewBase.h"
 
 class RegisterSummary;
@@ -26,6 +27,20 @@ struct RegisterColumns {
     int w[Count] = {};
     int left = 0, right = 0;
     void layout(int width);
+};
+
+// An upcoming (or overdue) occurrence of a schedule that posts to the shown account: drawn as a
+// faded row above the register, with the balance it would leave.
+struct RegisterSchedRow {
+    tf::Id scheduleId = tf::kNoId;
+    tf::Occurrence occ;
+    tf::Date date;
+    tf::Money amount;    // effect on this account
+    tf::Money balance;   // projected balance after it
+    wxString name, payee;
+    tf::Id counterId = tf::kNoId;  // kNoId: split
+    bool estimated = false;
+    int daysUntil = 0;   // negative: overdue
 };
 
 // Which clear states the grid shows.
@@ -53,6 +68,15 @@ public:
     void DeleteTxn(tf::Id txnId);
     void ToggleCleared(tf::Id txnId, tf::Id splitId);
 
+    // Scheduled rows: shown when the book's "register_show_scheduled" is not "0" (View menu,
+    // the toolbar's Scheduled button, the context menu).
+    bool ShowScheduled() const;
+    void SetShowScheduled(bool on);
+    void EnterScheduled(const RegisterSchedRow& r, bool datedToday);
+    void SkipScheduled(const RegisterSchedRow& r);
+    // Right-click / menu key: txn (or kNoId) and the scheduled row (or null) under the cursor.
+    void ShowRowMenu(tf::Id txnId, tf::Id splitId, const RegisterSchedRow* sched, const wxPoint& screenPt);
+
 private:
     void OnSizeChanged();
     void UpdateSummary(const std::vector<tf::RegisterRow>& rowsAsc);
@@ -66,6 +90,7 @@ private:
     SegmentedControl* status_;
     FlatButton* add_ = nullptr;
     FlatButton* rec_ = nullptr;
+    FlatButton* schedBtn_ = nullptr;
     RegisterSearchBox* search_;
     RegisterColumnHeader* colHeader_;
     RegisterEntryRow* entry_;

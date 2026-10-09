@@ -209,6 +209,58 @@ CREATE TABLE IF NOT EXISTS csv_profiles(
   last_used INTEGER NOT NULL DEFAULT 0,
   use_count INTEGER NOT NULL DEFAULT 0);
 )SQL");
+    // Scheduled & recurring transactions (Schedule.h). Older books gain the tables when opened;
+    // nothing else changes, so the migration cannot touch existing transactions or balances.
+    db_.exec(R"SQL(
+CREATE TABLE IF NOT EXISTS schedules(
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  payee TEXT NOT NULL DEFAULT '',
+  memo TEXT NOT NULL DEFAULT '',
+  account_id INTEGER NOT NULL,
+  estimated INTEGER NOT NULL DEFAULT 0,
+  freq INTEGER NOT NULL DEFAULT 4,
+  interval_n INTEGER NOT NULL DEFAULT 1,
+  day1 INTEGER NOT NULL DEFAULT 1,
+  day2 INTEGER NOT NULL DEFAULT 32,
+  weekday INTEGER NOT NULL DEFAULT 0,
+  nth INTEGER NOT NULL DEFAULT 1,
+  month INTEGER NOT NULL DEFAULT 1,
+  start_date INTEGER NOT NULL,
+  end_mode INTEGER NOT NULL DEFAULT 0,
+  end_date INTEGER NOT NULL DEFAULT 0,
+  end_count INTEGER NOT NULL DEFAULT 0,
+  adjust INTEGER NOT NULL DEFAULT 0,
+  mode INTEGER NOT NULL DEFAULT 0,
+  remind_days INTEGER NOT NULL DEFAULT 3,
+  paused INTEGER NOT NULL DEFAULT 0,
+  loan_principal INTEGER NOT NULL DEFAULT 0,
+  loan_apr INTEGER NOT NULL DEFAULT 0,
+  loan_months INTEGER NOT NULL DEFAULT 0,
+  loan_payment INTEGER NOT NULL DEFAULT 0,
+  loan_liability INTEGER NOT NULL DEFAULT 0,
+  loan_interest INTEGER NOT NULL DEFAULT 0,
+  loan_escrow INTEGER NOT NULL DEFAULT 0,
+  loan_escrow_acct INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS schedule_splits(
+  schedule_id INTEGER NOT NULL,
+  position INTEGER NOT NULL,
+  account_id INTEGER NOT NULL,
+  amount INTEGER NOT NULL,
+  memo TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY(schedule_id, position));
+CREATE TABLE IF NOT EXISTS schedule_occ(
+  schedule_id INTEGER NOT NULL,
+  nominal INTEGER NOT NULL,
+  state INTEGER NOT NULL,
+  txn_id INTEGER NOT NULL DEFAULT 0,
+  new_date INTEGER NOT NULL DEFAULT 0,
+  auto INTEGER NOT NULL DEFAULT 0,
+  seen INTEGER NOT NULL DEFAULT 1,
+  handled_on INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(schedule_id, nominal));
+CREATE INDEX IF NOT EXISTS sx_occ_txn ON schedule_occ(txn_id) WHERE txn_id <> 0;
+)SQL");
     if (meta("schema_version").empty()) {
         DbTxn tx(db_);
         setMeta("schema_version", std::to_string(kSchemaVersion));

@@ -8,6 +8,7 @@
 #include <stdexcept>
 
 #include "AccountOps.h"
+#include "Schedule.h"
 
 namespace tf {
 
@@ -74,6 +75,18 @@ ReassignResult reassign(Ledger& l, Id from, Id to) {
         st.bind(1, to).bind(2, from);
         st.run();
         r.splits = l.db().changes();
+    }
+    {
+        // scheduled transactions follow the category
+        auto st = l.db().prepare("UPDATE schedule_splits SET account_id=? WHERE account_id=?");
+        st.bind(1, to).bind(2, from);
+        st.run();
+        for (const char* sql : {"UPDATE schedules SET loan_interest=? WHERE loan_interest=?",
+                                "UPDATE schedules SET loan_escrow_acct=? WHERE loan_escrow_acct=?"}) {
+            auto u = l.db().prepare(sql);
+            u.bind(1, to).bind(2, from);
+            u.run();
+        }
     }
     {
         auto st = l.db().prepare("SELECT COUNT(*) FROM budget WHERE account_id=? AND assigned<>0");
@@ -414,7 +427,10 @@ Id suggestReplacement(const Ledger& l, Id from) {
 
 bool deleteNeedsReplacement(const Ledger& l, Id id) {
     auto u = categoryUsage(l, id);
-    return u.subtreeSplits > 0 || u.budgetCells > 0;
+    if (u.subtreeSplits > 0 || u.budgetCells > 0) return true;
+    for (Id d : l.descendants(id, true))
+        if (schedulesUsingAccount(l, d) > 0) return true;  // scheduled transactions need somewhere to post
+    return false;
 }
 
 std::string categoryDeleteBlocker(const Ledger& l, Id id) {
