@@ -63,17 +63,27 @@ private:
     Transaction t_;
 };
 
+// Remembers which budget it changed (the active one when first applied). Undo / redo of a change
+// made in another budget switches back to that budget, so the change is visible.
 class SetBudget : public Command {
 public:
-    SetBudget(Id c, int m, Money b, Money a) : cat_(c), month_(m), before_(b), after_(a) {}
+    SetBudget(Id c, int m, Money b, Money a, Id budget) : cat_(c), month_(m), before_(b), after_(a), budget_(budget) {}
     std::string label() const override { return "Assign Budget"; }
-    void apply(Ledger& l) override { l.setBudgetAssigned(cat_, month_, after_); }
-    void revert(Ledger& l) override { l.setBudgetAssigned(cat_, month_, before_); }
+    void apply(Ledger& l) override {
+        if (budget_ == kNoId) budget_ = l.activeBudget();
+        else l.setActiveBudget(budget_);
+        l.setBudgetAssignedIn(budget_, cat_, month_, after_);
+    }
+    void revert(Ledger& l) override {
+        l.setActiveBudget(budget_);
+        l.setBudgetAssignedIn(budget_, cat_, month_, before_);
+    }
 
 private:
     Id cat_;
     int month_;
     Money before_, after_;
+    Id budget_;
 };
 
 class SetClear : public Command {
@@ -120,7 +130,7 @@ private:
 std::unique_ptr<Command> makeAddTransaction(Transaction t) { return std::make_unique<AddTxn>(std::move(t)); }
 std::unique_ptr<Command> makeEditTransaction(Transaction b, Transaction a) { return std::make_unique<EditTxn>(std::move(b), std::move(a)); }
 std::unique_ptr<Command> makeDeleteTransaction(Transaction t) { return std::make_unique<DelTxn>(std::move(t)); }
-std::unique_ptr<Command> makeSetBudget(Id c, int m, Money b, Money a) { return std::make_unique<SetBudget>(c, m, b, a); }
+std::unique_ptr<Command> makeSetBudget(Id c, int m, Money b, Money a, Id budget) { return std::make_unique<SetBudget>(c, m, b, a, budget); }
 std::unique_ptr<Command> makeSetClearState(Id s, ClearState b, ClearState a) { return std::make_unique<SetClear>(s, b, a); }
 std::unique_ptr<Command> makeSnapshot(std::string label, std::function<void(Ledger&)> op) {
     return std::make_unique<Snapshot>(std::move(label), std::move(op));

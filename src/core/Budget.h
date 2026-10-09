@@ -21,6 +21,7 @@
 //
 // Identity (checked by tests):  toBudget(m) + sum_c available(c,m) == budget cash at the end of m.
 #pragma once
+#include <map>
 #include <vector>
 
 #include "Ledger.h"
@@ -73,7 +74,12 @@ struct BudgetMonth {
 
 class BudgetEngine {
 public:
-    explicit BudgetEngine(const Ledger& ledger) : ledger_(ledger) {}
+    // budgetId: which named budget's amounts (kNoId = the active budget). Funds, spending and the
+    // cash check are the book's; only the budgeted amounts (and so carry-over, available and To
+    // Budget) differ between budgets.
+    explicit BudgetEngine(const Ledger& ledger, Id budgetId = kNoId)
+        : ledger_(ledger), budget_(budgetId == kNoId ? ledger.activeBudget() : budgetId) {}
+    Id budgetId() const { return budget_; }
     // Computes month `monthKey`, accumulating from the earliest month with budget or activity.
     // Categories whose only postings ever are payroll withholding (and that were never budgeted)
     // are not envelopes and are left out of `groups`; they appear in `withheldBy` instead.
@@ -83,6 +89,12 @@ public:
 
 private:
     const Ledger& ledger_;
+    Id budget_;
 };
+
+// Envelope spending per (category, month) over [fromKey, toKey]: expense postings in transactions
+// that move budget cash, payroll withholding left out (as BudgetEngine counts activity), positive
+// = spent, refunds netted. Used to build a budget from actual spending.
+std::map<std::pair<Id, int>, Money> envelopeSpending(const Ledger& ledger, int fromKey, int toKey);
 
 }  // namespace tf

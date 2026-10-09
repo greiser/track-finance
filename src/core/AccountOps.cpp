@@ -436,8 +436,8 @@ int moveTransactions(Ledger& l, Id from, Id to) {
     }
     if (f.type == AccountType::Expense && t.type == AccountType::Expense) {
         auto mv = l.db().prepare(
-            "INSERT INTO budget(account_id,month,assigned) SELECT ?,month,assigned FROM budget WHERE account_id=? "
-            "ON CONFLICT(account_id,month) DO UPDATE SET assigned=assigned+excluded.assigned");
+            "INSERT INTO budget(budget_id,account_id,month,assigned) SELECT budget_id,?,month,assigned FROM budget WHERE account_id=? "
+            "ON CONFLICT(budget_id,account_id,month) DO UPDATE SET assigned=assigned+excluded.assigned");
         mv.bind(1, to).bind(2, from);
         mv.run();
         auto del = l.db().prepare("DELETE FROM budget WHERE account_id=?");

@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "AccountOps.h"
+#include "Budgets.h"
 #include "CategoryOps.h"
 #include "Invest.h"
 #include "QifImport.h"
@@ -248,6 +249,14 @@ FixtureInfo buildFixture(const std::string& dbPath, const std::string& dataDir) 
     importQifFile(l, (fs::path(dataDir) / "sample.qif").string());
     FixtureInfo info;
     info.budgetCells = importBudgetCsv(l, (fs::path(dataDir) / "budget_2026.csv").string(), 2026);
+    {
+        // the book's one budget, named for its year (as a migrated book's budget is)
+        auto b = getBudget(l, l.activeBudget());
+        b->name = "2026 Budget";
+        b->startMonth = 202601;
+        b->months = 12;
+        updateBudgetInfo(l, *b);
+    }
     info.transactions = l.transactionCount();
     // tax lines, as a user preparing a return would map them
     const char* map[][2] = {

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
 #include <ctime>
 #include <functional>
 #include <set>
@@ -120,11 +121,20 @@ CREATE TABLE IF NOT EXISTS splits(
 CREATE INDEX IF NOT EXISTS sp_acct ON splits(account_id);
 CREATE INDEX IF NOT EXISTS sp_txn ON splits(txn_id);
 CREATE INDEX IF NOT EXISTS sp_fitid ON splits(account_id, fitid) WHERE fitid <> '';
+CREATE TABLE IF NOT EXISTS budgets(
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  start_month INTEGER NOT NULL,
+  months INTEGER NOT NULL DEFAULT 12,
+  notes TEXT NOT NULL DEFAULT '',
+  created INTEGER NOT NULL DEFAULT 0,
+  sort_order INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS budget(
+  budget_id INTEGER NOT NULL,
   account_id INTEGER NOT NULL REFERENCES accounts(id),
   month INTEGER NOT NULL,
   assigned INTEGER NOT NULL,
-  PRIMARY KEY(account_id, month));
+  PRIMARY KEY(budget_id, account_id, month));
 CREATE TABLE IF NOT EXISTS budget_category(
   account_id INTEGER PRIMARY KEY REFERENCES accounts(id),
   carry_negative INTEGER NOT NULL DEFAULT 0);
@@ -261,6 +271,7 @@ CREATE TABLE IF NOT EXISTS schedule_occ(
   PRIMARY KEY(schedule_id, nominal));
 CREATE INDEX IF NOT EXISTS sx_occ_txn ON schedule_occ(txn_id) WHERE txn_id <> 0;
 )SQL");
+    migrateBudgets();
     if (meta("schema_version").empty()) {
         DbTxn tx(db_);
         setMeta("schema_version", std::to_string(kSchemaVersion));
@@ -273,6 +284,94 @@ CREATE INDEX IF NOT EXISTS sx_occ_txn ON schedule_occ(txn_id) WHERE txn_id <> 0;
     }
 }
 
+// Multiple named budgets. A book made before them has one unnamed budget: `budget` keyed by
+// (account_id, month). It becomes budget 1 ("<year> Budget", the year of its earliest amount),
+// every row copied unchanged, and it is the active and default budget. All in one transaction, so
+// a failure leaves the book exactly as it was. A brand-new book gets an empty "<this year> Budget".
+void Ledger::migrateBudgets() {
+    bool hasBudgetId = false;
+    {
+        auto cols = db_.prepare("PRAGMA table_info(budget)");
+        while (cols.step())
+            if (cols.str(1) == "budget_id") hasBudgetId = true;
+    }
+    int nBudgets = 0;
+    {
+        auto st = db_.prepare("SELECT COUNT(*) FROM budgets");
+        if (st.step()) nBudgets = st.i32(0);
+    }
+    if (hasBudgetId && nBudgets > 0) {
+        loadActiveBudget();
+        return;
+    }
+    DbTxn tx(db_);
+    int firstMonth = 0;
+    {
+        auto st = db_.prepare("SELECT COALESCE(MIN(month),0) FROM budget");
+        if (st.step()) firstMonth = st.i32(0);
+    }
+    int year = firstMonth > 0 ? firstMonth / 100 : Date::today().year();
+    if (nBudgets == 0) {
+        auto ins = db_.prepare("INSERT INTO budgets(id,name,start_month,months,notes,created,sort_order) VALUES(1,?,?,12,'',?,1)");
+        ins.bindAll(std::to_string(year) + " Budget", year * 100 + 1, Date::today().ymd);
+        ins.run();
+    }
+    if (!hasBudgetId) {
+        Id first = 1;
+        {
+            auto st = db_.prepare("SELECT id FROM budgets ORDER BY sort_order, id LIMIT 1");
+            if (st.step()) first = st.i64(0);
+        }
+        db_.exec(R"SQL(
+CREATE TABLE budget_v2(
+  budget_id INTEGER NOT NULL,
+  account_id INTEGER NOT NULL REFERENCES accounts(id),
+  month INTEGER NOT NULL,
+  assigned INTEGER NOT NULL,
+  PRIMARY KEY(budget_id, account_id, month));
+)SQL");
+        auto cp = db_.prepare("INSERT INTO budget_v2(budget_id,account_id,month,assigned) SELECT ?,account_id,month,assigned FROM budget");
+        cp.bind(1, first);
+        cp.run();
+        db_.exec("DROP TABLE budget");
+        db_.exec("ALTER TABLE budget_v2 RENAME TO budget");
+    }
+    tx.commit();
+    loadActiveBudget();
+}
+
+void Ledger::loadActiveBudget() {
+    auto exists = [&](Id id) {
+        if (id <= 0) return false;
+        auto st = db_.prepare("SELECT 1 FROM budgets WHERE id=?");
+        st.bind(1, id);
+        return st.step();
+    };
+    Id first = kNoId;
+    {
+        auto st = db_.prepare("SELECT id FROM budgets ORDER BY sort_order, id LIMIT 1");
+        if (st.step()) first = st.i64(0);
+    }
+    Id def = std::atoll(meta("default_budget").c_str());
+    if (!exists(def)) {
+        def = first;
+        if (def != kNoId) setMeta("default_budget", std::to_string(def));
+    }
+    Id act = std::atoll(meta("active_budget").c_str());
+    if (!exists(act)) {
+        act = def;
+        if (act != kNoId) setMeta("active_budget", std::to_string(act));
+    }
+    activeBudget_ = act;
+}
+
+void Ledger::setActiveBudget(Id id) {
+    if (id == activeBudget_) return;
+    activeBudget_ = id;
+    setMeta("active_budget", std::to_string(id));
+    ++revision_;
+}
+
 void Ledger::upgradeAndReload() {
     createSchema();
     reload();
@@ -280,6 +379,7 @@ void Ledger::upgradeAndReload() {
 
 void Ledger::reload() {
     payeeCache_.clear();
+    loadActiveBudget();
     loadAccounts();
     ++revision_;
 }
@@ -824,29 +924,36 @@ std::optional<Id> Ledger::lastCounterAccountForPayee(const std::string& payee, I
 
 // ---------------------------------------------------------------- budget storage
 
-Money Ledger::budgetAssigned(Id categoryId, int monthKey) const {
-    auto st = db_.prepare("SELECT assigned FROM budget WHERE account_id=? AND month=?");
-    st.bindAll(categoryId, monthKey);
+Money Ledger::budgetAssigned(Id categoryId, int monthKey) const { return budgetAssignedIn(activeBudget_, categoryId, monthKey); }
+
+Money Ledger::budgetAssignedIn(Id budgetId, Id categoryId, int monthKey) const {
+    auto st = db_.prepare("SELECT assigned FROM budget WHERE budget_id=? AND account_id=? AND month=?");
+    st.bindAll(budgetId, categoryId, monthKey);
     return st.step() ? Money(st.i64(0)) : Money();
 }
 
-void Ledger::setBudgetAssigned(Id categoryId, int monthKey, Money amount) {
+void Ledger::setBudgetAssigned(Id categoryId, int monthKey, Money amount) { setBudgetAssignedIn(activeBudget_, categoryId, monthKey, amount); }
+
+void Ledger::setBudgetAssignedIn(Id budgetId, Id categoryId, int monthKey, Money amount) {
     if (amount.isZero()) {
-        auto st = db_.prepare("DELETE FROM budget WHERE account_id=? AND month=?");
-        st.bindAll(categoryId, monthKey);
+        auto st = db_.prepare("DELETE FROM budget WHERE budget_id=? AND account_id=? AND month=?");
+        st.bindAll(budgetId, categoryId, monthKey);
         st.run();
     } else {
-        auto st = db_.prepare("INSERT INTO budget(account_id,month,assigned) VALUES(?,?,?) "
-                              "ON CONFLICT(account_id,month) DO UPDATE SET assigned=excluded.assigned");
-        st.bindAll(categoryId, monthKey, amount.cents);
+        auto st = db_.prepare("INSERT INTO budget(budget_id,account_id,month,assigned) VALUES(?,?,?,?) "
+                              "ON CONFLICT(budget_id,account_id,month) DO UPDATE SET assigned=excluded.assigned");
+        st.bindAll(budgetId, categoryId, monthKey, amount.cents);
         st.run();
     }
     ++revision_;
 }
 
-std::map<std::pair<Id, int>, Money> Ledger::allBudgetAssignments() const {
+std::map<std::pair<Id, int>, Money> Ledger::allBudgetAssignments() const { return allBudgetAssignments(activeBudget_); }
+
+std::map<std::pair<Id, int>, Money> Ledger::allBudgetAssignments(Id budgetId) const {
     std::map<std::pair<Id, int>, Money> out;
-    auto st = db_.prepare("SELECT account_id,month,assigned FROM budget");
+    auto st = db_.prepare("SELECT account_id,month,assigned FROM budget WHERE budget_id=?");
+    st.bind(1, budgetId);
     while (st.step()) out[{st.i64(0), st.i32(1)}] = Money(st.i64(2));
     return out;
 }

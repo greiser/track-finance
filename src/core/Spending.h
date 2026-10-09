@@ -30,6 +30,7 @@ struct SpendingQuery {
     int chartFromKey = 0;  // first month of the trend window (<= fromKey); 0 = fromKey
     Date asOf;             // last day counted; invalid = end of toKey
     SpendScope scope = SpendScope::OutOfPocket;
+    Id budgetId = kNoId;   // which named budget to compare with (kNoId = the active budget)
 };
 
 struct SpendingLine {

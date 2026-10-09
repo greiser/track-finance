@@ -32,6 +32,7 @@ private:
     void OnNew();
     void OnImport();
     void RebuildFindMenu();  // saved searches at the bottom of the Find menu
+    void RebuildBudgetMenu();  // named budgets: switch, compare, new, duplicate, rename, delete, manage
 
     AppContext& ctx_;
     NavSidebar* sidebar_ = nullptr;
@@ -41,6 +42,7 @@ private:
     ViewId current_ = ViewId::Budget;
     tf::Id currentAccount_ = tf::kNoId;
     wxMenu* findMenu_ = nullptr;
+    wxMenu* budgetMenu_ = nullptr;
     size_t findFixedItems_ = 0;
     std::vector<tf::Id> savedIds_;
 };

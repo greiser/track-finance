@@ -9,6 +9,7 @@
 #include <wx/statusbr.h>
 
 #include "AccountDialogs.h"
+#include "BudgetDialogs.h"
 #include "CategoryDialogs.h"
 #include "InvestDialogs.h"
 #include "Invest.h"
@@ -64,6 +65,8 @@ enum MenuIds {
     ID_SCHED_SHOW_IN_REG,
     ID_FIND_SAVED_FIRST,  // saved searches: ID_FIND_SAVED_FIRST + index (up to 50)
     ID_FIND_SAVED_LAST = ID_FIND_SAVED_FIRST + 49,
+    ID_BUDGET_BASE,       // Budget menu: budgetui::AppendBudgetItems ids
+    ID_BUDGET_LAST = ID_BUDGET_BASE + budgetui::kMenuSpan - 1,
 };
 }
 
@@ -107,7 +110,14 @@ MainFrame::MainFrame(AppContext& ctx, const wxSize& clientSize)
     SetClientSize(clientSize);
     sidebar_->Reload();
     RebuildFindMenu();
+    RebuildBudgetMenu();
     UpdateTitle();
+}
+
+void MainFrame::RebuildBudgetMenu() {
+    if (!budgetMenu_) return;
+    while (budgetMenu_->GetMenuItemCount() > 0) budgetMenu_->Destroy(budgetMenu_->FindItemByPosition(0));
+    budgetui::AppendBudgetItems(*budgetMenu_, ctx_, ID_BUDGET_BASE, true);
 }
 
 void MainFrame::RebuildFindMenu() {
@@ -185,12 +195,15 @@ void MainFrame::BuildMenu() {
     bar->Append(file, "&File");
     bar->Append(edit, "&Edit");
     bar->Append(view, "&View");
+    budgetMenu_ = new wxMenu;
+    bar->Append(budgetMenu_, "&Budget");
     bar->Append(find, "Fi&nd");
     bar->Append(inv, "&Investments");
     bar->Append(tools, "&Tools");
     SetMenuBar(bar);
 
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { Close(); }, wxID_EXIT);
+    Bind(wxEVT_MENU, [this](wxCommandEvent& e) { budgetui::HandleBudgetItem(e.GetId(), this, ctx_, ID_BUDGET_BASE); }, ID_BUDGET_BASE, ID_BUDGET_LAST);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { OnOpen(); }, wxID_OPEN);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { OnNew(); }, wxID_NEW);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { OnImport(); }, ID_IMPORT);
@@ -441,6 +454,7 @@ void MainFrame::NavigateTo(const NavRequest& req) {
 void MainFrame::OnLedgerChanged() {
     sidebar_->Reload();
     RebuildFindMenu();
+    RebuildBudgetMenu();
     // the shown register's account may have been deleted (or un-created by undo)
     if ((current_ == ViewId::Register || current_ == ViewId::Reconcile || current_ == ViewId::Holdings) && !ctx_.ledger->account(currentAccount_)) {
         currentAccount_ = tf::kNoId;

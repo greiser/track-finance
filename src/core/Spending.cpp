@@ -158,7 +158,7 @@ SpendingReportData buildSpendingReport(const Ledger& L, const SpendingQuery& q) 
     // Budget: assigned amounts in the report months, by leaf category.
     std::unordered_map<Id, Money> leafBudget;
     d.monthBudgets.assign(d.chartMonths, Money());
-    for (const auto& [k, amt] : L.allBudgetAssignments()) {
+    for (const auto& [k, amt] : L.allBudgetAssignments(q.budgetId == kNoId ? L.activeBudget() : q.budgetId)) {
         int bmi = monthSpan(chartFrom, k.second) - 1;
         if (amt.cents > 0 && bmi >= 0 && bmi < d.chartMonths && isExpense(k.first)) d.monthBudgets[bmi] += amt;
         if (k.second < q.fromKey || k.second > q.toKey || amt.cents <= 0) continue;

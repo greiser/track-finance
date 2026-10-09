@@ -115,10 +115,18 @@ public:
     // Most recent counter-account used with this payee (case-insensitive), for autofill.
     std::optional<Id> lastCounterAccountForPayee(const std::string& payee, Id fromAccount) const;
 
-    // ---- budget storage (math lives in Budget.h) ----
+    // ---- budget storage (math lives in Budget.h; named budgets in Budgets.h) ----
+    // A book holds any number of named budgets (table `budgets`); every budget amount belongs to
+    // one of them. The calls without a budget id act on the active budget (the one the Budget
+    // view shows, remembered in the book's meta `active_budget`).
+    Id activeBudget() const { return activeBudget_; }
+    void setActiveBudget(Id budgetId);
     Money budgetAssigned(Id categoryId, int monthKey) const;
+    Money budgetAssignedIn(Id budgetId, Id categoryId, int monthKey) const;
     void setBudgetAssigned(Id categoryId, int monthKey, Money amount);
+    void setBudgetAssignedIn(Id budgetId, Id categoryId, int monthKey, Money amount);
     std::map<std::pair<Id, int>, Money> allBudgetAssignments() const;
+    std::map<std::pair<Id, int>, Money> allBudgetAssignments(Id budgetId) const;
     bool carryNegative(Id categoryId) const;
     void setCarryNegative(Id categoryId, bool on);
 
@@ -132,6 +140,8 @@ public:
 
 private:
     void createSchema();
+    void migrateBudgets();
+    void loadActiveBudget();
     void loadAccounts();
     Id payeeId(const std::string& name);  // creates if missing; 0 for empty
     void insertSplits(const Transaction& t);
@@ -139,6 +149,7 @@ private:
     std::string path_;
     mutable Db db_;
     uint64_t revision_ = 1;
+    Id activeBudget_ = kNoId;
     std::vector<Account> accounts_;
     std::unordered_map<Id, size_t> accountIndex_;
     std::unordered_map<std::string, Id> payeeCache_;

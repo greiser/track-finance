@@ -4,12 +4,14 @@
 // Hosted by ReportsView for the "Spending" tab; owns its own period selector and actions.
 #pragma once
 #include <functional>
+#include <vector>
 #include <wx/panel.h>
 
 #include "AppContext.h"
 
 class SegmentedControl;
 class FlatButton;
+class PickerBox;
 class SpendingCanvas;
 
 class SpendingReport : public wxPanel {
@@ -33,6 +35,9 @@ private:
     SegmentedControl* scopeSeg_ = nullptr;   // out-of-pocket spending vs all expenses (incl. payroll deductions)
     FlatButton* expandBtn_ = nullptr;
     FlatButton* exportBtn_ = nullptr;
+    PickerBox* budgetPick_ = nullptr;        // which named budget to compare with (2+ budgets)
+    std::vector<tf::Id> budgetIds_;
+    tf::Id budgetId_ = tf::kNoId;            // kNoId: the active budget
     SpendingCanvas* canvas_ = nullptr;
     Period period_ = Period::YearToDate;
     bool allExpenses_ = false;

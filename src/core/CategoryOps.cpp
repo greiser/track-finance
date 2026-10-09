@@ -94,8 +94,8 @@ ReassignResult reassign(Ledger& l, Id from, Id to) {
         if (st.step()) r.budgetCells = st.i32(0);
     }
     auto mv = l.db().prepare(
-        "INSERT INTO budget(account_id,month,assigned) SELECT ?,month,assigned FROM budget WHERE account_id=? "
-        "ON CONFLICT(account_id,month) DO UPDATE SET assigned=assigned+excluded.assigned");
+        "INSERT INTO budget(budget_id,account_id,month,assigned) SELECT budget_id,?,month,assigned FROM budget WHERE account_id=? "
+        "ON CONFLICT(budget_id,account_id,month) DO UPDATE SET assigned=assigned+excluded.assigned");
     mv.bind(1, to).bind(2, from);
     mv.run();
     exec(l, "DELETE FROM budget WHERE account_id=?", from);

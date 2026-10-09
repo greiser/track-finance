@@ -14,6 +14,8 @@
 #include <set>
 #include <unordered_map>
 
+#include "Budgets.h"
+#include "Forms.h"
 #include "Spending.h"
 #include "Theme.h"
 #include "Widgets.h"
@@ -87,7 +89,7 @@ struct Model {
     bool inRange(int mi) const { return mi >= chartMonths - rangeMonths; }
 };
 
-Model buildModel(const tf::Ledger& L, tf::Date today, SpendingReport::Period p, tf::SpendScope scope) {
+Model buildModel(const tf::Ledger& L, tf::Date today, SpendingReport::Period p, tf::SpendScope scope, tf::Id budgetId) {
     Model m;
     m.toKey = today.monthKey();
     tf::Date first = L.firstTransactionDate();
@@ -105,6 +107,7 @@ Model buildModel(const tf::Ledger& L, tf::Date today, SpendingReport::Period p, 
     q.chartFromKey = std::min(q.fromKey, std::max(firstKey, tf::monthKeyAdd(m.toKey, -5)));
     q.asOf = today;
     q.scope = scope;
+    q.budgetId = budgetId;
     m.d = tf::buildSpendingReport(L, q);
     const auto& d = m.d;
     m.all = scope == tf::SpendScope::AllExpenses;
@@ -192,9 +195,9 @@ public:
         Bind(wxEVT_KEY_DOWN, &SpendingCanvas::OnKey, this);
     }
 
-    void Load(SpendingReport::Period p, tf::SpendScope scope) {
+    void Load(SpendingReport::Period p, tf::SpendScope scope, tf::Id budgetId = tf::kNoId) {
         tf::Date today = ctx_.screenshotMode ? ctx_.today : tf::Date::today();
-        model_ = buildModel(*ctx_.ledger, today, p, scope);
+        model_ = buildModel(*ctx_.ledger, today, p, scope, budgetId);
         if (!initialized_) {
             // First load: open the groups that hold an over-budget category, so every overspend is
             // visible without clicking; with none over, open the two largest groups.
@@ -1152,6 +1155,15 @@ SpendingReport::SpendingReport(wxWindow* parent, AppContext& ctx) : wxPanel(pare
         Load();
     };
     bar->Add(scopeSeg_, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, theme::kGap * 2);
+    // Which named budget "budget vs actual" compares with (shown when the book has more than one).
+    budgetPick_ = new PickerBox(this, "Budget to compare with");
+    budgetPick_->SetMinSize(wxSize(210, 34));
+    budgetPick_->SetToolTip("The budget the Budget column and markers come from");
+    budgetPick_->onChange = [this](int i) {
+        if (i >= 0 && i < static_cast<int>(budgetIds_.size())) budgetId_ = budgetIds_[i];
+        Load();
+    };
+    bar->Add(budgetPick_, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, theme::kGap * 2);
     bar->AddStretchSpacer(1);
     expandBtn_ = new FlatButton(this, "Collapse all", ButtonStyle::Ghost);
     expandBtn_->onClick = [this] {
@@ -1177,7 +1189,30 @@ void SpendingReport::UpdateExpandLabel() {
 }
 
 void SpendingReport::Load() {
-    canvas_->Load(period_, allExpenses_ ? tf::SpendScope::AllExpenses : tf::SpendScope::OutOfPocket);
+    // budget picker: the active budget unless another was picked (and still exists)
+    auto all = tf::listBudgets(*ctx_.ledger);
+    budgetIds_.clear();
+    std::vector<wxString> names;
+    int sel = -1;
+    tf::Id want = budgetId_ != tf::kNoId ? budgetId_ : ctx_.ledger->activeBudget();
+    for (auto& b : all) {
+        if (b.id == want) sel = static_cast<int>(budgetIds_.size());
+        budgetIds_.push_back(b.id);
+        names.push_back("Budget: " + theme::u8(b.name));
+    }
+    if (sel < 0) {
+        budgetId_ = tf::kNoId;
+        want = ctx_.ledger->activeBudget();
+        for (size_t i = 0; i < budgetIds_.size(); ++i)
+            if (budgetIds_[i] == want) sel = static_cast<int>(i);
+    }
+    budgetPick_->SetItems(names, sel);
+    bool show = all.size() > 1;
+    if (budgetPick_->IsShown() != show) {
+        budgetPick_->Show(show);
+        Layout();
+    }
+    canvas_->Load(period_, allExpenses_ ? tf::SpendScope::AllExpenses : tf::SpendScope::OutOfPocket, want);
     UpdateExpandLabel();
     if (onChanged) onChanged();
 }
