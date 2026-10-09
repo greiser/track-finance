@@ -44,6 +44,10 @@ src/core/            ledger_core: UI-independent static library (no wx)
                      date or count and weekend / US bank holiday moves; schedules with a full template transaction;
                      due computation, enter / skip / postpone, auto-entry since last run, forecasts; loan payments
                      from an amortization table (final payment fix-up)
+  Reports.h          the report set as table models (columns, rows with hierarchy, subtotals, totals, KPIs, chart
+                     series, a drill-down behind every figure): balance sheet, income statement, cash flow,
+                     transaction report, budget vs actual, portfolio, capital gains, account summary, average daily
+                     balance, trial balance, general journal, three charts; period presets; saved reports (undoable)
 src/app/             track-finance.exe (wxWidgets)
   App.cpp            wWinMain: headless CLI modes, then wxApp
   Cli.*              argument parsing, --fixture, --bench-import
@@ -74,6 +78,11 @@ src/app/             track-finance.exe (wxWidgets)
   views/FindView.*       Find across all accounts (Ctrl+Shift+F): criteria card, live totals, results register, saved searches
   views/SchedulesView.*  Bills & income (Ctrl+7): schedules grouped by what needs attention, 30-day totals and projected
                          balances, a side panel with the next dates (loan principal / interest) and actions
+  views/ReportsHomeView.* Reports home (Ctrl+4, sidebar Reports): year-at-a-glance tiles, every report by group with a
+                         live headline figure or mini chart, saved reports (open, rename, duplicate, delete)
+  views/ReportView.*     one report: header (Save / Save as), options panel, KPIs, chart, table with drill-down;
+                         the drill-down card, the name card, reportui:: helpers shared with the menu and Reports home
+  views/ReportDraw.*     shared report drawing: money / percent text, cards, bars, donut, line, sparklines
 tests/               Catch2 tests for ledger_core
 tools/               env.bat, build.bat, test.bat, deps.bat, shoot_all.py/.bat
 data/                shared sample dataset (see data/statement_sep.txt)
@@ -192,6 +201,12 @@ track-finance.exe --bench-import <qif> --db <new.db>
 | `schedule_edit`     | The semi-monthly paycheck in the editor: 15th and last day, business day before weekends and holidays, entered automatically, its gross-to-net split lines, and the next dates (10/30 moved from Sat 10/31, 11/13 from Sun 11/15) | |
 | `schedule_due`      | The due panel: 3 overdue (Amazon Prime 3 days late, the car loan 286.66 principal + 100.00 interest, the dental cleaning with its estimated amount being changed to 135.00), rent due tomorrow, the 09/30 paycheck entered automatically, and the balances after them | |
 | `register_scheduled`| Checking with the next 30 days of scheduled transactions as faded rows above the register (overdue in red), each with its projected balance | |
+| `reports_home`      | Reports home: net income, spending, net worth and September's budget tiles; 16 reports in 5 groups with live figures and mini charts; three saved reports (added in memory: "Food by month", "Q3 vs Q2 income statement", "Checking cash flow"), the first selected with Open / Rename / Duplicate / Delete | `select=<name>` |
+| `report_pnl`        | Income statement Jan 1 - Sep 30, 2026 compared with Jan - Sep 2025: income 93,966.36, expenses 69,365.13, net income 24,601.23 (26.2% saved), % of income, $ and % change, the options panel | |
+| `report_custom`     | Transaction report with the options filled in: Dining Out + Groceries, year to date, grouped by month with subtotals; total 8,480.07 in 146 transactions, a bar per month (Jan 961.81 ... Sep 1,179.40) | |
+| `report_<kind>`     | any standard report with its standard options, e.g. `report_balance_sheet`, `report_cash_flow`, `report_budget_vs_actual`, `report_portfolio`, `report_capital_gains`, `report_account_summary`, `report_average_balance`, `report_trial_balance`, `report_general_journal`, `report_income_expense_chart`, `report_expense_donut`, `report_net_worth_chart`, `report_transactions`, `report_income_statement` | |
+| `report_drill`      | `report_pnl` with the Groceries figure's 80 transactions open (they add up to 6,067.97) | |
+| `report_save`       | `report_custom` with the Save report card open, named "Food by month" | |
 
 Capture every view:
 
@@ -276,6 +291,54 @@ when opened).
 | Next file in the same format (new rows) | Ctrl+I, pick, Ctrl+Enter, mapping and account from the profile: **3** | 3 | 12 (profile chosen by hand) |
 | Re-import of the same file | Ctrl+I, pick: **2** (every row "Already in register", nothing to import) | 3 | 12 (re-clears) |
 | A new format that needs mapping | Ctrl+I, pick, one key per column to change, Enter, Ctrl+Enter: **4 + changes** | 3 + 2 per field | 20+ |
+
+## Reports: model and interaction count
+
+Reports home (sidebar **Reports**, View > Reports Home, Ctrl+4) lists every report by group, each with a live figure:
+
+| Group | Reports |
+|---|---|
+| Income & spending | Income statement (P&L), Cash flow, Budget vs actual, Transaction report |
+| Net worth & accounts | Balance sheet, Account summary, Average daily balance |
+| Investments | Investment portfolio, Capital gains |
+| Accounting | Trial balance, General journal |
+| Charts | Spending dashboard, Income vs expense (bars), Expenses by category (donut), Net worth over time (line), Net worth dashboard |
+
+The three existing Reports tabs (Spending, Income vs Expense, Net Worth) are unchanged; they open from Reports home and
+the Reports menu. Every report is built in `ledger_core` (`Reports.h`) as a table model, so the figures are tested and
+export / print can reuse them:
+
+* **Options** (left panel, applied as you change them): period presets (this / last month, this / last quarter, year to
+  date, this / last year, last 12 months, all dates) or custom dates; an as-of date for the balance sheet, portfolio and
+  trial balance; compare (previous period / same period last year; for the balance sheet the month before, a year
+  earlier or any date) with $ and % change; one column per month or quarter; account levels; rows with zero; accounts,
+  categories (a parent includes its children; type to find, Enter ticks), payees, amount range, text, cleared status;
+  group by category / account / payee / month / week with subtotals; sort; running total; splits; which budget.
+* **Figures**: tabular, right-aligned, true minus signs; gains and under-budget green, losses and overspending red;
+  identity checks shown as a line (assets = liabilities + equity; debits = credits; net cash flow = change in balance;
+  capital gains = the gains booked to Income:Capital Gains).
+* **Drill-down**: click any figure, KPI, bar, slice or point (or move to it with the arrows and press Enter): the
+  transactions behind it, with "these add up to the figure"; Enter opens one in its register.
+* **Signs**: the income statement shows income and expenses as positive amounts; the balance sheet shows liabilities and
+  equity as positive amounts; the transaction report and journal show raw split amounts (an expense or a deposit is
+  positive), so they add up with SQL directly.
+* **Investments** count at market value (shares x latest price on or before the date) on the balance sheet, account
+  summary and net worth, with the unrealized gain as an equity line. Capital gains are per lot (FIFO or the chosen lot),
+  proceeds shared between lots by shares, short term when held a year or less.
+* **Saved reports** (table `saved_reports`, created when an older book is opened; the options are stored as text, so
+  new options need no migration): Save report... (Ctrl+S) names and saves; once saved, Ctrl+S saves changes and Save
+  as... (Ctrl+Shift+S) makes a copy. Saved reports are on Reports home and at the bottom of the Reports menu; Open
+  (Enter, double-click), Rename (F2), Duplicate (Ctrl+D), Delete (Delete) are each one undoable command (Ctrl+Z).
+
+| Sub-task | Ours | GnuCash 5.17 | Actual |
+|---|---|---|---|
+| Profit & loss for the year to date | sidebar Reports, Income statement: **2 clicks** (or Reports > Income Statement) | 3 | no P&L (custom report: 9) |
+| ... for Jan - Sep 2026 | + type the two dates: **2 clicks + 2 fields** | + Options dialog | - |
+| Transaction report for Dining Out + Groceries by month | Reports, Transaction report, tick 2 categories, Group by > Month: **6 clicks** (or type "din" Enter, "groc" Enter) | 18 | 9 |
+| Save it as "Food by month" | Ctrl+S (or Save report...), type the name, Enter: **1 click + 1 field + Enter** | 3-4 | 2 clicks + name |
+| Open it again | Reports home, double-click it (or Reports menu > Food by month): **2** | 2 | 1 (dashboard card) |
+| Rename / delete it, undo | select, F2 + name + Enter / Delete; Ctrl+Z | 2-3, no undo | 2-3, no undo |
+| See the transactions behind a figure | **1 click** on it | not possible | not possible |
 
 ## Account management: interaction count
 

@@ -27,9 +27,11 @@
 #include "InvestDialogs.h"
 #include "MainFrame.h"
 #include "OfxImport.h"
+#include "Reports.h"
 #include "ScheduleDialogs.h"
 #include "Theme.h"
 #include "ViewBase.h"
+#include "views/ReportView.h"
 
 namespace shot {
 
@@ -58,6 +60,37 @@ bool resolve(const std::string& view, const std::string& stateOverride, AppConte
     else if (view == "reports_spending") { r.view = ViewId::Reports; r.state = "spending"; }
     else if (view == "reports_income") { r.view = ViewId::Reports; r.state = "income_expense"; }
     else if (view == "reports_networth") { r.view = ViewId::Reports; r.state = "networth"; }
+    else if (view == "reports_home") {
+        // Reports home with (in-memory copy only) three saved reports, "Food by month" selected
+        r.view = ViewId::ReportsHome;
+        r.state = "select=Food by month";
+        auto& L = *ctx.ledger;
+        if (tf::savedReports(L).empty()) {
+            auto idOf = [&](const char* n) { auto a = L.findAccount(n); return a ? a->id : tf::kNoId; };
+            tf::ReportSpec food = tf::defaultReportSpec(tf::ReportKind::Transactions);
+            for (const char* n : {"Expenses:Food:Dining Out", "Expenses:Food:Groceries"})
+                if (tf::Id id = idOf(n)) food.categories.push_back(id);
+            food.groupBy = tf::GroupBy::Month;
+            tf::ReportSpec q3 = tf::defaultReportSpec(tf::ReportKind::IncomeStatement);
+            q3.period = tf::PeriodPreset::Custom;
+            q3.from = tf::Date(20260701);
+            q3.to = tf::Date(20260930);
+            q3.compare = tf::CompareMode::PreviousPeriod;
+            tf::ReportSpec chk = tf::defaultReportSpec(tf::ReportKind::CashFlow);
+            if (tf::Id id = idOf("Assets:Checking")) chk.accounts.push_back(id);
+            chk.period = tf::PeriodPreset::LastQuarter;
+            tf::insertReport(L, tf::SavedReport{tf::kNoId, "Food by month", food, 1, 20260915});
+            tf::insertReport(L, tf::SavedReport{tf::kNoId, "Q3 vs Q2 income statement", q3, 2, 20260920});
+            tf::insertReport(L, tf::SavedReport{tf::kNoId, "Checking cash flow", chk, 3, 20260928});
+        }
+    }
+    else if (view == "report_pnl" || view == "report_drill") { r.view = ViewId::Report; r.state = "pnl"; }
+    else if (view == "report_custom" || view == "report_save") { r.view = ViewId::Report; r.state = "custom"; }
+    else if (view.rfind("report_", 0) == 0 && tf::reportKindFromKey(view.substr(7))) {
+        // any standard report with its standard options: report_<kind key>, e.g. report_balance_sheet
+        r.view = ViewId::Report;
+        r.state = wxString::FromUTF8("kind=" + view.substr(7));
+    }
     else if (view == "import") { r.view = ViewId::Import; r.state = "preview"; }
     else if (view == "csv_map" || view == "csv_review") { r.view = ViewId::Import; r.state = view; }
     else if (view == "account_new" || view == "account_edit" || view == "account_close") {
@@ -381,6 +414,14 @@ void run(MainFrame* frame, AppContext& ctx, const std::string& view, const std::
     }
     if (view == "schedule_edit" || view == "schedule_due") {
         t->pre = [frame, &ctx, view] { return schedui::ShowForShot(frame, ctx, view); };
+        t->StartOnce(450);
+        return;
+    }
+    if (view == "report_drill" || view == "report_save") {
+        t->pre = [frame, view] {
+            auto* rv = static_cast<ReportView*>(frame->View(ViewId::Report));
+            return rv->ShowForShot(view == "report_drill" ? "drill" : "save");
+        };
         t->StartOnce(450);
         return;
     }

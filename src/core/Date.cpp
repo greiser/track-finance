@@ -48,7 +48,8 @@ Date Date::fromDays(int days) {
 int Date::daysInMonth(int y, int m) {
     static const int dim[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
     if (m == 2 && ((y % 4 == 0 && y % 100 != 0) || y % 400 == 0)) return 29;
-    return dim[(m - 1) % 12];
+    if (m < 1 || m > 12) return 31;  // not a real month (e.g. a damaged date): never index outside dim
+    return dim[m - 1];
 }
 
 Date Date::addMonths(int n) const {
