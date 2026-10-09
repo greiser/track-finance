@@ -59,6 +59,29 @@ Date Date::addMonths(int n) const {
     return fromYMD(y, m, d > dim ? dim : d);
 }
 
+int Date::weekday() const {
+    int d = toDays() % 7;  // 1970-01-01 was a Thursday
+    return (d + 4 + 7) % 7;
+}
+
+std::array<Date, 42> Date::monthGrid(int y, int m) {
+    Date first = fromYMD(y, m, 1);
+    int start = first.toDays() - first.weekday();
+    std::array<Date, 42> g;
+    for (int i = 0; i < 42; ++i) g[static_cast<size_t>(i)] = fromDays(start + i);
+    return g;
+}
+
+std::optional<Date> dateShortcut(std::string_view text, bool partialSelection, char32_t key, Date today) {
+    if (key == U't' || key == U'T') return today;
+    bool plus = key == U'+' || key == U'=', minus = key == U'-' || key == U'_';
+    if (!plus && !minus) return std::nullopt;
+    if (partialSelection) return std::nullopt;
+    auto d = Date::parse(text);
+    if (!d) return std::nullopt;
+    return d->addDays(plus ? 1 : -1);
+}
+
 Date Date::lastOfMonth() const { return fromYMD(year(), month(), daysInMonth(year(), month())); }
 
 std::string Date::iso() const {

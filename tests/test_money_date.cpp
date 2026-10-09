@@ -34,3 +34,51 @@ TEST_CASE("Date parse and arithmetic") {
     CHECK(monthKeyAdd(202601, -1) == 202512);
     CHECK(monthKeyLabel(202609) == "Sep 2026");
 }
+
+TEST_CASE("Date weekday and month grid") {
+    CHECK(Date(19700101).weekday() == 4);  // Thursday
+    CHECK(Date(20260930).weekday() == 3);  // Wednesday
+    CHECK(Date(20261004).weekday() == 0);  // Sunday
+    CHECK(Date(19691231).weekday() == 3);  // before the epoch
+    CHECK(Date(20260228).weekday() == 6);  // Saturday
+
+    // September 2026 starts on a Tuesday: the grid opens on Sunday Aug 30
+    auto g = Date::monthGrid(2026, 9);
+    CHECK(g.front().ymd == 20260830);
+    CHECK(g[2].ymd == 20260901);
+    CHECK(g[31].ymd == 20260930);
+    CHECK(g.back().ymd == 20261010);
+    for (size_t i = 0; i < g.size(); ++i) CHECK(g[i].weekday() == static_cast<int>(i % 7));
+
+    // a month starting on Sunday starts the grid on its 1st; year boundaries roll over
+    CHECK(Date::monthGrid(2026, 2).front().ymd == 20260201);
+    CHECK(Date::monthGrid(2027, 1).front().ymd == 20261227);
+    CHECK(Date::monthGrid(2026, 12).back().ymd == 20270109);
+    // leap February
+    auto feb = Date::monthGrid(2028, 2);
+    CHECK(feb[2].ymd == 20280201);
+    CHECK(feb[30].ymd == 20280229);
+    CHECK(feb[31].ymd == 20280301);
+}
+
+TEST_CASE("Date box shortcut keys") {
+    const Date today(20260930);
+    CHECK(dateShortcut("09/30/2026", false, U'+', today)->ymd == 20261001);
+    CHECK(dateShortcut("09/30/2026", false, U'=', today)->ymd == 20261001);
+    CHECK(dateShortcut("01/01/2026", false, U'-', today)->ymd == 20251231);
+    CHECK(dateShortcut("03/01/2028", false, U'_', today)->ymd == 20280229);
+    CHECK(dateShortcut("", false, U't', today)->ymd == 20260930);
+    CHECK(dateShortcut("12/2", true, U'T', today)->ymd == 20260930);
+    // '-' typed as a separator stays a character while the date is incomplete
+    CHECK_FALSE(dateShortcut("9", false, U'-', today).has_value());
+    CHECK_FALSE(dateShortcut("9-30", false, U'-', today).has_value());
+    CHECK_FALSE(dateShortcut("2026", false, U'-', today).has_value());
+    CHECK_FALSE(dateShortcut("2026-09", false, U'-', today).has_value());
+    // a complete ISO date steps too
+    CHECK(dateShortcut("2026-09-30", false, U'-', today)->ymd == 20260929);
+    // over a partial selection, typing wins
+    CHECK_FALSE(dateShortcut("09/30/2026", true, U'+', today).has_value());
+    // other keys type
+    CHECK_FALSE(dateShortcut("09/30/2026", false, U'5', today).has_value());
+    CHECK_FALSE(dateShortcut("09/30/2026", false, U'/', today).has_value());
+}

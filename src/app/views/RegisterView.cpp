@@ -1046,6 +1046,10 @@ bool RegisterView::ApplyState(const wxString& state) {
         entry_->Demo();
         return true;
     }
+    if (state == "calendar") {
+        entry_->DemoCalendar();
+        return true;
+    }
     return false;
 }
 

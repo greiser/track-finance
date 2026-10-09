@@ -8,8 +8,9 @@
 //   account's balance) right in the list.
 // * The assist strip under the row shows the effect of this entry before it is saved: the
 //   category's available budget after the payment and the register balance after it.
-// * Keyboard: Date takes +/- (day), PgUp/PgDn (month), t (today). Num takes + (next check
-//   number). Enter saves, Esc closes the list or clears the row.
+// * Keyboard: Date is a DateField: +/- (day), PgUp/PgDn (month), t (today), Alt+Down / F4 (or
+//   its button) for the month calendar. Num takes + (next check number). Enter saves, Esc
+//   closes the open list or calendar, else clears the row.
 #pragma once
 #include <map>
 #include <optional>
@@ -24,6 +25,7 @@
 class RegisterView;
 class wxTextCtrl;
 class FlatButton;
+class DateField;
 class EntrySuggestPopup;
 
 class RegisterEntryRow : public wxPanel {
@@ -34,6 +36,7 @@ public:
     void Clear();                         // empty row, today's date
     void Load(const tf::Transaction& t);  // edit an existing two-split transaction
     void Demo();                          // screenshot state: "ATM" typed, QuickFill list open
+    void DemoCalendar();                  // screenshot state: the date's calendar open
     void FocusPayee();
 
     struct PayeeStats {
@@ -74,7 +77,6 @@ private:
     void UpdateGhosts();
     void UpdateAssist();
     void OnFieldKey(int field, wxKeyEvent& e);
-    void OnDateChar(wxKeyEvent& e);
     wxString RepeatMemo(const PayeeStats& p) const;
 
     std::optional<tf::Money> TypedAmount() const;  // signed (this account), nullopt if empty/invalid
@@ -96,6 +98,7 @@ private:
     RegisterView* view_;
     AppContext& ctx_;
     wxTextCtrl* f_[FCount] = {};
+    DateField* date_ = nullptr;
     FlatButton* save_;
     FlatButton* cancel_;
     EntrySuggestPopup* popup_ = nullptr;

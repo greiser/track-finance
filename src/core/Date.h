@@ -1,5 +1,6 @@
 // Calendar date stored as yyyymmdd integer (sortable, human-readable in SQLite).
 #pragma once
+#include <array>
 #include <compare>
 #include <optional>
 #include <string>
@@ -30,6 +31,10 @@ struct Date {
     Date firstOfMonth() const { return fromYMD(year(), month(), 1); }
     Date lastOfMonth() const;
     static int daysInMonth(int y, int m);
+    int weekday() const;  // 0 = Sunday ... 6 = Saturday
+    // The 6 x 7 days a Sunday-first month calendar shows for (y, m): from the Sunday on or before
+    // the 1st, so the month's days are framed by the end of the previous and start of the next.
+    static std::array<Date, 42> monthGrid(int y, int m);
 
     std::string iso() const;          // 2026-01-31
     std::string us() const;           // 01/31/2026
@@ -38,6 +43,14 @@ struct Date {
 
     constexpr auto operator<=>(const Date&) const = default;
 };
+
+// Quicken-style shortcut keys typed in a date box: '+' or '=' next day, '-' or '_' previous day,
+// 't' or 'T' today. `text` is the box's text and `partialSelection` says only part of it is
+// selected (the key then replaces that part, as typing). Returns the new date, or nullopt when the
+// key should be typed as a character: +/- only act on a box that already holds a complete date, so
+// '-' typed as a separator ("9-30-2026", "2026-09-30") still types, as does anything over a partial
+// selection.
+std::optional<Date> dateShortcut(std::string_view text, bool partialSelection, char32_t key, Date today);
 
 // Month key helpers (yyyymm)
 inline int monthKeyAdd(int key, int n) {

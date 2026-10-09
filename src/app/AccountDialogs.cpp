@@ -16,6 +16,7 @@
 
 #include "AccountOps.h"
 #include "Commands.h"
+#include "DateField.h"
 #include "Forms.h"
 #include "Theme.h"
 #include "Widgets.h"
@@ -339,6 +340,7 @@ public:
         balRow->Add(asOf_, 0, wxALIGN_CENTER_VERTICAL | wxLEFT | wxRIGHT, 8);
         date_ = B->AddText(theme::date(todayOf(ctx_)), 0, "mm/dd/yyyy");
         date_->SetMinSize(wxSize(110, -1));
+        DateField::Attach(date_, ctx_);
         balRow->Add(date_, 0, wxALL, FormPanel::kFieldPad);
         balRow->AddStretchSpacer(1);
         auto* balCol = new wxBoxSizer(wxVERTICAL);
@@ -728,6 +730,7 @@ public:
             row->Add(l2, 0, wxALIGN_CENTER_VERTICAL | wxLEFT | wxRIGHT, 10);
             date_ = B->AddText(theme::date(todayOf(ctx_)), 0, "mm/dd/yyyy");
             date_->SetMinSize(wxSize(96, -1));
+            DateField::Attach(date_, ctx_);
             row->Add(date_, 0, wxALL, FormPanel::kFieldPad);
             v->Add(row, 0, wxEXPAND | wxLEFT, del_ ? 22 : 0);
         }

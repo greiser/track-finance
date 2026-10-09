@@ -10,6 +10,7 @@
 #include "CategoryDialogs.h"
 #include "CategoryOps.h"
 #include "Commands.h"
+#include "DateField.h"
 #include "Widgets.h"
 #include "views/RegisterView.h"
 
@@ -611,8 +612,15 @@ RegisterEntryRow::RegisterEntryRow(wxWindow* parent, RegisterView* view, AppCont
         f_[i]->Bind(wxEVT_TEXT, [this](wxCommandEvent&) {
             if (suppress_) return;
             UpdateAssist();
+            Refresh();
         });
-    f_[FDate]->Bind(wxEVT_CHAR, [this](wxKeyEvent& e) { OnDateChar(e); });
+    // Date: +/- day, PgUp/PgDn month, T today, Alt+Down / F4 or the button for the calendar.
+    // Attached after the key handlers above, so the open calendar gets Enter and Esc first.
+    date_ = DateField::Attach(f_[FDate], ctx_);
+    date_->anchorRect = [this] {
+        wxRect r = FieldRect(FDate);
+        return wxRect(ClientToScreen(r.GetPosition()), r.GetSize());
+    };
     f_[FNum]->Bind(wxEVT_CHAR, [this](wxKeyEvent& e) {
         if (e.GetUnicodeKey() == '+' || e.GetUnicodeKey() == '=') {
             f_[FNum]->ChangeValue(NextCheckNumber());
@@ -710,6 +718,21 @@ void RegisterEntryRow::Demo() {
     // the view may still be laying out; place the list again once sizes settle
     CallAfter([this] {
         Place();
+        Refresh();
+    });
+}
+
+void RegisterEntryRow::DemoCalendar() {
+    Clear();
+    suppress_ = true;
+    f_[FDate]->ChangeValue("09/24/2026");
+    suppress_ = false;
+    UpdateAssist();
+    f_[FDate]->SetFocus();
+    f_[FDate]->SetInsertionPointEnd();
+    CallAfter([this] {
+        Place();
+        date_->OpenPopup();
         Refresh();
     });
 }
@@ -1275,31 +1298,6 @@ void RegisterEntryRow::OnFieldKey(int field, wxKeyEvent& e) {
         }
     }
     if (field == FPayee && k == WXK_DOWN && !popup_->IsShown()) return ShowPayeeSuggestions(true);
-    if (field == FDate && (k == WXK_PAGEUP || k == WXK_PAGEDOWN)) {
-        auto d = EntryDate().addMonths(k == WXK_PAGEUP ? -1 : 1);
-        f_[FDate]->ChangeValue(theme::date(d));
-        f_[FDate]->SetInsertionPointEnd();
-        UpdateAssist();
-        Refresh();
-        return;
-    }
-    e.Skip();
-}
-
-void RegisterEntryRow::OnDateChar(wxKeyEvent& e) {
-    int ch = e.GetUnicodeKey();
-    auto parsed = tf::Date::parse(theme::s8(f_[FDate]->GetValue()));
-    auto set = [this](tf::Date d) {
-        f_[FDate]->ChangeValue(theme::date(d));
-        f_[FDate]->SetInsertionPointEnd();
-        UpdateAssist();
-        Refresh();
-    };
-    if (ch == 't' || ch == 'T') return set(ctx_.screenshotMode ? ctx_.today : tf::Date::today());
-    if (parsed && f_[FDate]->GetValue().Contains("/")) {
-        if (ch == '+' || ch == '=') return set(parsed->addDays(1));
-        if (ch == '-' || ch == '_') return set(parsed->addDays(-1));
-    }
     e.Skip();
 }
 
@@ -1318,7 +1316,9 @@ void RegisterEntryRow::Place() {
     for (int i = 0; i < FCount; ++i) {
         wxRect r = FieldRect(i);
         int h = f_[i]->GetBestSize().y;
-        f_[i]->SetSize(r.x + 7, r.y + (r.height - h) / 2, std::max(10, r.width - 14), h);
+        // the date box reaches closer to its edges, so the date clears the calendar button
+        int leftInset = i == FDate ? 4 : 7, rightInset = i == FDate ? 1 : 7;
+        f_[i]->SetSize(r.x + leftInset, r.y + (r.height - h) / 2, std::max(10, r.width - leftInset - rightInset), h);
     }
     int by = kStripTop + (kStripH - 28) / 2;
     auto sb = save_->GetBestSize();

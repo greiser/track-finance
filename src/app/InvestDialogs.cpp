@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "Commands.h"
+#include "DateField.h"
 #include "Forms.h"
 #include "Theme.h"
 #include "Widgets.h"
@@ -517,6 +518,7 @@ public:
         label("&Date");
         auto* dtRow = new wxBoxSizer(wxHORIZONTAL);
         date_ = field(B->AddText(theme::date(startDate(ctx_)), 0, "mm/dd/yyyy"), 112);
+        dateField_ = DateField::Attach(date_, ctx_);
         dtRow->Add(date_, 0, wxALL, FormPanel::kFieldPad);
         grid->Add(dtRow, 1, wxEXPAND);
 
@@ -650,6 +652,7 @@ public:
         date_->SetValue(date);
     }
     wxTextCtrl* DateCtrl() { return date_; }
+    DateField* DateCalendar() { return dateField_; }
     wxTextCtrl* CommCtrl() { return comm_; }
     wxTextCtrl* PriceCtrl() { return price_; }
 
@@ -1161,6 +1164,7 @@ private:
         *amountNote_, *commLabel_, *commNote_, *ratioLabel_, *lotLabel_, *msg_;
     PickerBox *dir_, *other_, *lot_, *newType_;
     wxTextCtrl *symbol_, *newName_, *shares_, *price_, *amount_, *comm_, *num_, *den_, *date_, *memo_;
+    DateField* dateField_ = nullptr;
     wxBoxSizer* newRow_;
     std::vector<wxWindow*> ratioExtras_;
     SummaryPanel* summary_;
@@ -1216,6 +1220,7 @@ public:
         top->Add(B->AddLabel("Prices as of &date"), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 12);
         date_ = B->AddText(theme::date(startDate(ctx_)), 0, "mm/dd/yyyy");
         date_->SetMinSize(wxSize(112, -1));
+        DateField::Attach(date_, ctx_);
         top->Add(date_, 0, wxALL, FormPanel::kFieldPad);
         Content()->Add(top, 0, wxBOTTOM, 10);
         auto* grid = new wxFlexGridSizer(4, 6, 18);
@@ -1355,6 +1360,7 @@ public:
         addRow->Add(B->AddLabel("Add a price: &date"), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
         pdate_ = B->AddText(theme::date(startDate(ctx_)), 0, "mm/dd/yyyy");
         pdate_->SetMinSize(wxSize(104, -1));
+        DateField::Attach(pdate_, ctx_);
         addRow->Add(pdate_, 0, wxALL, FormPanel::kFieldPad);
         addRow->Add(B->AddLabel("&price"), 0, wxALIGN_CENTER_VERTICAL | wxLEFT | wxRIGHT, 8);
         pval_ = B->AddText({}, wxTE_RIGHT, "0.00");
@@ -1550,13 +1556,14 @@ wxWindow* ShowForShot(wxWindow* frame, AppContext& ctx, const std::string& which
     auto& L = *ctx.ledger;
     auto* b = L.findAccount("Assets:Brokerage");
     if (!b) return nullptr;
-    if (which == "holding_buy") {
+    if (which == "holding_buy" || which == "holding_buy_calendar") {
         auto* d = new InvTxnDialog(frame, ctx, b->id, tf::InvAction::Buy, tf::kNoId, tf::kNoId);
         d->SetFields("AAPL", "10", "150.00", "4.95", "10/01/2026");
         d->ShowStatic();
         d->Body()->forcedFocus = d->DateCtrl();
         d->DateCtrl()->SetFocus();
         d->DateCtrl()->SetInsertionPointEnd();
+        if (which == "holding_buy_calendar") d->CallAfter([d] { d->DateCalendar()->OpenPopup(); });
         return d;
     }
     if (which == "holding_sell") {

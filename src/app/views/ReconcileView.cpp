@@ -8,6 +8,7 @@
 #include <wx/stattext.h>
 #include <wx/textctrl.h>
 
+#include "DateField.h"
 #include "Widgets.h"
 
 using theme::colors;
@@ -660,6 +661,7 @@ ReconcileView::ReconcileView(wxWindow* parent, AppContext& ctx) : ViewBase(paren
         t->Bind(wxEVT_TEXT, [this](wxCommandEvent&) { OnStatementEdited(); });
         t->Bind(wxEVT_TEXT_ENTER, [this](wxCommandEvent&) { table_->SetFocus(); });
     }
+    DateField::Attach(date_, ctx_, wxSize(0, 0));
     later_ = new FlatButton(header_, "Finish later", ButtonStyle::Secondary);
     later_->onClick = [this] { FinishLater(); };
     finish_ = new FlatButton(header_, "Finish reconcile", ButtonStyle::Primary);

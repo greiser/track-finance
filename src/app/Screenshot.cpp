@@ -19,6 +19,7 @@
 #include "AccountDialogs.h"
 #include "CategoryDialogs.h"
 #include "CategoryOps.h"
+#include "DateField.h"
 #include "Invest.h"
 #include "InvestDialogs.h"
 #include "MainFrame.h"
@@ -33,6 +34,7 @@ bool resolve(const std::string& view, const std::string& stateOverride, AppConte
     if (view == "accounts") r.view = ViewId::Accounts;
     else if (view == "register") { r.view = ViewId::Register; r.state = "top"; }
     else if (view == "register_entry") { r.view = ViewId::Register; r.state = "entry"; }
+    else if (view == "register_calendar") { r.view = ViewId::Register; r.state = "calendar"; }
     else if (view == "budget") r.view = ViewId::Budget;
     else if (view == "reports_spending") { r.view = ViewId::Reports; r.state = "spending"; }
     else if (view == "reports_income") { r.view = ViewId::Reports; r.state = "income_expense"; }
@@ -58,7 +60,7 @@ bool resolve(const std::string& view, const std::string& stateOverride, AppConte
         gig.description = "Weekend photography business";
         if (!ctx.ledger->findAccount("Expenses:Side Gig Costs")) r.accountId = tf::createCategory(*ctx.ledger, gig);
     }
-    else if (view == "holdings" || view == "holding_buy" || view == "holding_sell") {
+    else if (view == "holdings" || view == "holding_buy" || view == "holding_sell" || view == "holding_buy_calendar") {
         // The fixture's brokerage account. holding_sell first records the reference task up to
         // the sale (in memory only): buy 10 AAPL at 150.00 + 4.95, 20 VTI at 220.00, AAPL priced
         // 175.00 on 10/05, a 30.00 VTI dividend.
@@ -258,6 +260,12 @@ public:
         wxTheApp->ProcessPendingEvents();
         wxImage img = captureClient(frame_);
         if (img.IsOk() && dialog_) compositeDialog(img, frame_, dialog_);
+        // an open date calendar is its own top-level popup, above the frame and any dialog
+        if (wxWindow* cal = DateField::ShownPopup(); img.IsOk() && cal) {
+            cal->Refresh();
+            cal->Update();
+            compositeDialog(img, frame_, cal);
+        }
         bool ok = img.IsOk() && img.SaveFile(wxString::FromUTF8(out_), wxBITMAP_TYPE_PNG);
         if (ok) std::printf("shot=%s size=%dx%d\n", out_.c_str(), img.GetWidth(), img.GetHeight());
         else std::fprintf(stderr, "capture/save failed: %s\n", out_.c_str());
@@ -293,7 +301,7 @@ void run(MainFrame* frame, AppContext& ctx, const std::string& view, const std::
         t->StartOnce(450);
         return;
     }
-    if (view == "holding_buy" || view == "holding_sell") {
+    if (view == "holding_buy" || view == "holding_sell" || view == "holding_buy_calendar") {
         t->pre = [frame, &ctx, view] { return invui::ShowForShot(frame, ctx, view); };
         t->StartOnce(450);
         return;

@@ -70,6 +70,7 @@ set(TF_APP_SOURCES
   src/app/Screenshot.cpp
   src/app/Widgets.cpp
   src/app/Forms.cpp
+  src/app/DateField.cpp
   src/app/AccountDialogs.cpp
   src/app/CategoryDialogs.cpp
   src/app/InvestDialogs.cpp
