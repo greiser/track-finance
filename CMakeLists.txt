@@ -41,6 +41,7 @@ add_library(ledger_core STATIC
   src/core/Db.cpp
   src/core/Ledger.cpp
   src/core/Budget.cpp
+  src/core/Budgets.cpp
   src/core/QifImport.cpp
   src/core/OfxImport.cpp
   src/core/Reconcile.cpp
@@ -81,6 +82,7 @@ set(TF_APP_SOURCES
   src/app/views/RegisterView.cpp
   src/app/views/RegisterEntry.cpp
   src/app/views/BudgetView.cpp
+  src/app/BudgetDialogs.cpp
   src/app/views/CategoriesView.cpp
   src/app/views/HoldingsView.cpp
   src/app/views/ReportsView.cpp
@@ -108,6 +110,7 @@ add_executable(ledger_tests
   tests/test_ofx.cpp
   tests/test_reconcile.cpp
   tests/test_budget.cpp
+  tests/test_budgets.cpp
   tests/test_commands.cpp
   tests/test_balance_sheet.cpp
   tests/test_spending.cpp

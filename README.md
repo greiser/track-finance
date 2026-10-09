@@ -13,7 +13,10 @@ src/core/            ledger_core: UI-independent static library (no wx)
   Db.h               RAII sqlite3 wrapper (Db, Stmt, DbTxn)
   Types.h            Account / Transaction / Split, sign convention, ClearState
   Ledger.h           SQLite storage, account tree, register rows, balances, rollups, payees
-  Budget.h           envelope math: assigned / activity / available with rollover, To Budget
+  Budget.h           envelope math: assigned / activity / available with rollover, To Budget (per named budget)
+  Budgets.h          multiple named budgets: list / create (blank, copy with scaling, from actual spending: average of
+                     the last N months or the same months last year, whole units, chosen categories) / rename /
+                     duplicate / delete / default; the active budget is remembered in the book
   QifImport.h        multi-account QIF, transfers paired, splits, category creation
   OfxImport.h        OFX 1.x/2.x parse -> plan (Match / New / Duplicate by FITID) -> apply
   CsvImport.h        CSV / delimited bank exports: encoding, delimiter, quoting, junk lines, header, column roles,
@@ -52,6 +55,8 @@ src/app/             track-finance.exe (wxWidgets)
   AccountDialogs.*   new / edit / close / reopen / delete account UI, shared by sidebar, File menu, Accounts view
   CategoryDialogs.*  new / edit / move / merge / hide / delete category UI, shared by Categories, Budget, Register
   InvestDialogs.*    investment transaction form (all actions, live summary and postings), update prices, security editor
+  BudgetDialogs.*    named budgets: New budget form (live per-category preview), Budgets manager, rename, the
+                     budget switcher / Budget menu items (switch, compare, new, duplicate, rename, delete, manage)
   ScheduleDialogs.*  schedule editor (what + when + next dates), loan helper, amortization table, the due panel
                      ("since you last opened this book"), make recurring, enter / skip / pause / delete actions
   ViewBase.h         view contract (Reload / Navigate / ApplyState / Title)
@@ -159,7 +164,10 @@ track-finance.exe --bench-import <qif> --db <new.db>
 | `accounts`          | account tree with reconciled and total balances                |                   |
 | `register`          | Checking register, newest first, entry row empty               | `top`, `bottom`, `entry` |
 | `register_entry`    | Checking register with a half-typed new transaction            |                   |
-| `budget`            | September 2026 envelope budget                                 | `edit`, `yyyymm` |
+| `budget`            | September 2026 envelope budget of "2026 Budget" (figures unchanged by named budgets), the budget switcher and Manage... in the header | `edit`, `yyyymm` |
+| `budget_list`       | the Budgets manager over the budget: "2026 Budget" (open, default), "Lean 2026" (2026 Budget at 90%), "2027 draft" (2027 from the Jun-Aug average) with period, categories, amount a month, for the period and September's To Budget under each (the two extra budgets are added in memory) | |
+| `budget_new`        | the New budget form filled in: "2027 Plan", Jan - Dec 2027, from actual spending, average of the last 3 months (Jun - Aug 2026); every category with its amount, 25 categories, 5,057.00 a month, 60,684.00 for the year | |
+| `budget_compare`    | September of "2026 Budget" compared with "Lean 2026": Lean's amounts in a column beside Budgeted (arrows where they differ) and its To Budget in the rail | |
 | `reports_spending`  | spending by category: KPIs, donut, monthly stacks with budget markers, budget-vs-actual table, tie-out to total expenses | `spending_month`, `spending_3m`, `spending_12m`, `spending_all` |
 | `reports_income`    | income vs expense by month                                     |                   |
 | `reports_networth`  | net worth line                                                 |                   |
@@ -368,6 +376,48 @@ leaves cash negative says so and the button reads "Buy anyway". Every save is on
 
 Result (as GnuCash's): cash 3,895.05, AAPL 5 shares (basis 752.47, value 900.00), VTI 25 shares (5,500.00), realized
 gain 147.52, account total 10,295.05.
+
+## Multiple named budgets: model and interaction count
+
+A book holds any number of named budgets (`budgets` table; every amount in `budget` carries its `budget_id`). Each
+budget is a complete set of amounts per category and month; transactions, categories, balances and the funds that reach
+the budget are the book's. So envelopes, carry-over, Available and To Budget are computed per budget
+(`BudgetEngine(ledger, budgetId)`), and changing one budget never moves a figure in another. A book made before named
+budgets is migrated when opened, in one transaction: its budget becomes "<year> Budget" (the year of its first amount),
+every amount copied unchanged, active and default.
+
+* **Active** budget: what the Budget view shows and edits, the register's envelope hints and the spending report's
+  starting choice. Remembered in the book (meta `active_budget`), so reopening the book opens it again.
+* **Default** budget: the book's main budget (marked in the lists); it takes over when the open budget is deleted.
+* **Switcher**: the budget's name with a drop-down beside the month title (click, Space, Enter or F4 opens it; Up/Down
+  switch at once), and **Manage...** next to it. The menu (also the **Budget** menu in the menu bar) lists the budgets
+  (Ctrl+Alt+1..9 switch from anywhere), **Compare With**, New (Ctrl+Alt+B), Duplicate, Rename, Make default, Delete and
+  Manage (Ctrl+Alt+M). In a narrow window the switcher moves to the subtitle line.
+* **Compare**: another budget's amounts in a column beside Budgeted (an arrow where it is higher or lower), its total in
+  the column header, its To Budget in the rail; the column's x (or Compare With > No comparison) closes it.
+* **New budget** (one form): name, year and first month (12 months), start from **Copy a budget** (default: the open
+  one; same period = an exact copy, another period moves the months), **Actual spending** (average of the last 3, 6 or
+  12 full months, or the same months last year; per category, rounded to whole dollars, payroll withholding left out),
+  or **Blank**; **Scale to N%** (scaled amounts are whole dollars); and which categories, each listed with the amount it
+  will get, with group totals and All / None / With amounts. The summary says exactly what will be created. Enter
+  creates it and opens it.
+* **Budgets manager**: every budget with its period, categories, the amount a month, for the period and this month's To
+  Budget. Enter opens, F2 renames, Ctrl+D duplicates, Del deletes (no confirmation: Ctrl+Z or the Undo link restores
+  it with every amount), Insert creates, Make default. The last budget cannot be deleted.
+* Reports: the spending report's **Budget:** picker (shown when the book has 2+ budgets) chooses which budget "budget vs
+  actual" uses.
+
+Every change to the set of budgets is one undoable command. Switching and comparing are view state (not undoable).
+
+| Sub-task (from the Budget view) | Ours | Quicken | GnuCash |
+|---|---|---|---|
+| Create a budget copied from the open one | Ctrl+Alt+B, type the name, Enter: **3** | 7 (6 keeping "My Budget 2") | 7 |
+| Create a budget from the last 3 months' spending | Ctrl+Alt+B, name, Alt+A, Enter: **4** | 7 (categories only, no amounts per category) | 7 + 6 estimate (parent rows only) |
+| Switch budget | Ctrl+Alt+2: **1** (or click the switcher, click the budget: 2) | 2 (4 from elsewhere) | 5 (1 if its tab is open) |
+| Rename | click the switcher, Rename, type, Enter: **4** | 7-9 | 4 (Options dialog) |
+| Duplicate | click the switcher, Duplicate: **2** | 7 | 3 + rename |
+| Delete (undoable) | click the switcher, Delete: **2** (Ctrl+Z restores) | 7 | 3 (no undo) |
+| Compare two budgets | click the switcher, Compare With, the budget: **3** | not possible (one budget at a time) | not possible |
 
 ## Find across all accounts: model and interaction count
 

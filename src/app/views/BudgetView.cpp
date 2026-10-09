@@ -10,6 +10,8 @@
 #include <wx/sizer.h>
 #include <wx/textctrl.h>
 
+#include "BudgetDialogs.h"
+#include "Budgets.h"
 #include "CategoryDialogs.h"
 #include "CategoryOps.h"
 #include "Widgets.h"
@@ -84,6 +86,108 @@ void fillTriangle(wxDC& dc, wxPoint a, wxPoint b, wxPoint c, const wxColour& col
 
 }  // namespace
 
+// The budget switcher in the header: the active budget's name with a drop-down arrow. Click,
+// Space, Enter, F4 or Alt+Down opens the budget menu (budgets, compare, new, duplicate, rename,
+// delete, manage); Up/Down switch to the previous/next budget at once. Accessible as a combo box
+// named "Budget" whose value is the budget shown.
+class BudgetChip : public wxWindow {
+public:
+    BudgetChip(wxWindow* parent, AppContext& ctx)
+        : wxWindow(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxBORDER_NONE | wxWANTS_CHARS | wxFULL_REPAINT_ON_RESIZE), ctx_(ctx) {
+        SetBackgroundStyle(wxBG_STYLE_PAINT);
+        SetCursor(wxCursor(wxCURSOR_HAND));
+        SetToolTip("Switch budget, compare, or create a new one (Ctrl+Alt+1-9 switches from anywhere)");
+        Bind(wxEVT_PAINT, &BudgetChip::OnPaint, this);
+        Bind(wxEVT_ENTER_WINDOW, [this](wxMouseEvent&) { hover_ = true; Refresh(); });
+        Bind(wxEVT_LEAVE_WINDOW, [this](wxMouseEvent&) { hover_ = false; Refresh(); });
+        Bind(wxEVT_LEFT_DOWN, [this](wxMouseEvent&) { SetFocus(); OpenMenu(); });
+        Bind(wxEVT_SET_FOCUS, [this](wxFocusEvent& e) { Refresh(); e.Skip(); });
+        Bind(wxEVT_KILL_FOCUS, [this](wxFocusEvent& e) { Refresh(); e.Skip(); });
+        Bind(wxEVT_KEY_DOWN, [this](wxKeyEvent& e) {
+            int k = e.GetKeyCode();
+            if ((k == WXK_DOWN && e.AltDown()) || k == WXK_F4 || k == WXK_SPACE || k == WXK_RETURN || k == WXK_NUMPAD_ENTER) { OpenMenu(); return; }
+            if (k == WXK_DOWN || k == WXK_UP) { Step(k == WXK_DOWN ? 1 : -1); return; }
+            if (k == WXK_TAB) { HandleAsNavigationKey(e); return; }
+            e.Skip();
+        });
+        auto* acc = new SimpleAccessible(this);
+        acc->name = [](int) { return wxString("Budget"); };
+        acc->role = [](int) { return wxROLE_SYSTEM_COMBOBOX; };
+        acc->value = [this](int) { return name_; };
+        acc->description = [](int) { return wxString("Opens the budget menu: switch, compare, new, duplicate, rename, delete, manage"); };
+        acc->action = [this](int) { SetFocus(); OpenMenu(); };
+        acc->actionName = [](int) { return wxString("Open"); };
+        SetAccessible(acc);
+    }
+    void SetCompact(bool on) {
+        if (on == compact_) return;
+        compact_ = on;
+        InvalidateBestSize();
+        Refresh();
+    }
+    void SetBudgetName(const wxString& s) {
+        if (s == name_) return;
+        name_ = s;
+        InvalidateBestSize();
+        Refresh();
+    }
+    void OpenMenu() {
+        enum { kBase = 1000 };
+        wxMenu m;
+        budgetui::AppendBudgetItems(m, ctx_, kBase, false);
+        int id = GetPopupMenuSelectionFromUser(m, wxPoint(0, GetClientSize().y + 2));
+        if (id != wxID_NONE) budgetui::HandleBudgetItem(id, this, ctx_, kBase);
+    }
+
+protected:
+    wxSize DoGetBestClientSize() const override {
+        wxClientDC dc(const_cast<BudgetChip*>(this));
+        dc.SetFont(theme::font(Font::BodyBold));
+        return wxSize(std::min(compact_ ? 200 : 260, dc.GetTextExtent(name_).x) + 66, compact_ ? 24 : 32);
+    }
+
+private:
+    void Step(int dir) {
+        auto all = tf::listBudgets(*ctx_.ledger);
+        for (size_t i = 0; i < all.size(); ++i)
+            if (all[i].id == ctx_.ledger->activeBudget()) {
+                int j = static_cast<int>(i) + dir;
+                if (j >= 0 && j < static_cast<int>(all.size())) budgetui::SwitchTo(ctx_, all[j].id);
+                return;
+            }
+    }
+    void OnPaint(wxPaintEvent&) {
+        wxAutoBufferedPaintDC dc(this);
+        auto& c = colors();
+        dc.SetBackground(wxBrush(GetParent()->GetBackgroundColour()));
+        dc.Clear();
+        wxRect r = GetClientRect();
+        bool focused = HasFocus() && theme::focusRings();
+        theme::fillRoundRect(dc, r, theme::kRadius + 2, hover_ ? c.accentSoft : c.surfaceAlt, focused ? c.accent : c.borderStrong);
+        if (focused) {
+            wxRect in = r;
+            in.Deflate(1);
+            theme::fillRoundRect(dc, in, theme::kRadius + 1, hover_ ? c.accentSoft : c.surfaceAlt, c.accent);
+        }
+        dc.SetFont(theme::fontAt(Font::Icon, 11));
+        dc.SetTextForeground(c.accent);
+        wxString g(theme::icon::Budget);
+        auto gs = dc.GetTextExtent(g);
+        dc.DrawText(g, 12, (r.height - gs.y) / 2);
+        dc.SetFont(theme::font(Font::BodyBold));
+        dc.SetTextForeground(c.text);
+        int th = dc.GetCharHeight();
+        theme::drawTextEllipsized(dc, name_, 34, (r.height - th) / 2 - 1, r.width - 34 - 30);
+        int mx = r.width - 17, my = r.height / 2;
+        fillTriangle(dc, wxPoint(mx - 4, my - 2), wxPoint(mx + 4, my - 2), wxPoint(mx, my + 3), c.textMuted);
+    }
+
+    AppContext& ctx_;
+    wxString name_;
+    bool hover_ = false;
+    bool compact_ = false;
+};
+
 class BudgetCanvas : public wxWindow {
 public:
     BudgetCanvas(wxWindow* parent, BudgetView* view, AppContext& ctx)
@@ -97,6 +201,16 @@ public:
         editor_->SetToolTip("Type an amount, arithmetic such as 120+35, or +25 / -25 to adjust.\n"
                             "Enter or Tab: save and go to the next category. Esc: cancel.");
         editor_->Hide();
+        editor_->SetName("Budgeted amount");
+        // header: budget switcher + Manage (real, focusable controls on a header-coloured host)
+        headHost_ = new wxPanel(this, wxID_ANY);
+        headHost_->SetBackgroundColour(colors().headerBg);
+        chip_ = new BudgetChip(headHost_, ctx_);
+        manage_ = new FlatButton(headHost_, wxString(L"Manage\x2026"), ButtonStyle::Ghost);
+        manage_->SetAccessibleName("Manage budgets (Ctrl+Alt+M)");
+        manage_->SetToolTip("Rename, duplicate, delete, make default (Ctrl+Alt+M)");
+        manage_->onClick = [this] { budgetui::ManageBudgets(this, ctx_); };
+        SetupAccessible();
         editor_->Bind(wxEVT_TEXT_ENTER, [this](wxCommandEvent&) { CommitEdit(+1); });
         editor_->Bind(wxEVT_TEXT, [this](wxCommandEvent&) { UpdatePreview(); });
         editor_->Bind(wxEVT_CHAR_HOOK, [this](wxKeyEvent& e) {
@@ -109,7 +223,7 @@ public:
             }
         });
         Bind(wxEVT_PAINT, &BudgetCanvas::OnPaint, this);
-        Bind(wxEVT_SIZE, [this](wxSizeEvent& e) { ClampScroll(); PlaceEditor(); Refresh(); e.Skip(); });
+        Bind(wxEVT_SIZE, [this](wxSizeEvent& e) { ClampScroll(); PlaceEditor(); PlaceHeader(); Refresh(); e.Skip(); });
         Bind(wxEVT_MOTION, &BudgetCanvas::OnMotion, this);
         Bind(wxEVT_LEAVE_WINDOW, [this](wxMouseEvent&) {
             if (!dragThumb_) SetHover(-1);
@@ -138,6 +252,10 @@ public:
                 case WXK_RETURN: BeginEditFirst(); break;
                 case WXK_INSERT:
                 case WXK_NUMPAD_INSERT: AddCategory(tf::kNoId); break;
+                case WXK_TAB:
+                    if (e.ShiftDown()) manage_->SetFocus();
+                    else chip_->SetFocus();
+                    break;
                 default: e.Skip();
             }
         });
@@ -157,7 +275,10 @@ public:
             gr.assigned = g.assigned;
             gr.activity = g.activity;
             gr.available = g.available;
-            for (auto& l : g.lines) gr.carry += l.carryIn;
+            for (auto& l : g.lines) {
+                gr.carry += l.carryIn;
+                gr.cmp += view_->CompareAssigned(l.categoryId);
+            }
             rows_.push_back(gr);
             if (collapsed_.count(g.groupId)) continue;
             for (auto& l : g.lines) {
@@ -173,13 +294,59 @@ public:
                 r.assigned = l.assigned;
                 r.activity = l.activity;
                 r.available = l.available;
+                r.cmp = view_->CompareAssigned(l.categoryId);
                 rows_.push_back(r);
             }
         }
         if (editCat_ != tf::kNoId && IndexOf(editCat_) < 0) CancelEdit();
+        chip_->SetBudgetName(view_->BudgetName());
         ClampScroll();
         PlaceEditor();
+        PlaceHeader();
         Refresh();
+    }
+
+    // The switcher sits right of the month title. When the month strip needs the room, first
+    // "This month" (Home does the same) and Manage drop out, then the switcher moves down to the
+    // subtitle line in a compact size.
+    void PlaceHeader() {
+        wxClientDC dc(this);
+        dc.SetFont(theme::font(Font::Title));
+        int month = view_->Month();
+        if (month == 0) return;
+        wxString title = monthName(month) + " " + wxString::Format("%d", month / 100);
+        int titleR = 24 + dc.GetTextExtent(title).x;
+        int x = titleR + 16;
+        int th = dc.GetTextExtent(title).y;
+        bool notToday = month != view_->TodayMonth();
+        // sizes by hand (no sizer): the chip, 4 px, Manage
+        chip_->SetCompact(false);
+        wxSize chipFull = chip_->GetBestSize();
+        wxSize man = manage_->GetBestSize();
+        int fullW = chipFull.x + 4 + man.x;
+        compactHeader_ = false;
+        showToday_ = notToday;
+        bool withManage = true;
+        if (x + fullW <= StripLeft(true) - 16) {
+        } else if (x + fullW <= StripLeft(false) - 16) {
+            showToday_ = false;
+        } else if (x + chipFull.x <= StripLeft(false) - 16) {
+            showToday_ = false;
+            withManage = false;
+        } else {
+            compactHeader_ = true;
+            withManage = false;
+            chip_->SetCompact(true);
+            showToday_ = notToday && titleR + 12 <= StripLeft(true);
+        }
+        wxSize chip = chip_->GetBestSize();
+        int h = std::max(chip.y, withManage ? man.y : 0);
+        int w = chip.x + (withManage ? 4 + man.x : 0);
+        manage_->Show(withManage);
+        chip_->SetSize(0, (h - chip.y) / 2, chip.x, chip.y);
+        if (withManage) manage_->SetSize(chip.x + 4, (h - man.y) / 2, man.x, man.y);
+        if (compactHeader_) headHost_->SetSize(20, 37, w, h);
+        else headHost_->SetSize(x, 10 + th / 2 - h / 2, w, h);
     }
 
     void BeginEditFirst() {
@@ -202,9 +369,10 @@ private:
         int count = 0;
         tf::Id groupId = tf::kNoId;
         tf::Money carry, assigned, activity, available;
+        tf::Money cmp;  // the compared budget's amount
     };
 
-    enum class Hit { None, Prev, Next, Month, Today, Group, Cell, Row, Cover, CoverAll, CopyLast, Average, Thumb, AddCat };
+    enum class Hit { None, Prev, Next, Month, Today, Group, Cell, Row, Cover, CoverAll, CopyLast, Average, Thumb, AddCat, CmpClose };
     struct HitBox {
         wxRect r;
         Hit kind;
@@ -228,19 +396,24 @@ private:
         return wxRect(t.x + 1, t.y + kHeadH, t.width - 2, t.height - kHeadH - 1);
     }
     struct Cols {
-        int name, bar, carry, assigned, activity, available;  // right edges for numbers, left for name/bar
+        int name, bar, carry, assigned, cmp, activity, available;  // right edges for numbers, left for name/bar
     };
+    // Comparing with another budget puts its amounts in a column right of Budgeted; the "used"
+    // bar makes room for it.
+    bool Comparing() const { return view_->CompareId() != tf::kNoId; }
     Cols Columns() const {
         auto t = TableRect();
         Cols c;
         c.available = t.GetRight() - 22;
         c.activity = c.available - kColW;
-        c.assigned = c.activity - kColW;
+        c.cmp = Comparing() ? c.activity - kColW - 8 : 0;
+        c.assigned = Comparing() ? c.cmp - kColW : c.activity - kColW;
         c.carry = c.assigned - kColW;
-        c.bar = c.carry - kColW + 8 - kBarW;
+        c.bar = Comparing() ? -1 : c.carry - kColW + 8 - kBarW;
         c.name = t.x + 20;
         return c;
     }
+    int NameRight(const Cols& c) const { return Comparing() ? c.carry - kColW + 20 : c.bar; }
     int RowH(const Row& r) const { return r.group ? kGroupH : kLineH; }
     int ContentH() const {
         int h = 0;
@@ -380,6 +553,8 @@ private:
                       (r.activity.cents <= 0 ? wxString(L"\x2212 Spent ") + theme::money(-r.activity)
                                              : wxString("+ Refunds ") + theme::money(r.activity)) +
                       "\n= Available " + theme::money(r.available);
+                if (Comparing()) tip += "\n\n" + view_->CompareName() + ": budgeted " + theme::money(r.cmp) + " (" +
+                                        (r.cmp == r.assigned ? wxString("same") : Signed(r.cmp - r.assigned)) + ")";
                 if (r.available.cents < 0) tip += "\n\nOverspending is covered from next month's To Budget.";
             } else if (hb.kind == Hit::Cover) {
                 tip = "Budget the overspent amount from To Budget";
@@ -389,6 +564,8 @@ private:
                 tip = "Set every category's budget to its average spending over the last 3 months (undo with Ctrl+Z)";
             } else if (hb.kind == Hit::Group) {
                 tip = "Collapse or expand. Right-click for category actions";
+            } else if (hb.kind == Hit::CmpClose) {
+                tip = "Stop comparing";
             } else if (hb.kind == Hit::AddCat) {
                 tip = hb.arg ? wxString("Add a category to this group") : wxString("Add a spending category (Insert)");
             }
@@ -447,6 +624,7 @@ private:
             case Hit::CopyLast: view_->FillFromLastMonth(); break;
             case Hit::Average: view_->FillFromAverage(); break;
             case Hit::AddCat: AddCategory(hb.arg); break;
+            case Hit::CmpClose: budgetui::SetCompare(ctx_, tf::kNoId); break;
             case Hit::Thumb:
                 dragThumb_ = true;
                 dragY0_ = e.GetY();
@@ -587,8 +765,14 @@ private:
         dc.SetFont(theme::font(Font::Small));
         dc.SetTextForeground(c.textMuted);
         wxString sub = wxString::Format(L"Budget  \x00B7  %d categories in %d groups", cats, static_cast<int>(d.groups.size()));
-        dc.DrawText(sub, x + 1, 38);
-        int sx = x + 1 + dc.GetTextExtent(sub).x;
+        int subX = x + 1;
+        if (compactHeader_) {
+            // the switcher stands in for "Budget" on this line
+            sub = wxString::Format(L"%d categories in %d groups", cats, static_cast<int>(d.groups.size()));
+            subX = headHost_->GetRect().GetRight() + 10;
+        }
+        dc.DrawText(sub, subX, 38);
+        int sx = subX + dc.GetTextExtent(sub).x;
         if (over > 0) {
             wxString o = wxString::Format(L"  \x00B7  %d overspent", over);
             dc.SetTextForeground(c.negative);
@@ -649,7 +833,7 @@ private:
             }
             AddHit(r, Hit::Month, key);
         }
-        if (month != todayKey) {
+        if (month != todayKey && showToday_) {
             dc.SetFont(theme::font(Font::SmallBold));
             wxString s = "This month";
             int w = dc.GetTextExtent(s).x + 20;
@@ -706,7 +890,7 @@ private:
         dc.SetTextForeground(c.textFaint);
         dc.DrawText(collapsed_.empty() ? wxString("Click a budgeted amount to edit") : wxString::Format("%d groups collapsed", static_cast<int>(collapsed_.size())),
                     cols.name, vy + 1);
-        Label(dc, "USED", cols.bar, ly, c.textMuted);
+        if (!Comparing()) Label(dc, "USED", cols.bar, ly, c.textMuted);
         tf::Money carryTot;
         for (auto& g : d.groups)
             for (auto& l : g.lines) carryTot += l.carryIn;
@@ -720,8 +904,35 @@ private:
             dc.SetTextForeground(h.changed ? c.accent : (h.v.cents < 0 ? c.negative : c.text));
             theme::drawTextRight(dc, Amount(h.v), h.right, vy);
         }
-        // funded vs spent bar for the whole month
-        Bar(dc, cols.bar, vy + 9, kBarW, carryTot + d.assigned + dt, -d.activity, true);
+        if (Comparing()) {
+            // compared budget: a tinted column with its name, total and a close box
+            wxRect band(cols.cmp - kColW + 4, t.y + 1, kColW + 8, t.height - 2);
+            dc.SetPen(*wxTRANSPARENT_PEN);
+            dc.SetBrush(wxBrush(theme::blend(c.accentSoft, c.surface, 0.35)));
+            dc.DrawRectangle(band);
+            dc.SetFont(theme::font(Font::SmallBold));
+            dc.SetTextForeground(c.accent);
+            wxString nm = view_->CompareName().Upper();
+            int closeW = 16;
+            int avail = band.width - 12 - closeW;
+            wxString shown = nm;
+            while (dc.GetTextExtent(shown).x > avail && shown.length() > 1) shown = shown.Left(shown.length() - 1);
+            if (shown != nm) shown = shown.Left(std::max<size_t>(1, shown.length() - 1)) + wxString(L"\x2026");
+            theme::drawTextRight(dc, shown, cols.cmp, ly);
+            wxRect xr(band.x + 6, ly - 2, closeW, closeW);
+            bool xh = IsHover(Hit::CmpClose, 0);
+            if (xh) theme::fillRoundRect(dc, xr, 4, c.accentSoft);
+            dc.SetPen(wxPen(c.accent, 1));
+            dc.DrawLine(xr.x + 4, xr.y + 4, xr.GetRight() - 3, xr.GetBottom() - 3);
+            dc.DrawLine(xr.GetRight() - 4, xr.y + 4, xr.x + 3, xr.GetBottom() - 3);
+            AddHit(xr, Hit::CmpClose);
+            dc.SetFont(theme::font(Font::NumericBold));
+            dc.SetTextForeground(c.accent);
+            theme::drawTextRight(dc, Amount(view_->CompareData().assigned), cols.cmp, vy);
+        } else {
+            // funded vs spent bar for the whole month
+            Bar(dc, cols.bar, vy + 9, kBarW, carryTot + d.assigned + dt, -d.activity, true);
+        }
         dc.SetPen(wxPen(c.border));
         dc.DrawLine(t.x + 1, b.y - 1, t.GetRight(), b.y - 1);
 
@@ -772,7 +983,13 @@ private:
                 dc.SetTextForeground(c.textFaint);
                 dc.DrawText(wxString::Format("%d", r.count), cols.name + 18 + nw + 7, cy - TextH(dc) / 2 + 1);
                 tf::Money gd = DeltaFor(r);
-                Bar(dc, cols.bar, cy, kBarW, r.carry + r.assigned + gd, -r.activity, true);
+                if (Comparing()) {
+                    dc.SetFont(theme::font(Font::NumericBold));
+                    dc.SetTextForeground(r.cmp == r.assigned + gd ? c.textMuted : c.accent);
+                    theme::drawTextRight(dc, Amount(r.cmp), cols.cmp, cy - TextH(dc) / 2);
+                } else {
+                    Bar(dc, cols.bar, cy, kBarW, r.carry + r.assigned + gd, -r.activity, true);
+                }
                 dc.SetFont(theme::font(Font::NumericBold));
                 int ty = cy - TextH(dc) / 2;
                 dc.SetTextForeground(r.carry.isZero() ? c.textFaint : c.textMuted);
@@ -801,9 +1018,24 @@ private:
                 AddHit(wxRect(rr.x, std::max(rr.y, b.y), rr.width, std::min(rr.GetBottom(), b.GetBottom()) - std::max(rr.y, b.y) + 1), Hit::Row, idx);
                 dc.SetFont(theme::font(Font::Body));
                 dc.SetTextForeground(c.text);
-                theme::drawTextEllipsized(dc, r.name, cols.name + 18, cy - TextH(dc) / 2, cols.bar - cols.name - 34);
+                theme::drawTextEllipsized(dc, r.name, cols.name + 18, cy - TextH(dc) / 2, NameRight(cols) - cols.name - 34);
                 tf::Money ld = DeltaFor(r);
-                Bar(dc, cols.bar, cy, kBarW, r.carry + r.assigned + ld, -r.activity, false);
+                if (Comparing()) {
+                    dc.SetFont(theme::font(Font::Numeric));
+                    bool same = r.cmp == r.assigned + ld;
+                    dc.SetTextForeground(same ? c.textFaint : c.accent);
+                    int ty0 = cy - TextH(dc) / 2;
+                    theme::drawTextRight(dc, Amount(r.cmp), cols.cmp, ty0);
+                    if (!same) {
+                        // which way the compared budget differs
+                        int ax = cols.cmp - dc.GetTextExtent(Amount(r.cmp)).x - 10;
+                        bool up = r.cmp > r.assigned + ld;
+                        fillTriangle(dc, wxPoint(ax - 4, up ? cy + 2 : cy - 2), wxPoint(ax + 4, up ? cy + 2 : cy - 2), wxPoint(ax, up ? cy - 3 : cy + 3),
+                                     up ? c.positive : c.negative);
+                    }
+                } else {
+                    Bar(dc, cols.bar, cy, kBarW, r.carry + r.assigned + ld, -r.activity, false);
+                }
                 dc.SetFont(theme::font(Font::Numeric));
                 int ty = cy - TextH(dc) / 2;
                 dc.SetTextForeground(r.carry.isZero() ? c.textFaint : c.textMuted);
@@ -918,7 +1150,8 @@ private:
         // ---- To Budget (hero) with its derivation; previews the amount being typed
         tf::Money tb = d.toBudget - dt;
         int y = rail.y;
-        int cardH = 108 + 4 * 22 + 6;
+        bool cmpOn = Comparing();
+        int cardH = 108 + (cmpOn ? 5 : 4) * 22 + 6;
         Card(dc, wxRect(x, y, w, cardH));
         bool over = tb.cents < 0;
         Label(dc, over ? "OVERBUDGETED" : "TO BUDGET", x + pad, y + 16, over ? c.negative : c.textMuted);
@@ -948,6 +1181,12 @@ private:
         for (auto& l : lines) {
             RailLine(dc, x, w, ly, l.label, wxString(), Signed(l.v), l.changed ? c.accent : (l.v.isZero() ? c.textFaint : c.text));
             ly += 22;
+        }
+        if (cmpOn) {
+            tf::Money ct = view_->CompareData().toBudget;
+            dc.SetFont(theme::font(Font::Body));
+            wxString lbl = view_->CompareName();
+            RailLine(dc, x, w, ly, wxString(L"To Budget in ") + lbl, wxString(), AmountSym(ct), ct.cents < 0 ? c.negative : c.accent, true);
         }
         y += cardH + gap;
 
@@ -1118,8 +1357,72 @@ private:
         }
     }
 
+    // Screen readers: the table is a list whose items read a whole row; the first item is To Budget.
+    void SetupAccessible() {
+        auto* acc = new SimpleAccessible(this);
+        acc->name = [this](int id) -> wxString {
+            auto& d = view_->Data();
+            if (id == 0) {
+                int m = view_->Month();
+                return view_->BudgetName() + ", " + monthName(m) + wxString::Format(" %d", m / 100);
+            }
+            if (id == 1) {
+                wxString s = "To Budget " + Amount(d.toBudget) + ", budgeted " + Amount(d.assigned) + ", spent " + Amount(-d.activity) +
+                             ", available " + Amount(d.available);
+                if (Comparing()) s += ", " + view_->CompareName() + " budgeted " + Amount(view_->CompareData().assigned) + ", To Budget " +
+                                      Amount(view_->CompareData().toBudget);
+                return s;
+            }
+            size_t i = static_cast<size_t>(id - 2);
+            if (i >= rows_.size()) return wxString();
+            auto& r = rows_[i];
+            wxString s = (r.group ? r.name + " group" : r.name) + ": carried in " + Amount(r.carry) + ", budgeted " + Amount(r.assigned) +
+                         ", spent " + Amount(-r.activity) + ", available " + Amount(r.available);
+            if (Comparing()) s += ", " + view_->CompareName() + " " + Amount(r.cmp);
+            return s;
+        };
+        acc->role = [](int id) { return id == 0 ? wxROLE_SYSTEM_LIST : wxROLE_SYSTEM_LISTITEM; };
+        acc->count = [this] { return static_cast<int>(rows_.size()) + 1; };
+        acc->value = [this](int id) -> wxString {
+            if (id != 0) return wxString();
+            auto& d = view_->Data();
+            return "To Budget " + Amount(d.toBudget);
+        };
+        acc->rect = [this](int id) -> wxRect {
+            if (id <= 1) return RailVisible() ? wxRect(RailRect().x, RailRect().y, kRailW, 100) : wxRect();
+            auto b = BodyRect();
+            int idx = id - 2;
+            if (idx >= static_cast<int>(rows_.size())) return wxRect();
+            return wxRect(b.x, b.y + RowTop(idx) - scroll_, b.width, RowH(rows_[idx]));
+        };
+        acc->action = [this](int id) {
+            int idx = id - 2;
+            if (idx >= 0 && idx < static_cast<int>(rows_.size()) && !rows_[idx].group) BeginEdit(idx);
+        };
+        acc->actionName = [](int) { return wxString("Edit budgeted amount"); };
+        SetAccessible(acc);
+    }
+
+    int StripLeft(bool withToday) const {
+        // left edge of the month strip (and of "This month" when it is shown), as PaintHeader lays it out
+        int W = GetClientSize().x;
+        const int pillW = 40;
+        int stripX = W - 24 - 28 - 4 - 12 * pillW;
+        wxClientDC dc(const_cast<BudgetCanvas*>(this));
+        dc.SetFont(theme::font(Font::SmallBold));
+        int yearX = stripX - 10 - dc.GetTextExtent(wxString::Format("%d", view_->Month() / 100)).x;
+        int prevX = yearX - 10 - 28;
+        if (withToday && view_->Month() != view_->TodayMonth()) prevX -= 10 + dc.GetTextExtent("This month").x + 20;
+        return prevX;
+    }
+
     BudgetView* view_;
     AppContext& ctx_;
+    wxPanel* headHost_ = nullptr;
+    BudgetChip* chip_ = nullptr;
+    bool compactHeader_ = false;  // switcher on the subtitle line (narrow windows)
+    bool showToday_ = true;
+    FlatButton* manage_ = nullptr;
     std::vector<Row> rows_;
     std::set<int64_t> collapsed_;
     std::vector<HitBox> hits_;
@@ -1159,6 +1462,18 @@ void BudgetView::Reload() {
     tf::BudgetEngine eng(*ctx_.ledger);
     firstMonth_ = eng.firstMonth();
     data_ = eng.month(month_);
+    auto info = tf::getBudget(*ctx_.ledger, ctx_.ledger->activeBudget());
+    budgetName_ = info ? theme::u8(info->name) : wxString("Budget");
+    cmpId_ = budgetui::CompareBudget(*ctx_.ledger);
+    cmpAssigned_.clear();
+    cmpData_ = tf::BudgetMonth();
+    if (cmpId_ != tf::kNoId) {
+        cmpData_ = tf::BudgetEngine(*ctx_.ledger, cmpId_).month(month_);
+        for (auto& g : cmpData_.groups)
+            for (auto& l : g.lines) cmpAssigned_[l.categoryId] = l.assigned;
+        auto ci = tf::getBudget(*ctx_.ledger, cmpId_);
+        cmpName_ = ci ? theme::u8(ci->name) : wxString();
+    }
 
     // quick-budget sources
     int prev = tf::monthKeyAdd(month_, -1);

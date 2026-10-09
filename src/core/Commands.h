@@ -43,7 +43,8 @@ private:
 std::unique_ptr<Command> makeAddTransaction(Transaction t);
 std::unique_ptr<Command> makeEditTransaction(Transaction before, Transaction after);
 std::unique_ptr<Command> makeDeleteTransaction(Transaction t);
-std::unique_ptr<Command> makeSetBudget(Id categoryId, int monthKey, Money before, Money after);
+// budgetId kNoId: the budget active when the command first runs.
+std::unique_ptr<Command> makeSetBudget(Id categoryId, int monthKey, Money before, Money after, Id budgetId = kNoId);
 std::unique_ptr<Command> makeSetClearState(Id splitId, ClearState before, ClearState after);
 // Runs `op` once on apply; undo/redo restore whole-database snapshots.
 std::unique_ptr<Command> makeSnapshot(std::string label, std::function<void(Ledger&)> op);

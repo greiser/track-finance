@@ -17,6 +17,8 @@
 #include <vector>
 
 #include "AccountDialogs.h"
+#include "BudgetDialogs.h"
+#include "Budgets.h"
 #include "CategoryDialogs.h"
 #include "CategoryOps.h"
 #include "DateField.h"
@@ -44,7 +46,15 @@ bool resolve(const std::string& view, const std::string& stateOverride, AppConte
         schedui::AddShotLoan(*ctx.ledger);
         ctx.ledger->setMeta("register_show_scheduled", "1");
     }
-    else if (view == "budget") r.view = ViewId::Budget;
+    else if (view == "budget" || view == "budget_list" || view == "budget_new" || view == "budget_compare") {
+        // the fixture's "2026 Budget" (active, unchanged) plus, in memory only, "Lean 2026" and
+        // "2027 draft"; budget_list / budget_new open the manager / the New budget form over it
+        r.view = ViewId::Budget;
+        budgetui::AddShotBudgets(*ctx.ledger, ctx.today);
+        if (view == "budget_compare") {
+            if (auto lean = tf::findBudget(*ctx.ledger, "Lean 2026")) ctx.ledger->setMeta("budget_compare", std::to_string(lean->id));
+        }
+    }
     else if (view == "reports_spending") { r.view = ViewId::Reports; r.state = "spending"; }
     else if (view == "reports_income") { r.view = ViewId::Reports; r.state = "income_expense"; }
     else if (view == "reports_networth") { r.view = ViewId::Reports; r.state = "networth"; }
@@ -361,6 +371,11 @@ void run(MainFrame* frame, AppContext& ctx, const std::string& view, const std::
     }
     if (view == "holding_buy" || view == "holding_sell" || view == "holding_buy_calendar") {
         t->pre = [frame, &ctx, view] { return invui::ShowForShot(frame, ctx, view); };
+        t->StartOnce(450);
+        return;
+    }
+    if (view == "budget_list" || view == "budget_new") {
+        t->pre = [frame, &ctx, view] { return budgetui::ShowForShot(frame, ctx, view); };
         t->StartOnce(450);
         return;
     }

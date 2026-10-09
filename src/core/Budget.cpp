@@ -18,7 +18,7 @@ int BudgetEngine::firstMonth() const {
     int first = 0;
     Date d = ledger_.firstTransactionDate();
     if (d.valid()) first = d.monthKey();
-    for (auto& [k, v] : ledger_.allBudgetAssignments())
+    for (auto& [k, v] : ledger_.allBudgetAssignments(budget_))
         if (first == 0 || k.second < first) first = k.second;
     return first;
 }
@@ -99,7 +99,7 @@ BudgetMonth BudgetEngine::month(int monthKey) const {
     }
     out.budgetCash = cash;
 
-    auto assignedAll = ledger_.allBudgetAssignments();
+    auto assignedAll = ledger_.allBudgetAssignments(budget_);
     // Envelopes: categories that were ever budgeted or ever had (non-withholding) spending, plus
     // never-used categories (so a new category can be budgeted). Withholding-only ones are not.
     std::set<Id> withheldOnly;
@@ -193,6 +193,37 @@ BudgetMonth BudgetEngine::month(int monthKey) const {
         overspentLast = overspentThis;
     }
     out.toBudget = cumFunds - cumAssigned - cumOverspent;
+    return out;
+}
+
+std::map<std::pair<Id, int>, Money> envelopeSpending(const Ledger& ledger, int fromKey, int toKey) {
+    std::map<std::pair<Id, int>, Money> out;
+    struct S { Id acct; AccountType type; bool onBudget; Money amount; };
+    auto st = ledger.db().prepare(
+        "SELECT s.txn_id, t.date/100, s.account_id, a.type, a.on_budget, s.amount FROM splits s "
+        "JOIN transactions t ON t.id=s.txn_id JOIN accounts a ON a.id=s.account_id "
+        "WHERE t.date >= ? AND t.date <= ? ORDER BY s.txn_id");
+    st.bindAll(fromKey * 100 + 1, toKey * 100 + 31);
+    std::vector<S> txn;
+    Id cur = kNoId;
+    int curMonth = 0;
+    auto flush = [&]() {
+        bool touchesCash = false, paycheck = false;
+        for (auto& s : txn) {
+            touchesCash |= (s.type == AccountType::Asset || s.type == AccountType::Liability) && s.onBudget;
+            paycheck |= s.type == AccountType::Income;
+        }
+        if (touchesCash && !paycheck)
+            for (auto& s : txn)
+                if (s.type == AccountType::Expense) out[{s.acct, curMonth}] += s.amount;
+        txn.clear();
+    };
+    while (st.step()) {
+        Id id = st.i64(0);
+        if (id != cur) { flush(); cur = id; curMonth = st.i32(1); }
+        txn.push_back({st.i64(2), static_cast<AccountType>(st.i32(3)), st.i32(4) != 0, Money(st.i64(5))});
+    }
+    flush();
     return out;
 }
 
