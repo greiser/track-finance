@@ -13,16 +13,16 @@ class NavSidebar : public wxWindow {
 public:
     NavSidebar(wxWindow* parent, AppContext& ctx);
     void Reload();                                  // re-read accounts/balances
-    void SetCurrent(ViewId v, tf::Id accountId);    // highlight
+    void SetCurrent(ViewId v, tf::Id accountId, tf::Id searchId = tf::kNoId);  // highlight
     std::function<void(const NavRequest&)> onNavigate;
 
 private:
     struct Item {
-        enum Kind { Nav, Section, Account, Total, Action, Note } kind;
+        enum Kind { Nav, Section, Account, Total, Action, Note, Search } kind;
         wxString label;
         wxString glyph;
         ViewId view = ViewId::Accounts;
-        tf::Id accountId = tf::kNoId;
+        tf::Id accountId = tf::kNoId;  // Search: the saved search id
         tf::Money balance;
         wxRect rect;
     };
@@ -40,4 +40,5 @@ private:
     int focus_ = -1;  // keyboard focus item
     ViewId curView_ = ViewId::Budget;
     tf::Id curAccount_ = tf::kNoId;
+    tf::Id curSearch_ = tf::kNoId;
 };

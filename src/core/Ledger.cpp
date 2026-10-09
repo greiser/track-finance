@@ -187,6 +187,15 @@ CREATE TABLE IF NOT EXISTS inv_txn(
 CREATE INDEX IF NOT EXISTS inv_acct ON inv_txn(account_id);
 )SQL");
     }
+    // Saved searches (Find across all accounts). Older books gain the table when opened; the
+    // criteria are stored as text (see Find.h), so new kinds of criteria need no migration.
+    db_.exec(R"SQL(
+CREATE TABLE IF NOT EXISTS saved_searches(
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  spec TEXT NOT NULL,
+  sort_order INTEGER NOT NULL DEFAULT 0);
+)SQL");
     if (meta("schema_version").empty()) {
         DbTxn tx(db_);
         setMeta("schema_version", std::to_string(kSchemaVersion));

@@ -20,6 +20,7 @@
 #include "CategoryDialogs.h"
 #include "CategoryOps.h"
 #include "DateField.h"
+#include "Find.h"
 #include "Invest.h"
 #include "InvestDialogs.h"
 #include "MainFrame.h"
@@ -96,6 +97,45 @@ bool resolve(const std::string& view, const std::string& stateOverride, AppConte
             d.amount = tf::Money(3000);
             d.date = tf::Date(20261006);
             tf::recordInvTxn(L, d, true);
+        }
+    }
+    else if (view == "find" || view == "find_results") {
+        // the reference search: "insurance", 10.00 to 200.00, 2026 to date, all accounts
+        r.view = ViewId::Find;
+        r.state = view == "find" ? "builder" : "results";
+    } else if (view == "find_saved") {
+        // Pre-step (in-memory copy only): four saved searches, then "Uncleared over 100" opened.
+        r.view = ViewId::Find;
+        r.state = "saved";
+        auto& L = *ctx.ledger;
+        if (tf::savedSearches(L).empty()) {
+            auto idOf = [&](const char* n) { auto a = L.findAccount(n); return a ? a->id : tf::kNoId; };
+            tf::FindSpec ins;
+            ins.current().text = "insurance";
+            ins.current().amountOp = tf::AmountOp::Between;
+            ins.current().amountA = tf::Money(1000);
+            ins.current().amountB = tf::Money(20000);
+            ins.current().datePreset = tf::DatePreset::YearToDate;
+            tf::FindSpec unc;
+            unc.current().uncleared = true;
+            unc.current().amountOp = tf::AmountOp::Greater;
+            unc.current().amountA = tf::Money(10000);
+            for (const char* n : {"Assets:Checking", "Liabilities:Credit Card"})
+                if (tf::Id id = idOf(n)) unc.current().accounts.push_back(id);
+            tf::FindSpec dining;
+            if (tf::Id id = idOf("Expenses:Food:Dining Out")) dining.current().categories.push_back(id);
+            else dining.current().text = "dining";
+            dining.current().datePreset = tf::DatePreset::ThisYear;
+            tf::FindSpec big;
+            big.current().amountOp = tf::AmountOp::Greater;
+            big.current().amountA = tf::Money(100000);
+            big.current().kindTransfer = true;
+            big.current().matchAny = false;
+            tf::insertSearch(L, tf::SavedSearch{tf::kNoId, "Insurance 2026", ins, 1});
+            tf::Id shown = tf::insertSearch(L, tf::SavedSearch{tf::kNoId, "Uncleared over 100", unc, 2});
+            tf::insertSearch(L, tf::SavedSearch{tf::kNoId, "Dining out this year", dining, 3});
+            tf::insertSearch(L, tf::SavedSearch{tf::kNoId, "Transfers over 1,000", big, 4});
+            r.searchId = shown;
         }
     }
     else if (view == "reconcile") {

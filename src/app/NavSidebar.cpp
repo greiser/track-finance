@@ -8,6 +8,8 @@
 #include <wx/menu.h>
 
 #include "AccountDialogs.h"
+#include "Find.h"
+#include "views/FindView.h"
 #include "Theme.h"
 #include "Widgets.h"
 
@@ -90,6 +92,7 @@ NavSidebar::NavSidebar(wxWindow* parent, AppContext& ctx)
         const Item* it = itemOf(id);
         if (!it) return wxString();
         if (it->kind == Item::Account) return it->label + ", " + theme::money(it->balance);
+        if (it->kind == Item::Search) return it->label + ", saved search";
         return it->label;
     };
     acc->role = [itemOf](int id) {
@@ -116,7 +119,7 @@ NavSidebar::NavSidebar(wxWindow* parent, AppContext& ctx)
 
 bool NavSidebar::Interactive(int i) const {
     auto k = items_[i].kind;
-    return k == Item::Nav || k == Item::Account || k == Item::Action;
+    return k == Item::Nav || k == Item::Account || k == Item::Action || k == Item::Search;
 }
 
 std::vector<int> NavSidebar::InteractiveItems() const {
@@ -137,12 +140,28 @@ void NavSidebar::Activate(int i) {
     if (!onNavigate) return;
     NavRequest r;
     r.view = it.view;
-    r.accountId = it.accountId;
+    if (it.kind == Item::Search) r.searchId = it.accountId;
+    else r.accountId = it.accountId;
     onNavigate(r);
 }
 
 void NavSidebar::ShowMenu(int i, const wxPoint& pt) {
-    enum { kOpen = 1, kAcct = 100 };
+    enum { kOpen = 1, kRename = 2, kDelete = 3, kNewSearch = 4, kAcct = 100 };
+    if (i >= 0 && items_[i].kind == Item::Search) {
+        tf::Id sid = items_[i].accountId;
+        wxMenu m;
+        m.Append(kOpen, "&Open search");
+        m.Append(kRename, "&Rename...");
+        m.Append(kDelete, "&Delete");
+        m.AppendSeparator();
+        m.Append(kNewSearch, "&New search\tCtrl+Shift+F");
+        int choice = GetPopupMenuSelectionFromUser(m, pt);
+        if (choice == kOpen) Activate(i);
+        else if (choice == kRename) findui::RenameSearch(this, ctx_, sid);
+        else if (choice == kDelete) findui::DeleteSearch(ctx_, sid);
+        else if (choice == kNewSearch && onNavigate) onNavigate(NavRequest{ViewId::Find, tf::kNoId, "new"});
+        return;
+    }
     tf::Id id = (i >= 0 && items_[i].kind == Item::Account) ? items_[i].accountId : tf::kNoId;
     wxMenu m;
     if (id != tf::kNoId) {
@@ -162,6 +181,7 @@ void NavSidebar::Reload() {
     items_.push_back({Item::Nav, "All Accounts", wxString(theme::icon::Accounts), ViewId::Accounts});
     items_.push_back({Item::Nav, "Categories", wxString(theme::icon::Categories), ViewId::Categories});
     items_.push_back({Item::Nav, "Import", wxString(theme::icon::Import), ViewId::Import});
+    items_.push_back({Item::Nav, "Find", wxString(theme::icon::Find), ViewId::Find});
     items_.push_back({Item::Section, "ACCOUNTS"});
     auto bal = tf::valuedBalances(*ctx_.ledger);  // holdings at market value
     tf::Money total;
@@ -188,14 +208,21 @@ void NavSidebar::Reload() {
     t.balance = total;
     items_.push_back(t);
     items_.push_back({Item::Action, "Add account", wxString(static_cast<wchar_t>(0xE710))});
+    // Saved searches (Find across all accounts): one click re-runs them on the current data.
+    auto searches = tf::savedSearches(*ctx_.ledger);
+    if (!searches.empty()) {
+        items_.push_back({Item::Section, "SAVED SEARCHES"});
+        for (auto& s : searches) items_.push_back({Item::Search, theme::u8(s.name), wxString(theme::icon::SavedSearch), ViewId::Find, s.id});
+    }
     if (focus_ >= static_cast<int>(items_.size())) focus_ = -1;
     Layout_();
     Refresh();
 }
 
-void NavSidebar::SetCurrent(ViewId v, tf::Id accountId) {
+void NavSidebar::SetCurrent(ViewId v, tf::Id accountId, tf::Id searchId) {
     curView_ = v;
     curAccount_ = accountId;
+    curSearch_ = searchId;
     Refresh();
 }
 
@@ -210,6 +237,7 @@ void NavSidebar::Layout_() {
             case Item::Total: y += 6; it.rect = wxRect(8, y, w - 16, 34); y += 34; break;
             case Item::Action: y += 2; it.rect = wxRect(8, y, w - 16, 32); y += 32; break;
             case Item::Note: it.rect = wxRect(8, y, w - 16, 28); y += 28; break;
+            case Item::Search: it.rect = wxRect(8, y, w - 16, 32); y += 32; break;
         }
     }
 }
@@ -239,7 +267,9 @@ void NavSidebar::OnPaint(wxPaintEvent&) {
 
     for (size_t i = 0; i < items_.size(); ++i) {
         auto& it = items_[i];
-        bool sel = (it.kind == Item::Nav && it.view == curView_ && curView_ != ViewId::Register) ||
+        bool sel = (it.kind == Item::Nav && it.view == curView_ && curView_ != ViewId::Register &&
+                    (curView_ != ViewId::Find || curSearch_ == tf::kNoId)) ||
+                   (it.kind == Item::Search && curView_ == ViewId::Find && curSearch_ == it.accountId) ||
                    (it.kind == Item::Account && curAccount_ == it.accountId &&
                     (curView_ == ViewId::Register || curView_ == ViewId::Reconcile || curView_ == ViewId::Holdings));
         bool hov = static_cast<int>(i) == hover_;
@@ -279,6 +309,16 @@ void NavSidebar::OnPaint(wxPaintEvent&) {
                 dc.DrawText(it.glyph, it.rect.x + 12 + (16 - gsz.x) / 2, it.rect.y + (it.rect.height - gsz.y) / 2);
                 dc.SetFont(theme::font(theme::Font::Body));
                 dc.DrawText(it.label, it.rect.x + 36, it.rect.y + 7);
+                break;
+            }
+            case Item::Search: {
+                dc.SetFont(theme::fontAt(theme::Font::Icon, 9));
+                dc.SetTextForeground(sel ? *wxWHITE : c.sidebarMuted);
+                auto gsz = dc.GetTextExtent(it.glyph);
+                dc.DrawText(it.glyph, it.rect.x + 12 + (16 - gsz.x) / 2, it.rect.y + (it.rect.height - gsz.y) / 2);
+                dc.SetFont(sel ? theme::font(theme::Font::BodyBold) : theme::font(theme::Font::Body));
+                dc.SetTextForeground(sel ? *wxWHITE : c.sidebarText);
+                theme::drawTextEllipsized(dc, it.label, it.rect.x + 36, it.rect.y + 7, it.rect.width - 46);
                 break;
             }
             case Item::Note:

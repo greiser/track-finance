@@ -17,6 +17,8 @@
 #include "views/AccountsView.h"
 #include "views/BudgetView.h"
 #include "views/CategoriesView.h"
+#include "views/FindView.h"
+#include "Find.h"
 #include "views/HoldingsView.h"
 #include "views/ImportView.h"
 #include "views/ReconcileView.h"
@@ -45,6 +47,13 @@ enum MenuIds {
     ID_INV_DIV,
     ID_INV_PRICES,
     ID_INV_NEW,
+    ID_FIND,
+    ID_FIND_NEW,
+    ID_FIND_SAVE,
+    ID_FIND_RENAME,
+    ID_FIND_DELETE,
+    ID_FIND_SAVED_FIRST,  // saved searches: ID_FIND_SAVED_FIRST + index (up to 50)
+    ID_FIND_SAVED_LAST = ID_FIND_SAVED_FIRST + 49,
 };
 }
 
@@ -76,6 +85,7 @@ MainFrame::MainFrame(AppContext& ctx, const wxSize& clientSize)
     add(ViewId::Reconcile, new ReconcileView(book_, ctx_));
     add(ViewId::Categories, new CategoriesView(book_, ctx_));
     add(ViewId::Holdings, new HoldingsView(book_, ctx_));
+    add(ViewId::Find, new FindView(book_, ctx_));
     root->Add(book_, 1, wxEXPAND);
     SetSizer(root);
 
@@ -85,7 +95,27 @@ MainFrame::MainFrame(AppContext& ctx, const wxSize& clientSize)
 
     SetClientSize(clientSize);
     sidebar_->Reload();
+    RebuildFindMenu();
     UpdateTitle();
+}
+
+void MainFrame::RebuildFindMenu() {
+    if (!findMenu_) return;
+    while (findMenu_->GetMenuItemCount() > findFixedItems_) findMenu_->Destroy(findMenu_->FindItemByPosition(findFixedItems_));
+    savedIds_.clear();
+    auto all = tf::savedSearches(*ctx_.ledger);
+    findMenu_->AppendSeparator();
+    if (all.empty()) {
+        findMenu_->Append(ID_FIND_SAVED_FIRST, "(No saved searches yet)")->Enable(false);
+        return;
+    }
+    for (size_t i = 0; i < all.size() && i < 50; ++i) {
+        wxString label = theme::u8(all[i].name);
+        label.Replace("&", "&&");
+        if (i < 9) label = wxString::Format("&%d  ", static_cast<int>(i) + 1) + label;
+        findMenu_->Append(ID_FIND_SAVED_FIRST + static_cast<int>(i), label);
+        savedIds_.push_back(all[i].id);
+    }
 }
 
 void MainFrame::BuildMenu() {
@@ -105,6 +135,14 @@ void MainFrame::BuildMenu() {
     auto* edit = new wxMenu;
     edit->Append(wxID_UNDO, "&Undo\tCtrl+Z");
     edit->Append(wxID_REDO, "&Redo\tCtrl+Y");
+    edit->AppendSeparator();
+    edit->Append(ID_FIND, "&Find in All Accounts...\tCtrl+Shift+F");
+    auto* find = findMenu_ = new wxMenu;
+    find->Append(ID_FIND_NEW, "&New Search");
+    find->Append(ID_FIND_SAVE, "&Save Search...\tCtrl+Shift+S");
+    find->Append(ID_FIND_RENAME, "&Rename Search...");
+    find->Append(ID_FIND_DELETE, "&Delete Search");
+    findFixedItems_ = find->GetMenuItemCount();
     auto* view = new wxMenu;
     view->Append(ID_VIEW_BUDGET, "&Budget\tCtrl+1");
     view->Append(ID_VIEW_REGISTER, "&Register\tCtrl+2");
@@ -127,6 +165,7 @@ void MainFrame::BuildMenu() {
     bar->Append(file, "&File");
     bar->Append(edit, "&Edit");
     bar->Append(view, "&View");
+    bar->Append(find, "Fi&nd");
     bar->Append(inv, "&Investments");
     bar->Append(tools, "&Tools");
     SetMenuBar(bar);
@@ -151,6 +190,10 @@ void MainFrame::BuildMenu() {
             static_cast<CategoriesView*>(View(ViewId::Categories))->EditSelected();
             return;
         }
+        if (current_ == ViewId::Find) {
+            static_cast<FindView*>(View(ViewId::Find))->EditSelected();
+            return;
+        }
         acctui::EditAccount(this, ctx_, SelectedAccount());
     }, ID_ACCT_EDIT);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) {
@@ -171,6 +214,12 @@ void MainFrame::BuildMenu() {
         acctui::DeleteAccount(this, ctx_, SelectedAccount());
     }, ID_ACCT_DELETE);
     auto acctUi = [this](wxUpdateUIEvent& e) {
+        if (current_ == ViewId::Find && e.GetId() == ID_ACCT_EDIT) {
+            // F2 on the Find screen edits the selected result
+            e.Enable(!static_cast<FindView*>(View(ViewId::Find))->Selection().empty());
+            e.SetText("&Edit Transaction...\tF2");
+            return;
+        }
         if (current_ == ViewId::Categories) {
             // On the Categories screen the account commands act on the selected category.
             tf::Id id = static_cast<CategoriesView*>(View(ViewId::Categories))->SelectedCategory();
@@ -212,6 +261,39 @@ void MainFrame::BuildMenu() {
         e.Enable(ctx_.cmds->canRedo());
         e.SetText(ctx_.cmds->canRedo() ? "&Redo " + theme::u8(ctx_.cmds->redoLabel()) + "\tCtrl+Y" : wxString("&Redo\tCtrl+Y"));
     }, wxID_REDO);
+    // Find across all accounts
+    auto findView = [this] { return static_cast<FindView*>(View(ViewId::Find)); };
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { NavigateTo(NavRequest{ViewId::Find, tf::kNoId, "focus"}); }, ID_FIND);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { NavigateTo(NavRequest{ViewId::Find, tf::kNoId, "new"}); }, ID_FIND_NEW);
+    Bind(wxEVT_MENU, [this, findView](wxCommandEvent&) {
+        if (current_ != ViewId::Find) NavigateTo(NavRequest{ViewId::Find});
+        findView()->SaveSearch();
+    }, ID_FIND_SAVE);
+    Bind(wxEVT_MENU, [this, findView](wxCommandEvent&) {
+        if (findView()->CurrentSearch() != tf::kNoId) findui::RenameSearch(this, ctx_, findView()->CurrentSearch());
+    }, ID_FIND_RENAME);
+    Bind(wxEVT_MENU, [this, findView](wxCommandEvent&) {
+        if (findView()->CurrentSearch() != tf::kNoId) findui::DeleteSearch(ctx_, findView()->CurrentSearch());
+    }, ID_FIND_DELETE);
+    auto searchUi = [this, findView](wxUpdateUIEvent& e) {
+        tf::Id id = findView()->CurrentSearch();
+        auto s = id != tf::kNoId ? tf::savedSearch(*ctx_.ledger, id) : std::nullopt;
+        e.Enable(s.has_value() && current_ == ViewId::Find);
+        wxString nm = s ? theme::u8(s->name) : wxString("Search");
+        nm.Replace("&", "&&");
+        if (e.GetId() == ID_FIND_RENAME) e.SetText(wxString(L"&Rename \x201C") + nm + wxString(L"\x201D..."));
+        if (e.GetId() == ID_FIND_DELETE) e.SetText(wxString(L"&Delete \x201C") + nm + wxString(L"\x201D"));
+    };
+    Bind(wxEVT_UPDATE_UI, searchUi, ID_FIND_RENAME);
+    Bind(wxEVT_UPDATE_UI, searchUi, ID_FIND_DELETE);
+    Bind(wxEVT_MENU, [this](wxCommandEvent& e) {
+        size_t i = static_cast<size_t>(e.GetId() - ID_FIND_SAVED_FIRST);
+        if (i < savedIds_.size()) {
+            NavRequest r{ViewId::Find};
+            r.searchId = savedIds_[i];
+            NavigateTo(r);
+        }
+    }, ID_FIND_SAVED_FIRST, ID_FIND_SAVED_LAST);
     auto nav = [this](ViewId v) { return [this, v](wxCommandEvent&) { NavigateTo(NavRequest{v, currentAccount_}); }; };
     Bind(wxEVT_MENU, nav(ViewId::Budget), ID_VIEW_BUDGET);
     Bind(wxEVT_MENU, nav(ViewId::Register), ID_VIEW_REGISTER);
@@ -304,12 +386,14 @@ void MainFrame::NavigateTo(const NavRequest& req) {
     v->Navigate(r);
     if (!r.state.empty()) v->ApplyState(r.state);
     book_->ChangeSelection(static_cast<size_t>(pageIndex_[r.view]));
-    sidebar_->SetCurrent(r.view, r.view == ViewId::Register || r.view == ViewId::Reconcile || r.view == ViewId::Holdings ? r.accountId : tf::kNoId);
+    sidebar_->SetCurrent(r.view, r.view == ViewId::Register || r.view == ViewId::Reconcile || r.view == ViewId::Holdings ? r.accountId : tf::kNoId,
+                         r.view == ViewId::Find ? static_cast<FindView*>(View(ViewId::Find))->CurrentSearch() : tf::kNoId);
     UpdateTitle();
 }
 
 void MainFrame::OnLedgerChanged() {
     sidebar_->Reload();
+    RebuildFindMenu();
     // the shown register's account may have been deleted (or un-created by undo)
     if ((current_ == ViewId::Register || current_ == ViewId::Reconcile || current_ == ViewId::Holdings) && !ctx_.ledger->account(currentAccount_)) {
         currentAccount_ = tf::kNoId;
@@ -317,6 +401,9 @@ void MainFrame::OnLedgerChanged() {
     }
     for (auto& [id, v] : views_) v->Invalidate();
     if (auto* v = CurrentView()) v->EnsureFresh();
+    // the open saved search may have been deleted, or a new one saved
+    sidebar_->SetCurrent(current_, current_ == ViewId::Register || current_ == ViewId::Reconcile || current_ == ViewId::Holdings ? currentAccount_ : tf::kNoId,
+                         current_ == ViewId::Find ? static_cast<FindView*>(View(ViewId::Find))->CurrentSearch() : tf::kNoId);
     UpdateTitle();
 }
 

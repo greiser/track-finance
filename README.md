@@ -30,6 +30,8 @@ src/core/            ledger_core: UI-independent static library (no wx)
   Invest.h           investments: securities (offline ticker names), manual price history, holding sub-accounts
                      with share quantities, buy / sell (FIFO or a chosen lot) / dividend / reinvest / interest / fee /
                      transfer / add and remove shares / split, lots replayed from history, market value, portfolio
+  Find.h             find across all accounts: criteria (words, amount range, date presets, accounts, categories
+                     split-level, status, kind, all/any), refine stages, in-memory index, saved searches, bulk changes
 src/app/             track-finance.exe (wxWidgets)
   App.cpp            wWinMain: headless CLI modes, then wxApp
   Cli.*              argument parsing, --fixture, --bench-import
@@ -52,6 +54,7 @@ src/app/             track-finance.exe (wxWidgets)
   views/ReportsView.*    charts (spending, income vs expense, net worth) via wxGraphicsContext
   views/ImportView.*     import flow (OFX preview/match, QIF)
   views/ReconcileView.*  reconcile screen
+  views/FindView.*       Find across all accounts (Ctrl+Shift+F): criteria card, live totals, results register, saved searches
 tests/               Catch2 tests for ledger_core
 tools/               env.bat, build.bat, test.bat, deps.bat, shoot_all.py/.bat
 data/                shared sample dataset (see data/statement_sep.txt)
@@ -157,6 +160,9 @@ track-finance.exe --bench-import <qif> --db <new.db>
 | `tax_summary`       | Tax summary dialog: 2026 to date, totals by form line (W-2, Schedule A, Schedule B) | |
 | `holdings`          | The fixture's Brokerage account: total, cash, holdings value, unrealized and realized gain, value sparkline; holdings table (5 positions, cash, total) and its transactions | `selected` |
 | `holding_buy`       | Buy form filled with the reference purchase: 10 AAPL (new security, name filled in) at 150.00 + 4.95 on 10/01/2026, with the summary and postings | |
+| `find`              | Find with the reference criteria filled in: "insurance", amount between 10.00 and 200.00, 2026 year to date, all accounts; live totals and the 18 results with the words marked | |
+| `find_results`      | The same search with the criteria folded into one line: totals in the header, the 18 results, a totals row, the newest selected with its actions | |
+| `find_saved`        | Four saved searches in the sidebar, "Uncleared over 100" open and re-run live (16 results in Checking and the card, net +1,896.74) | |
 | `holding_sell`      | After the reference buys, price and dividend (in memory): selling 5 AAPL at 180.00 on 10/07/2026, showing proceeds, FIFO cost basis 752.48 and realized gain +147.52 | |
 
 Capture every view:
@@ -285,9 +291,40 @@ leaves cash negative says so and the button reads "Buy anyway". Every save is on
 Result (as GnuCash's): cash 3,895.05, AAPL 5 shares (basis 752.47, value 900.00), VTI 25 shares (5,500.00), realized
 gain 147.52, account total 10,295.05.
 
+## Find across all accounts: model and interaction count
+
+Edit > **Find in All Accounts** (Ctrl+Shift+F; the register's own Ctrl+F box stays), the sidebar's **Find**, or the **Find**
+menu. One screen holds every criterion at once, so nothing is added row by row: words (in payee, memo and split memos,
+category, num; "quoted phrases"), amount (equals, **between**, more than, less than; either sign or signed; typing
+`10..200`, `>100` or `<50` in the amount box sets the operator too), date (any, this month, last month, year to date,
+this year, last year, last 12 months, or a typed / picked custom range), accounts, categories (type to pick; parents
+include their subcategories), status (uncleared / cleared / reconciled) and type (transfer / split / investment), with
+**Match all** or **any**. Results update on every keystroke, and the header shows the count, money in, money out and net
+(also a totals row under the results). Enter in a criteria box goes to the results.
+
+A result row is a transaction as it appears in one account's register (a transfer is a row in each account). When
+categories are chosen, a split transaction contributes only its matching lines (the paycheck's Health:Insurance line
+is -186.40, not the whole deposit), so the totals are the money in those categories. Columns sort on click (again to
+reverse). Enter or double-click opens the transaction in its own register, selected; F2 edits it (date, payee,
+category, memo, amount); C recategorizes the selection, Space marks it cleared / uncleared, Delete deletes it; Ctrl+A
+selects all, Shift/Ctrl+click and Shift+arrows extend. Each is one undoable command, and the results, totals and
+balances follow at once. **Refine** starts a new, empty set of criteria that narrows the current results ("Back to
+previous" undoes it). **Save search** (Ctrl+Shift+S) names it; saved searches are listed under **Saved searches** in
+the sidebar and in the Find menu, re-run on the current data when opened, and can be renamed or deleted (right-click in
+the sidebar, or the Find menu); changing an open saved search offers Save changes / Save as new. Saved searches live in
+the book (`saved_searches`; older books gain the table when opened). The engine keeps an in-memory index per ledger
+revision: 10,000 transactions build in well under a second and filter in milliseconds.
+
+| Sub-task (reference task) | Ours | Actual | GnuCash |
+|---|---|---|---|
+| Payee or memo contains "insurance", amount 10-200, 2026 to date, all accounts | Ctrl+Shift+F, type, Tab + Right Right Space (Category off), Tab B (Between), 10, Tab 200, Tab Tab Y (year to date): **7** | about 21 (no between: 4 conditions) | 23 (5 rows) |
+| Save it as "Insurance 2026" | Ctrl+Shift+S, name, Enter: **2** | 2 | not possible |
+| Reopen the saved search | one click in the sidebar: **1** | 4 | - |
+| Refine the results (on or after 07/01) | Refine, click From, type the date: **3** | 4 (add a condition) | 7 (criteria not shown) |
+
 ## Tests
 
-`tools\test.bat` runs these Catch2 suites (67 cases, 4068 assertions):
+`tools\test.bat` runs these Catch2 suites (84 cases, 4476 assertions):
 
 * QIF import of `data/sample.qif`
   * 511 records, 20 transfers paired, 491 transactions.
@@ -324,6 +361,12 @@ gain 147.52, account total 10,295.05.
   delete (blocked with transactions or sub-accounts, budget rows removed), move transactions (budget merged), and
   undo/redo of each on the fixture book.
 
+* Find: words / phrases across payee, memo, split memos, category and num; amount equals / between / more / less,
+  absolute and signed; date presets; accounts; categories with and without subcategories and split-level amounts;
+  status and kind; match all vs any; refine stages; amount-box parsing; spec text round trip; every count and total
+  checked against independent SQL on the fixture; saved searches persist across reopening, re-run live, are undoable
+  (save, rename, delete) and an older book gains the table; bulk recategorize / mark cleared / delete with undo; speed
+  on 10,000 transactions.
 * Investments: fixed-point shares and prices (128-bit rounding), securities (offline names, validation, rename follows the
   holding account), the reference task (buys with commission, manual price, dividend, FIFO sale: cash 5,025.05, AAPL
   basis 752.47, realized 147.52 posted to Income:Capital Gains, market value and unrealized gain, balance sheet identity),
