@@ -136,7 +136,7 @@ TEST_CASE("Path validation: encodings, ADS, trailing dots, short names, reserved
 }
 
 TEST_CASE("decideOpen: an allowlist of file types, Office documents confirmed by name") {
-    for (const char* ext : {"pdf", "png", "jpg", "jpeg", "gif", "bmp", "tif", "tiff", "webp", "heic", "txt", "csv", "PDF", "Jpg"}) {
+    for (const char* ext : {"pdf", "png", "jpg", "jpeg", "gif", "bmp", "tif", "tiff", "webp", "heic", "txt", "PDF", "Jpg"}) {
         INFO(ext);
         auto d = openLink(std::string(R"(C:\r\a.)") + ext);
         CHECK(d.action == OpenAction::OpenLocalFile);
@@ -152,6 +152,13 @@ TEST_CASE("decideOpen: an allowlist of file types, Office documents confirmed by
     CHECK(openEmbedded("book.XLSX").confirmType == "Excel workbook");
     CHECK(openLink(R"(C:\r\a.pptx)").confirmType == "PowerPoint presentation");
     CHECK(openLink(R"(C:\r\a.odt)").confirmType == "OpenDocument text");
+    // a CSV opens in a spreadsheet app (formula / DDE injection): confirmed like Office files
+    auto csv = openLink(R"(C:\r\statement.CSV)");
+    CHECK(csv.action == OpenAction::OpenLocalFile);
+    CHECK(csv.target == R"(C:\r\statement.CSV)");
+    CHECK(csv.confirmType == "CSV file (it opens in your spreadsheet app)");
+    CHECK(needsApproval(csv));
+    CHECK(needsApproval(openEmbedded("export.csv")));
     CHECK(openLink(R"(\\host\s\a.ods)").action == OpenAction::ConfirmNetworkFile);
     CHECK(openLink(R"(\\host\s\a.ods)").confirmType == "OpenDocument spreadsheet");
 
@@ -203,6 +210,40 @@ TEST_CASE("decideOpen: what needs the user's approval before the shell") {
     forged.target = R"(C:\r\a.docx)";
     forged.confirmType = "Word document";
     CHECK(needsApproval(forged));
+}
+
+TEST_CASE("Previews: raster images and PDFs only, links only on local drives") {
+    for (const char* n : {"a.png", "a.JPG", "a.jpeg", "a.gif", "a.bmp", "a.tif", "a.tiff", "a.webp"}) {
+        INFO(n);
+        CHECK(previewKind([&] { Attachment a; a.blobId = 1; a.name = n; return a; }()) == PreviewKind::Image);
+        CHECK(previewKind([&] { Attachment a; a.link = std::string(R"(C:\r\)") + n; a.name = n; return a; }()) == PreviewKind::Image);
+    }
+    auto embedded = [](const char* n, const char* orig = "") {
+        Attachment a;
+        a.blobId = 1;
+        a.name = n;
+        a.origName = orig;
+        return previewKind(a);
+    };
+    auto linked = [](const std::string& l) {
+        Attachment a;
+        a.link = l;
+        a.name = baseName(l);
+        return previewKind(a);
+    };
+    CHECK(embedded("statement.pdf") == PreviewKind::Pdf);
+    CHECK(embedded("receipt", "scan.PNG") == PreviewKind::Image);
+    CHECK(linked("file:///C:/r/a.pdf") == PreviewKind::Pdf);
+    // anything a shell thumbnail handler would have parsed: no preview, a type icon
+    for (const char* n : {"a.svg", "a.xps", "a.mht", "a.ttf", "a.otf", "a.heic", "a.docx", "a.txt", "a.csv", "a.exe", "a.lnk", "a.url",
+                          "noext", "a.png.", "a.html", "a.ico", "a.emf"})
+        CHECK(embedded(n) == PreviewKind::None);
+    // links: never a network or refused location, even for a picture
+    CHECK(linked(R"(\\host\share\a.png)") == PreviewKind::None);
+    CHECK(linked("file://host/share/a.pdf") == PreviewKind::None);
+    CHECK(linked("https://example.com/a.png") == PreviewKind::None);
+    CHECK(linked("ms-msdt:a.png") == PreviewKind::None);
+    CHECK(linked(R"(C:\r\a.svg)") == PreviewKind::None);
 }
 
 TEST_CASE("Quotes: a book cannot choose the host a quote request goes to") {

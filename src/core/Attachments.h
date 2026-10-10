@@ -95,13 +95,18 @@ struct OpenDecision {
     std::string confirmType; // an Office document: confirm first, naming this type ("Word document")
 };
 // Which files the app hands to the shell: an allowlist (the denylist in isRiskyFileName can never
-// be complete). Viewable: pdf, png, jpg, jpeg, gif, bmp, tif, tiff, webp, heic, txt, csv. Office:
-// docx, xlsx, pptx, odt, ods, opened only after a confirmation naming the type. Everything else,
+// be complete). Viewable: pdf, png, jpg, jpeg, gif, bmp, tif, tiff, webp, heic, txt. Office: docx,
+// xlsx, pptx, odt, ods, and csv (a spreadsheet app opens it), only after a confirmation naming the type. Everything else,
 // including no extension, a name ending in a dot or space, and macro-enabled Office files, is
 // Blocked. Case-insensitive, on the last extension of the resolved path.
 enum class FileTypeClass { Viewable, Office, Blocked };
 FileTypeClass openableType(const std::string& path, std::string* label = nullptr);
 OpenDecision decideOpen(const Attachment& a);
+// How an attachment may be previewed. Only raster images decoded in the app and PDFs rendered by
+// Windows.Data.Pdf; never a shell thumbnail handler over book-supplied bytes. A link is previewed
+// only when it resolves to a local-drive file. Decided on the (resolved) name's last extension.
+enum class PreviewKind { None, Image, Pdf };
+PreviewKind previewKind(const Attachment& a);
 // Whether the user must confirm before the shell gets the target: a network file, a web or mail
 // link, or an Office document (confirmType). A Refuse is never approved at all.
 bool needsApproval(const OpenDecision& d);

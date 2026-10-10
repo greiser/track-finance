@@ -137,55 +137,6 @@ void CleanTempCopies() {
 
 namespace {
 
-// A Windows shell thumbnail (what Explorer shows), via IShellItemImageFactory.
-wxImage shellThumb(const wxString& path, int size) {
-    IShellItemImageFactory* f = nullptr;
-    if (FAILED(SHCreateItemFromParsingName(path.wc_str(), nullptr, IID_PPV_ARGS(&f))) || !f) return {};
-    HBITMAP hb = nullptr;
-    SIZE sz{size, size};
-    HRESULT hr = f->GetImage(sz, SIIGBF_BIGGERSIZEOK, &hb);
-    f->Release();
-    if (FAILED(hr) || !hb) return {};
-    BITMAP bm{};
-    GetObject(hb, sizeof bm, &bm);
-    int w = bm.bmWidth, h = bm.bmHeight;
-    wxImage img;
-    if (w > 0 && h > 0) {
-        BITMAPINFO bi{};
-        bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-        bi.bmiHeader.biWidth = w;
-        bi.bmiHeader.biHeight = -h;
-        bi.bmiHeader.biPlanes = 1;
-        bi.bmiHeader.biBitCount = 32;
-        bi.bmiHeader.biCompression = BI_RGB;
-        std::vector<unsigned char> px(static_cast<size_t>(w) * h * 4);
-        HDC dc = GetDC(nullptr);
-        GetDIBits(dc, hb, 0, h, px.data(), &bi, DIB_RGB_COLORS);
-        ReleaseDC(nullptr, dc);
-        bool anyAlpha = false;
-        for (size_t i = 3; i < px.size(); i += 4)
-            if (px[i]) { anyAlpha = true; break; }
-        img.Create(w, h, false);
-        img.InitAlpha();
-        unsigned char* rgb = img.GetData();
-        unsigned char* al = img.GetAlpha();
-        for (size_t i = 0, n = static_cast<size_t>(w) * h; i < n; ++i) {
-            unsigned char b = px[i * 4], g = px[i * 4 + 1], r = px[i * 4 + 2], a = anyAlpha ? px[i * 4 + 3] : 255;
-            if (anyAlpha && a > 0 && a < 255) {  // premultiplied
-                r = static_cast<unsigned char>(std::min(255, r * 255 / a));
-                g = static_cast<unsigned char>(std::min(255, g * 255 / a));
-                b = static_cast<unsigned char>(std::min(255, b * 255 / a));
-            }
-            rgb[i * 3] = r;
-            rgb[i * 3 + 1] = g;
-            rgb[i * 3 + 2] = b;
-            al[i] = a;
-        }
-    }
-    DeleteObject(hb);
-    return img;
-}
-
 wxImage decodeImage(const std::string& bytes) {
     if (bytes.empty()) return {};
     wxLogNull quiet;
@@ -270,10 +221,15 @@ Rendered Render(AppContext& ctx, const tf::Attachment& a, int page) {
         ~Done() { b.erase(k); }
     } done{busy, key};
     Rendered out;
-    if (a.isUrl()) return out;
+    // only raster images decoded here and PDFs via Windows.Data.Pdf; nothing from a book ever
+    // goes through a shell thumbnail handler; a link only when it is a local-drive file
+    const tf::PreviewKind kind = tf::previewKind(a);
+    if (kind == tf::PreviewKind::None) {
+        renders().put(key, out);  // a generic type icon
+        return out;
+    }
     std::string bytes;
     if (a.linked()) {
-        // previews read local-drive links only: a network path is never opened by itself
         const auto t = tf::resolveLink(a.link);
         if (t.place != tf::LinkPlace::LocalFile) return out;
         auto b = tf::linkBroken(a) ? std::nullopt : tf::readFileBytes(t.path);
@@ -282,22 +238,11 @@ Rendered Render(AppContext& ctx, const tf::Attachment& a, int page) {
     } else {
         bytes = tf::attachmentBytes(*ctx.ledger, a);
     }
-    std::string mime = tf::mimeFor(a.origName.empty() ? a.name : a.origName, bytes);
-    if (tf::isImageMime(mime) || tf::isImageMime(a.mime)) out.img = decodeImage(bytes);
-    if (!out.img.IsOk() && (mime == "application/pdf" || bytes.compare(0, 4, "%PDF") == 0)) {
+    if (kind == tf::PreviewKind::Image) out.img = decodeImage(bytes);
+    if (kind == tf::PreviewKind::Pdf && bytes.compare(0, 4, "%PDF") == 0) {
         auto p = pdfrender::render(bytes, 1400, page);
         out.pages = p.pageCount;
         if (!p.png.empty()) out.img = decodeImage(p.png);
-    }
-    // the shell's thumbnailers are not asked about programs, shortcuts (.lnk / .url can point
-    // their icon at a network share) or scripts
-    bool riskyName = tf::isRiskyFileName(a.linked() ? tf::resolveLink(a.link).path : tf::safeTempFileName(a.name, a.origName));
-    if (!out.img.IsOk() && !riskyName) {
-        wxString path = materialize(ctx, a);
-        if (!path.empty()) {
-            out.img = shellThumb(path, 768);
-            out.fromShell = out.img.IsOk();
-        }
     }
     renders().put(key, out);
     return out;

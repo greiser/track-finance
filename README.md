@@ -714,7 +714,8 @@ names are refused ("This kind of link is not opened from a book", with Copy link
 looked at by themselves (broken marks, previews); a network link shows "network location, not checked" and is read
 only when the user opens it, after a confirmation that shows the full target. **Open** (`decideOpen`) hands the shell
 only the resolved target, and only file types on an allowlist: PDF, pictures (png, jpg, gif, bmp, tif, webp, heic),
-txt and csv directly; Word, Excel, PowerPoint and OpenDocument files after a confirmation naming the type; everything
+txt directly; Word, Excel, PowerPoint, OpenDocument and CSV files (a spreadsheet app opens those) after a
+confirmation naming the type; everything
 else (programs, scripts, shortcuts, macro-enabled Office files, no extension, "invoice.pdf.exe") is not opened and offers
 Save as... or Show in folder. Web and mail links open after a confirmation. An embedded file opens as a read-only temp
 copy with a sanitized name, marked as downloaded from the internet (Zone.Identifier, ZoneId=3, so Office uses Protected
@@ -732,7 +733,7 @@ or pasted while typing a new transaction are attached when it is saved), the inv
 
 The **viewer** lists the transaction's attachments with thumbnails, type, size and where each is kept, and previews the
 selected one: images decoded in the app, PDF pages rendered by Windows (Windows.Data.Pdf, page up / down), other types
-through the Windows shell thumbnail; zoom (+ / -, Ctrl+wheel), fit (0), actual size (1), drag to pan. Open (Enter)
+nothing else (a type icon: no shell thumbnail handler ever reads a book's file); zoom (+ / -, Ctrl+wheel), fit (0), actual size (1), drag to pan. Open (Enter)
 starts the default app (an embedded file opens as a temp copy), Save as (Ctrl+S) writes a byte-identical copy, Replace,
 Rename (F2), Remove (Delete), the type picker; Insert / Ctrl+O adds files, Ctrl+V pastes, Ctrl+L links, files can be
 dropped anywhere on the card, and Ctrl+Z / Ctrl+Y undo and redo inside it. Every change is one undoable command;

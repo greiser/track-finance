@@ -303,11 +303,13 @@ FileTypeClass openableType(const std::string& path, std::string* label) {
     auto dot = b.find_last_of('.');
     if (dot == std::string::npos || dot == 0 || dot + 1 >= b.size()) return FileTypeClass::Blocked;
     std::string ext = lower(b.substr(dot + 1));
-    static const std::set<std::string> viewable = {"pdf", "png", "jpg", "jpeg", "gif", "bmp", "tif", "tiff", "webp", "heic", "txt", "csv"};
+    static const std::set<std::string> viewable = {"pdf", "png", "jpg", "jpeg", "gif", "bmp", "tif", "tiff", "webp", "heic", "txt"};
     if (viewable.count(ext)) return FileTypeClass::Viewable;
     static const std::map<std::string, std::string> office = {{"docx", "Word document"},          {"xlsx", "Excel workbook"},
                                                               {"pptx", "PowerPoint presentation"}, {"odt", "OpenDocument text"},
-                                                              {"ods", "OpenDocument spreadsheet"}};
+                                                              {"ods", "OpenDocument spreadsheet"},
+                                                              // a spreadsheet app opens it: formulas and DDE in the cells
+                                                              {"csv", "CSV file (it opens in your spreadsheet app)"}};
     auto it = office.find(ext);
     if (it != office.end()) {
         if (label) *label = it->second;
@@ -377,6 +379,28 @@ OpenDecision decideOpen(const Attachment& a) {
 #ifdef _MSC_VER
 #pragma warning(pop)
 #endif
+
+PreviewKind previewKind(const Attachment& a) {
+    std::string name;
+    if (a.linked()) {
+        LinkTarget t = resolveLink(a.link);
+        if (t.place != LinkPlace::LocalFile) return PreviewKind::None;
+        name = t.path;
+    } else {
+        std::string stored = baseName(a.name);
+        if (!stored.empty() && (stored.back() == '.' || stored.back() == ' ')) return PreviewKind::None;
+        name = safeTempFileName(a.name, a.origName);
+    }
+    std::string b = baseName(name);
+    if (b.empty() || b.back() == '.' || b.back() == ' ') return PreviewKind::None;
+    auto dot = b.find_last_of('.');
+    if (dot == std::string::npos || dot == 0) return PreviewKind::None;
+    std::string ext = lower(b.substr(dot + 1));
+    static const std::set<std::string> raster = {"png", "jpg", "jpeg", "gif", "bmp", "tif", "tiff", "webp"};
+    if (raster.count(ext)) return PreviewKind::Image;
+    if (ext == "pdf") return PreviewKind::Pdf;
+    return PreviewKind::None;
+}
 
 bool needsApproval(const OpenDecision& d) {
     if (!d.confirmType.empty()) return true;
