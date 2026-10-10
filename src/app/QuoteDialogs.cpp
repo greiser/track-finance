@@ -258,6 +258,8 @@ public:
         sh_->http = std::make_shared<HttpClient>();
         auto sh = sh_;
         auto jobsCopy = st_.jobs;
+        // replaces whatever the last run said (an error from before "Try again"), card or not
+        status(ctx, wxString::Format("Updating prices online: 1 of %d...", static_cast<int>(st_.jobs.size())));
         auto ep = tf::QuoteEndpoints::fromEnvironment();
         std::thread([sh, jobsCopy, ep] {
             tf::ProviderHealth health;
@@ -421,9 +423,10 @@ private:
             }
             tf::Money dv = st_.valueAfter - st_.valueBefore;
             if (dv.cents) s += ".  Holdings " + signedMoney(dv);
-            s += ".  Ctrl+Z undoes it.";
+            // only a run that wrote something can be undone
+            s += undoArmed_ ? wxString(".  Ctrl+Z undoes it.") : wxString(".  Nothing was changed.");
         }
-        if (st_.stopped) s = "Stopped. " + s;
+        if (st_.stopped) s = undoArmed_ || !err.empty() ? "Stopped. " + s : wxString("Price update stopped: nothing was changed.");
         status(*ctx_, s);
         Notify();
         // the dimmed app behind the card is a picture taken when it opened: retake it so the
@@ -491,7 +494,7 @@ public:
         if (s.undone) return "Update undone: prices are as they were";
         int ok = s.Updated(), bad = s.Failed();
         if (s.Checked() == 0 && bad > 0) return "Prices not updated";
-        if (s.stopped) return wxString::Format("Stopped: %d of %d prices updated", ok, n);
+        if (s.stopped) return ok ? wxString::Format("Stopped: %d of %d prices updated", ok, n) : wxString("Stopped: nothing was changed");
         if (ok == 0) return bad ? wxString("No prices changed") : wxString("Every price was already up to date");
         return wxString::Format(ok == 1 && n == 1 ? "%d of %d price updated" : "%d of %d prices updated", ok, n);
     }
@@ -1063,7 +1066,7 @@ private:
         bool run = s.running;
         stop_->Show(run);
         hide_->Show(run);
-        undo_->Show(!run && (fixed_ ? s.applied : Runner::Get().CanUndo()));
+        undo_->Show(!run && (fixed_ ? s.applied && s.Updated() > 0 : Runner::Get().CanUndo()));
         bool anyTransport = false;
         for (auto& o : s.outcomes)
             if (transportError(o.error)) anyTransport = true;
