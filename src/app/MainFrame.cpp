@@ -465,13 +465,13 @@ void MainFrame::BuildMenu() {
         if (!ctx_.cmds->canUndo()) return;
         wxString lbl = theme::u8(ctx_.cmds->undoLabel());
         ctx_.cmds->undo();
-        SetStatusText(wxString::Format(L"Undid â€œ%sâ€.  Ctrl+Y redoes it.", lbl), 0);
+        SetStatusText(wxString::Format(L"Undid “%s”.  Ctrl+Y redoes it.", lbl), 0);
     }, wxID_UNDO);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) {
         if (!ctx_.cmds->canRedo()) return;
         wxString lbl = theme::u8(ctx_.cmds->redoLabel());
         ctx_.cmds->redo();
-        SetStatusText(wxString::Format(L"Redid â€œ%sâ€.  Ctrl+Z undoes it.", lbl), 0);
+        SetStatusText(wxString::Format(L"Redid “%s”.  Ctrl+Z undoes it.", lbl), 0);
     }, wxID_REDO);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) {
         e.Enable(ctx_.cmds->canUndo());
@@ -798,16 +798,30 @@ void MainFrame::RunSchedulesOnOpen() {
     // Keys or clicks that arrive before the deferred call runs mean the user is already busy: the
     // due panel then stays closed (the status bar and the Bills & income badge say what is due)
     // instead of grabbing the keyboard mid-typing.
+    // The filter is registered only while it is owned: the deleter (run when the deferred call
+    // finishes, or when it is dropped unrun because the frame goes away) unregisters it, and
+    // Stop() unregisters it as soon as the panel decision is made.
     struct InputWatch : wxEventFilter {
-        bool seen = false;
+        bool seen = false, active = false;
+        void Start() {
+            wxEvtHandler::AddFilter(this);
+            active = true;
+        }
+        void Stop() {
+            if (active) wxEvtHandler::RemoveFilter(this);
+            active = false;
+        }
         int FilterEvent(wxEvent& e) override {
             auto t = e.GetEventType();
             if (t == wxEVT_KEY_DOWN || t == wxEVT_CHAR_HOOK || t == wxEVT_LEFT_DOWN || t == wxEVT_RIGHT_DOWN || t == wxEVT_MOUSEWHEEL) seen = true;
             return Event_Skip;
         }
     };
-    auto watch = std::make_shared<InputWatch>();
-    wxEvtHandler::AddFilter(watch.get());
+    std::shared_ptr<InputWatch> watch(new InputWatch, [](InputWatch* w) {
+        w->Stop();
+        delete w;
+    });
+    watch->Start();
     CallAfter([this, watch] {
         // asked right before the panel would open, after the auto entries ran: input already
         // dispatched, or still waiting in the queue (typed while the book was being read)
@@ -815,10 +829,17 @@ void MainFrame::RunSchedulesOnOpen() {
             MSG m;
             bool queued = ::PeekMessage(&m, nullptr, WM_KEYFIRST, WM_KEYLAST, PM_NOREMOVE) ||
                           ::PeekMessage(&m, nullptr, WM_LBUTTONDOWN, WM_MBUTTONDBLCLK, PM_NOREMOVE);
-            return watch->seen || queued || ::GetForegroundWindow() != static_cast<HWND>(GetHWND());
+            bool b = watch->seen || queued || ::GetForegroundWindow() != static_cast<HWND>(GetHWND());
+            watch->Stop();  // decided: not needed while the panel is open
+            return b;
         };
-        schedui::RunOnOpen(this, ctx_, busy);
-        wxEvtHandler::RemoveFilter(watch.get());
+        try {
+            schedui::RunOnOpen(this, ctx_, busy);
+        } catch (...) {
+            watch->Stop();
+            throw;
+        }
+        watch->Stop();
         // prices online in the background when the book asks for it (off by default)
         quoteui::UpdateOnOpen(this, ctx_);
     });
