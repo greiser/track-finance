@@ -647,8 +647,8 @@ void SplitEditor::Commit() {
     for (auto& x : drafts) (x.split.amount.cents > 0 ? dr : cr) += x.split.amount.abs();
     if (dr != cr) {
         Recalc();
-        return Fail("Not saved: debits " + theme::money(dr) + " and credits " + theme::money(cr) + " differ by " + theme::money((dr - cr).abs()) +
-                        ". Change an amount, or choose an account in Balance to.",
+        return Fail("Not saved: debits " + theme::money(dr) + ", credits " + theme::money(cr) + ", off by " + theme::money((dr - cr).abs()) +
+                        ". Change an amount or use Balance to.",
                     balanceTo_);
     }
     bool touchesSelf = false;
@@ -865,7 +865,10 @@ void SplitEditor::OnPaint(wxPaintEvent&) {
     int filled = 0;
     for (auto& l : lines_)
         if (!l.acct->IsEmpty() || !l.credit->IsEmpty() || !l.debit->IsEmpty()) ++filled;
-    dc.DrawText(wxString::Format(filled == 1 ? L"  \x00B7  %d line" : L"  \x00B7  %d lines", filled), tx, ty);
+    // up to the memo box, never under it (narrow windows)
+    int roomLines = FieldRect(0, RegisterColumns::Memo).x - 8 - tx;
+    if (roomLines > 12)
+        theme::drawTextEllipsized(dc, wxString::Format(filled == 1 ? L"  \x00B7  %d line" : L"  \x00B7  %d lines", filled), tx, ty, roomLines);
     tf::Money self;
     for (auto& l : lines_)
         if (Resolve(l.acct->GetValue()) == view_->AccountId()) self += LineAmount(l);
@@ -912,35 +915,58 @@ void SplitEditor::OnPaint(wxPaintEvent&) {
             dc.SetTextForeground(c.textFaint);
         }
     }
-    // footer, first row: the balance state and the column totals under the amounts
+    // footer, first row: the balance state and the column totals under the amounts. The message
+    // gets the room left of the grey "totals" label, wrapped onto two lines when it needs them,
+    // so it never runs under the label or into the totals (1440 and narrower windows alike).
     tf::Money diff = debits_ - credits_;
-    int sx = cols.x[RegisterColumns::Category] + 12;
+    int sx = FieldRect(1, -1).x + 4;  // under the account boxes: the widest room left of "totals"
+    dc.SetFont(theme::font(Font::Small));
+    int lw = dc.GetTextExtent("totals").x;
+    int totalsX = cols.x[RegisterColumns::Out] - lw - 2;
+    dc.DrawText("totals", totalsX, fy + (kRowH - dc.GetCharHeight()) / 2);
     dc.SetFont(theme::font(Font::SmallBold));
-    int r1 = fy + (kRowH - dc.GetCharHeight()) / 2;
-    int limit = cols.x[RegisterColumns::Out] - 12 - sx;
+    int limit = std::max(40, totalsX - 14 - sx);
+    auto drawMessage = [&](const wxString& msg) {
+        // greedy word wrap into at most two lines; the second is ellipsized
+        int lh = dc.GetCharHeight();
+        wxString first, rest = msg;
+        if (dc.GetTextExtent(msg).x > limit) {
+            wxString cur;
+            size_t i = 0;
+            wxArrayString words = wxSplit(msg, ' ', 0);
+            for (; i < words.size(); ++i) {
+                wxString t = cur.empty() ? words[i] : cur + " " + words[i];
+                if (dc.GetTextExtent(t).x > limit && !cur.empty()) break;
+                cur = t;
+            }
+            first = cur;
+            rest.clear();
+            for (; i < words.size(); ++i) rest += (rest.empty() ? "" : " ") + words[i];
+        }
+        if (first.empty()) {
+            theme::drawTextEllipsized(dc, msg, sx, fy + (kRowH - lh) / 2, limit);
+            return;
+        }
+        int top = fy + (kRowH - 2 * lh - 1) / 2;
+        theme::drawTextEllipsized(dc, first, sx, top, limit);
+        theme::drawTextEllipsized(dc, rest, sx, top + lh + 1, limit);
+    };
     if (!error_.empty()) {
         dc.SetTextForeground(c.negative);
-        theme::drawTextEllipsized(dc, error_, sx, r1, limit + cols.w[RegisterColumns::Memo] / 3);
+        drawMessage(error_);
     } else if (diff.isZero()) {
         dc.SetTextForeground(debits_.isZero() ? c.textMuted : c.positive);
-        dc.DrawText(debits_.isZero() ? wxString("Each line: an account and a credit or a debit")
-                                     : wxString(L"\x2713  Balanced: debits = credits"),
-                    sx, r1);
+        drawMessage(debits_.isZero() ? wxString("Each line: an account and a credit or a debit") : wxString(L"\x2713  Balanced: debits = credits"));
     } else {
         dc.SetTextForeground(c.negative);
-        wxString msg = wxString(L"Off by ") + theme::money(diff.abs()) + (diff.cents > 0 ? ": needs a credit" : ": needs a debit") +
-                       wxString(L"  \x00B7  saving is refused until it balances");
-        theme::drawTextEllipsized(dc, msg, sx, r1, limit);
+        drawMessage(wxString(L"Off by ") + theme::money(diff.abs()) + (diff.cents > 0 ? ": needs a credit" : ": needs a debit") +
+                    wxString(L"  \x00B7  saving is refused until it balances"));
     }
     dc.SetFont(theme::font(Font::NumericBold));
     int r1n = fy + (kRowH - dc.GetCharHeight()) / 2;
     dc.SetTextForeground(diff.isZero() ? c.textMuted : c.negative);
     theme::drawTextRight(dc, theme::money(credits_), cols.x[RegisterColumns::Out] + cols.w[RegisterColumns::Out] - 12, r1n);
     theme::drawTextRight(dc, theme::money(debits_), cols.x[RegisterColumns::In] + cols.w[RegisterColumns::In] - 12, r1n);
-    dc.SetFont(theme::font(Font::Small));
-    dc.SetTextForeground(c.textFaint);
-    int lw = dc.GetTextExtent("totals").x;
-    dc.DrawText("totals", cols.x[RegisterColumns::Out] - lw - 2, fy + (kRowH - dc.GetCharHeight()) / 2);
     // second row: the keys, between Add line and the buttons
     dc.SetFont(theme::font(Font::Small));
     dc.SetTextForeground(c.textFaint);
