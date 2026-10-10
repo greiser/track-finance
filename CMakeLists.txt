@@ -39,6 +39,7 @@ add_library(ledger_core STATIC
   src/core/Money.cpp
   src/core/Date.cpp
   src/core/Db.cpp
+  src/core/BookSchema.cpp
   src/core/Ledger.cpp
   src/core/Budget.cpp
   src/core/Budgets.cpp

@@ -7,7 +7,9 @@
 
 #include <sqlite3.h>
 
+#include "BookSchema.h"
 #include "Db.h"
+#include "Fixture.h"
 #include "Ledger.h"
 
 using namespace tf;
@@ -38,41 +40,78 @@ int count(Db& db, const std::string& sql) {
 }
 }  // namespace
 
-TEST_CASE("Crafted book: triggers planted in the file never run") {
-    auto path = freshBook("trigger");
-    { Ledger l(path); }  // a normal book
-    // someone edits the file: every write the app makes is meant to fire a trigger
-    craft(path,
-          "CREATE TABLE pwned(n INTEGER);"
-          "CREATE TRIGGER t_meta AFTER INSERT ON meta BEGIN INSERT INTO pwned VALUES(1); END;"
-          "CREATE TRIGGER t_meta_u AFTER UPDATE ON meta BEGIN INSERT INTO pwned VALUES(2); END;"
-          "CREATE TRIGGER t_txn AFTER INSERT ON transactions BEGIN DELETE FROM accounts; END;");
-    {
-        Ledger l(path);  // opening writes (schema, budgets, meta)
-        l.setMeta("probe", "1");
-        l.setMeta("probe", "2");
-        Id chk = l.ensureAccount("Assets:Checking", AccountType::Asset);
-        Id cat = l.ensureAccount("Expenses:Food", AccountType::Expense);
-        Transaction t;
-        t.date = Date(20260105);
-        t.payee = "Grocer";
-        t.splits = {{0, 0, chk, Money(-500)}, {0, 0, cat, Money(500)}};
-        Id id = l.addTransaction(t);
-        CHECK(count(l.db(), "SELECT COUNT(*) FROM pwned") == 0);
-        CHECK(l.account(chk) != nullptr);
-        // the app's own foreign-key cascade still works with triggers off
-        l.deleteTransaction(id);
-        CHECK(count(l.db(), "SELECT COUNT(*) FROM splits WHERE txn_id=" + std::to_string(id)) == 0);
+// Each crafted change on its own, applied to a normal book: the book is refused before the app
+// reads or writes anything, and the file is left exactly as it was.
+TEST_CASE("Crafted book: objects the app did not create are refused") {
+    struct Case {
+        const char* what;
+        const char* sql;
+    };
+    const Case cases[] = {
+        {"trigger", "CREATE TRIGGER t_meta AFTER INSERT ON meta BEGIN DELETE FROM accounts; END;"},
+        {"view", "CREATE VIEW v_all AS WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c) SELECT x FROM c;"},
+        {"cascading foreign key",
+         "DROP TABLE budget_category; CREATE TABLE budget_category(account_id INTEGER PRIMARY KEY REFERENCES accounts(id) "
+         "ON DELETE CASCADE, carry_negative INTEGER NOT NULL DEFAULT 0);"},
+        {"set-null foreign key on update",
+         "DROP TABLE budget_category; CREATE TABLE budget_category(account_id INTEGER PRIMARY KEY REFERENCES accounts(id) "
+         "ON UPDATE SET NULL, carry_negative INTEGER NOT NULL DEFAULT 0);"},
+        {"index expression under the app's index name", "DROP INDEX tx_date; CREATE INDEX tx_date ON transactions(abs(date));"},
+        {"unknown index", "CREATE INDEX evil ON transactions(abs(date)) WHERE date > 0;"},
+        {"CHECK constraint",
+         "DROP TABLE budget_category; CREATE TABLE budget_category(account_id INTEGER PRIMARY KEY REFERENCES accounts(id), "
+         "carry_negative INTEGER NOT NULL DEFAULT 0 CHECK(carry_negative < 2));"},
+        {"default expression",
+         "DROP TABLE budget_category; CREATE TABLE budget_category(account_id INTEGER PRIMARY KEY REFERENCES accounts(id), "
+         "carry_negative INTEGER NOT NULL DEFAULT (random()));"},
+        {"generated column",
+         "DROP TABLE budget_category; CREATE TABLE budget_category(account_id INTEGER PRIMARY KEY REFERENCES accounts(id), "
+         "carry_negative INTEGER NOT NULL DEFAULT 0, g INTEGER AS (account_id * 2));"},
+        {"extra column", "ALTER TABLE meta ADD COLUMN extra TEXT;"},
+        {"unknown table", "CREATE TABLE pwned(n INTEGER);"},
+    };
+    for (auto& c : cases) {
+        INFO(c.what);
+        auto path = freshBook("crafted");
+        { Ledger l(path); }
+        craft(path, c.sql);
+        auto size = std::filesystem::file_size(path);
+        CHECK_THROWS_AS(Ledger(path), UntrustedBookError);
+        {
+            Db raw(path);
+            CHECK_FALSE(bookSchemaProblem(raw).empty());
+        }
+        CHECK(std::filesystem::file_size(path) == size);
     }
 }
 
-TEST_CASE("Crafted book: views, extensions and schema writes are refused") {
-    auto path = freshBook("view");
+TEST_CASE("Crafted book: the refusal says what was found") {
+    auto path = freshBook("message");
     { Ledger l(path); }
-    craft(path, "CREATE VIEW v_all AS WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c) SELECT x FROM c");
+    craft(path, "CREATE TRIGGER t_meta AFTER INSERT ON meta BEGIN DELETE FROM accounts; END;");
+    try {
+        Ledger l(path);
+        FAIL("opened");
+    } catch (const UntrustedBookError& e) {
+        std::string m = e.what();
+        CHECK(m.find("did not create") != std::string::npos);
+        CHECK(m.find("trigger \"t_meta\"") != std::string::npos);
+    }
+}
+
+TEST_CASE("Crafted book: a refused book never loads into memory either (screenshots)") {
+    auto path = freshBook("restore");
+    { Ledger l(path); }
+    craft(path, "CREATE VIEW v AS SELECT 1;");
+    Ledger mem(":memory:");
+    Db src(path);
+    mem.db().restoreFrom(src);
+    CHECK_THROWS_AS(mem.upgradeAndReload(), UntrustedBookError);
+}
+
+TEST_CASE("Books: connections run with untrusted-schema protections") {
+    auto path = freshBook("config");
     Ledger l(path);
-    // a view in the file does not resolve: a query naming it fails instead of running it
-    CHECK_THROWS_AS(l.db().prepare("SELECT x FROM v_all LIMIT 1"), DbError);
     // no extension can be loaded from SQL
     CHECK_THROWS(l.db().exec("SELECT load_extension('evil.dll')"));
     // the schema cannot be rewritten through writable_schema (defensive mode)
@@ -83,4 +122,73 @@ TEST_CASE("Crafted book: views, extensions and schema writes are refused") {
     CHECK(on == 0);
     sqlite3_db_config(l.db().handle(), SQLITE_DBCONFIG_DEFENSIVE, -1, &on);
     CHECK(on == 1);
+    sqlite3_db_config(l.db().handle(), SQLITE_DBCONFIG_ENABLE_TRIGGER, -1, &on);
+    CHECK(on == 0);
+    // the app's own foreign-key cascade works with triggers off
+    Id chk = l.ensureAccount("Assets:Checking", AccountType::Asset);
+    Id cat = l.ensureAccount("Expenses:Food", AccountType::Expense);
+    Transaction t;
+    t.date = Date(20260105);
+    t.payee = "Grocer";
+    t.splits = {{0, 0, chk, Money(-500)}, {0, 0, cat, Money(500)}};
+    Id id = l.addTransaction(t);
+    l.deleteTransaction(id);
+    CHECK(count(l.db(), "SELECT COUNT(*) FROM splits WHERE txn_id=" + std::to_string(id)) == 0);
+}
+
+namespace {
+// What a book holds, read with plain SQL (no app code): it must not change by being opened.
+struct Digest {
+    int64_t txns = 0, splits = 0, splitSum = 0, splitAbs = 0, accounts = 0, budgetCells = 0, budgetSum = 0;
+    bool operator==(const Digest&) const = default;
+};
+Digest digest(Db& db) {
+    Digest d;
+    auto one = [&](const char* sql) {
+        auto st = db.prepare(sql);
+        return st.step() ? st.i64(0) : -1;
+    };
+    d.txns = one("SELECT COUNT(*) FROM transactions");
+    d.splits = one("SELECT COUNT(*) FROM splits");
+    d.splitSum = one("SELECT COALESCE(SUM(amount * (account_id % 97)),0) FROM splits");
+    d.splitAbs = one("SELECT COALESCE(SUM(abs(amount)),0) FROM splits");
+    d.accounts = one("SELECT COUNT(*) FROM accounts");
+    d.budgetCells = one("SELECT COUNT(*) FROM budget");
+    d.budgetSum = one("SELECT COALESCE(SUM(assigned * (month % 13)),0) FROM budget");
+    return d;
+}
+}  // namespace
+
+TEST_CASE("Books made by every earlier version still open, their data unchanged") {
+    const char* versions[] = {"28525e3", "d9d7ae1", "beaff0c", "f55ed6d_1", "2dbeff0_1"};
+    for (auto v : versions) {
+        INFO(v);
+        auto path = freshBook(std::string("old_") + v);
+        std::filesystem::copy_file(std::string(TF_TEST_DATA_DIR) + "/old_books/book_" + v + ".tfdb", path);
+        Digest before;
+        {
+            Db raw(path);
+            CHECK(bookSchemaProblem(raw).empty());
+            before = digest(raw);
+        }
+        CHECK(before.txns > 400);
+        {
+            Ledger l(path);  // migrates
+            CHECK(l.transactionCount() == before.txns);
+        }
+        {
+            Ledger l(path);  // and opens again once migrated
+            CHECK(digest(l.db()) == before);
+            CHECK(bookSchemaProblem(l.db()).empty());
+        }
+    }
+}
+
+TEST_CASE("Books: the current fixture passes the schema check") {
+    auto path = freshBook("fixture");
+    buildFixture(path, TF_DATA_DIR);
+    Db raw(path);
+    CHECK(bookSchemaProblem(raw) == "");
+    raw.exec("ANALYZE");  // SQLite's own statistics tables are allowed
+    CHECK(bookSchemaProblem(raw) == "");
 }

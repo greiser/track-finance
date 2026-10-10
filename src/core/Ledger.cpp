@@ -1,5 +1,7 @@
 #include "Ledger.h"
 
+#include "BookSchema.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
@@ -77,6 +79,7 @@ const char* Ledger::rootName(AccountType t) {
 }
 
 Ledger::Ledger(const std::string& path) : path_(path), db_(path) {
+    checkBookSchema(db_);  // before the first read or write: an edited book is refused (BookSchema.h)
     db_.exec("PRAGMA journal_mode=WAL");
     db_.exec("PRAGMA synchronous=NORMAL");
     createSchema();
@@ -452,6 +455,7 @@ void Ledger::setActiveBudget(Id id) {
 }
 
 void Ledger::upgradeAndReload() {
+    checkBookSchema(db_);  // the restored book is untrusted too
     createSchema();
     reload();
 }
