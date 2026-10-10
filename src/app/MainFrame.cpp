@@ -231,7 +231,7 @@ void MainFrame::BuildMenu() {
     file->Append(ID_RECONCILE, "&Reconcile Account...\tCtrl+R");
     file->AppendSeparator();
     file->Append(ID_EXPORT, "&Export...\tCtrl+E");
-    file->Append(ID_EXPORT_PDF, "Export as P&DF...\tCtrl+Shift+E");
+    file->Append(ID_EXPORT_PDF, "Export as P&DF...\tCtrl+Alt+P");
     file->Append(ID_EXPORT_QIF, "Export Book to &QIF...");
     file->Append(ID_EXPORT_CSV_ALL, "Export All &Transactions to CSV...");
     file->Append(ID_EXPORT_ACCOUNTS, "Export Account &List to CSV...");
@@ -274,7 +274,7 @@ void MainFrame::BuildMenu() {
     tools->Append(ID_CAT_LIST, "&Category List\tCtrl+Shift+C");
     tools->Append(ID_CAT_NEW, "&New Category...\tCtrl+Shift+G");
     tools->Append(ID_TAX_SUMMARY, "&Tax Summary...\tCtrl+Shift+T");
-    tools->Append(ID_ATTACH_LIST, "&Attachments\tCtrl+Shift+L");
+    tools->Append(ID_ATTACH_LIST, "&Attachments\tCtrl+8");
     tools->Append(ID_GENERAL_JOURNAL, "General &Journal\tCtrl+J");
     tools->AppendSeparator();
     tools->Append(ID_SCHED_LIST, "&Scheduled Transactions (Bills && Income)");
@@ -362,7 +362,8 @@ void MainFrame::BuildMenu() {
         bool has = viewDoc(d);
         exportui::ExportDoc(this, ctx_, has ? &d : nullptr, has ? exportui::Target::ViewCsv : exportui::Target::BookQif);
     }, ID_EXPORT);
-    // straight to the PDF target with the path filled in: Ctrl+Shift+E, Enter
+    // straight to the PDF target with the path filled in: Ctrl+Alt+P, Enter (not Ctrl+Shift+E:
+    // GPU overlays such as AMD Software take Ctrl+Shift+letter hotkeys system-wide)
     Bind(wxEVT_MENU, [this, viewDoc](wxCommandEvent&) {
         tf::TableDoc d;
         if (viewDoc(d)) exportui::ExportDoc(this, ctx_, &d, exportui::Target::ViewPdf);

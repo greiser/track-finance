@@ -1,0 +1,218 @@
+// Links stored in a book are untrusted (books are shared): what "Open" may do with them.
+#include <catch2/catch_test_macros.hpp>
+
+#include <string>
+
+#include "Attachments.h"
+#include "Quotes.h"
+
+using namespace tf;
+
+namespace {
+OpenDecision openLink(const std::string& link) {
+    Attachment a;
+    a.blobId = kNoId;
+    a.link = link;
+    a.name = baseName(link);
+    return decideOpen(a);
+}
+OpenDecision openEmbedded(const std::string& name, const std::string& orig = "") {
+    Attachment a;
+    a.blobId = 7;
+    a.name = name;
+    a.origName = orig;
+    return decideOpen(a);
+}
+void checkRefused(const std::string& link, RefuseReason why) {
+    INFO(link);
+    auto d = openLink(link);
+    CHECK(d.action == OpenAction::Refuse);
+    CHECK(d.reason == why);
+    CHECK(d.target.empty());
+}
+}  // namespace
+
+TEST_CASE("decideOpen: local, network, web, mail and embedded targets") {
+    auto d = openLink("file:///C:/Receipts/a%20b.pdf");
+    CHECK(d.action == OpenAction::OpenLocalFile);
+    CHECK(d.target == R"(C:\Receipts\a b.pdf)");
+    d = openLink("C:/Receipts/a.pdf");
+    CHECK(d.action == OpenAction::OpenLocalFile);
+    CHECK(d.target == R"(C:\Receipts\a.pdf)");
+    d = openLink("file://localhost/C:/a.pdf");
+    CHECK(d.action == OpenAction::OpenLocalFile);
+    CHECK(d.target == R"(C:\a.pdf)");
+
+    d = openLink("file://host/share/a.pdf");
+    CHECK(d.action == OpenAction::ConfirmNetworkFile);
+    CHECK(d.target == R"(\\host\share\a.pdf)");
+    d = openLink("//host/share/a.pdf");
+    CHECK(d.action == OpenAction::ConfirmNetworkFile);
+    CHECK(d.target == R"(\\host\share\a.pdf)");
+    d = openLink(R"(\\host\share\a.pdf)");
+    CHECK(d.action == OpenAction::ConfirmNetworkFile);
+    CHECK(d.target == R"(\\host\share\a.pdf)");
+    d = openLink(R"(file:\\host\share\a.pdf)");
+    CHECK(d.action == OpenAction::ConfirmNetworkFile);
+    CHECK(d.target == R"(\\host\share\a.pdf)");
+
+    d = openLink("  https://example.com/r.pdf \t");
+    CHECK(d.action == OpenAction::ConfirmWebUrl);
+    CHECK(d.target == "https://example.com/r.pdf");
+    d = openLink("HTTP://example.com/x");
+    CHECK(d.action == OpenAction::ConfirmWebUrl);
+    CHECK(d.target == "HTTP://example.com/x");
+    d = openLink("mailto:billing@example.com");
+    CHECK(d.action == OpenAction::ConfirmMail);
+    CHECK(d.target == "mailto:billing@example.com");
+
+    d = openEmbedded("receipt", "scan.PDF");
+    CHECK(d.action == OpenAction::OpenEmbeddedTemp);
+    CHECK(d.target == "receipt.PDF");
+    d = openEmbedded(R"(..\..\Startup\x.pdf)");
+    CHECK(d.action == OpenAction::OpenEmbeddedTemp);
+    CHECK(d.target == "x.pdf");
+    d = openEmbedded("CON.pdf");
+    CHECK(d.action == OpenAction::OpenEmbeddedTemp);
+    CHECK(d.target == "_CON.pdf");
+}
+
+TEST_CASE("decideOpen: programs and scripts are never opened") {
+    auto d = openLink("FILE:/C:/x.exe");
+    CHECK(d.action == OpenAction::Refuse);
+    CHECK(d.reason == RefuseReason::Program);
+    CHECK(d.target.empty());
+    CHECK(d.folderPath == R"(C:\x.exe)");  // offered in its folder, nothing else
+    for (const char* l : {"file:///c|/x.exe", "file:///C:/x%2Eexe", "file:///C:/x.ex%65", R"(C:\a\run.bat)", R"(file:\\host\share\x.exe)",
+                          R"(\\host\share\x.cmd)", R"(C:\a\noextension)", "file:///C:/a/b.ps1", R"(C:\a\link.lnk)", R"(C:\a\x.url)",
+                          R"(C:\a\x.hta)", R"(C:\a\x.msi)", R"(C:\a\x.js)"})
+        checkRefused(l, RefuseReason::Program);
+    // a network program: not even offered in its folder
+    CHECK(openLink(R"(\\host\share\x.exe)").folderPath.empty());
+
+    d = openEmbedded("invoice.pdf.exe");
+    CHECK(d.action == OpenAction::Refuse);
+    CHECK(d.reason == RefuseReason::Program);
+    CHECK(d.target.empty());
+    CHECK(openEmbedded("shortcut.lnk").action == OpenAction::Refuse);
+    CHECK(openEmbedded("x", "y.scr").action == OpenAction::Refuse);
+    CHECK(openEmbedded("noext").action == OpenAction::Refuse);
+}
+
+TEST_CASE("decideOpen: dangerous schemes, odd spellings and tricks are refused") {
+    for (const char* l : {"ms-msdt:/id PCWDiagnostic /skip force", "Ms-MsDt:/id x", "search-ms:query=x&crumb=location:\\\\evil\\share",
+                          "search:query=x", "ms-officecmd:{}", "shell:startup", "SHELL:Startup", "javascript:alert(1)", "vbscript:x",
+                          "ms-appinstaller:?source=https://evil/x.appx", "ms-settings:privacy", "ftp://h/x.pdf", "data:text/html,x",
+                          "hcp://x", "mk:@MSITStore:x.chm"})
+        checkRefused(l, RefuseReason::LinkKind);
+    for (const char* l : {"%66ile:///C:/x.pdf", "%6a%61vascript:alert(1)", "http:example.com", "http:///example.com", "file:relative.pdf",
+                          "file:", "file://", "receipts/a.pdf", ""})
+        checkRefused(l, RefuseReason::LinkKind);
+    checkRefused("https://" + std::string(5000, 'a') + ".com", RefuseReason::LinkKind);
+    checkRefused(std::string("https://exa") + char(1) + "mple.com", RefuseReason::LinkKind);
+}
+
+TEST_CASE("Path validation: encodings, ADS, trailing dots, short names, reserved characters") {
+    // double encoding, encoded separators and colons, control characters after decoding
+    for (const char* l : {"file:///C:/x%252Epdf", "file:///C:/d%2Fx.pdf", "file:///C:/d%5Cx.pdf", "file:///C:/a.pdf%3Aevil.exe",
+                          "file:///C:/x%00.pdf", "file:///C:/x.pdf%0d", "file:///C:/x%zz.pdf"})
+        checkRefused(l, RefuseReason::LinkKind);
+    // trailing dots or spaces, alternate data streams, 8.3 short names, device paths
+    // (outer whitespace is trimmed as a whole, so "C:\x.pdf " is C:\x.pdf; an encoded one stays)
+    for (const char* l : {R"(C:\x.pdf.)", R"(C:\x.pdf. )", "file:///C:/x.exe%20", "file:///C:/x.pdf%20%20", R"(C:\r\a.pdf:evil.exe)", R"(\\host\share\a.pdf:x)",
+                          R"(C:\r\INVOIC~1.PDF)", R"(\\?\C:\x.pdf)", R"(\\.\C:\x.pdf)", R"(\\?\UNC\host\share\x.pdf)"})
+        checkRefused(l, RefuseReason::LinkKind);
+    // characters no Windows file name may hold (a quote could break out of a command line)
+    for (const char* l : {R"(C:\a\x".pdf)", R"(C:\a\x" /root,C:\Windows.pdf)", R"(C:\a\<x>.pdf)", R"(C:\a\x|y.pdf)", R"(C:\a\x*.pdf)",
+                          R"(C:\a\x?.pdf)", "file:///C:/a/x%22.pdf", R"(\\host\share\x".pdf)"})
+        checkRefused(l, RefuseReason::LinkKind);
+    // a short-name folder is fine: only the last part could hide an extension
+    CHECK(openLink(R"(C:\PROGRA~1\a.pdf)").action == OpenAction::OpenLocalFile);
+    CHECK(isLocalDrivePath(R"(C:\x)"));
+    CHECK_FALSE(isLocalDrivePath(R"(\\host\share)"));
+    CHECK_FALSE(isLocalDrivePath(R"(\\?\UNC\host\share)"));
+    CHECK_FALSE(isLocalDrivePath("//host/share"));
+    CHECK_FALSE(isLocalDrivePath("https://example.com/x"));
+}
+
+TEST_CASE("decideOpen: an allowlist of file types, Office documents confirmed by name") {
+    for (const char* ext : {"pdf", "png", "jpg", "jpeg", "gif", "bmp", "tif", "tiff", "webp", "heic", "txt", "csv", "PDF", "Jpg"}) {
+        INFO(ext);
+        auto d = openLink(std::string(R"(C:\r\a.)") + ext);
+        CHECK(d.action == OpenAction::OpenLocalFile);
+        CHECK(d.target == std::string(R"(C:\r\a.)") + ext);
+        CHECK(d.confirmType.empty());
+        auto e = openEmbedded(std::string("a.") + ext);
+        CHECK(e.action == OpenAction::OpenEmbeddedTemp);
+        CHECK(e.target == std::string("a.") + ext);
+    }
+    auto d = openLink(R"(C:\r\letter.docx)");
+    CHECK(d.action == OpenAction::OpenLocalFile);
+    CHECK(d.confirmType == "Word document");
+    CHECK(openEmbedded("book.XLSX").confirmType == "Excel workbook");
+    CHECK(openLink(R"(C:\r\a.pptx)").confirmType == "PowerPoint presentation");
+    CHECK(openLink(R"(C:\r\a.odt)").confirmType == "OpenDocument text");
+    CHECK(openLink(R"(\\host\s\a.ods)").action == OpenAction::ConfirmNetworkFile);
+    CHECK(openLink(R"(\\host\s\a.ods)").confirmType == "OpenDocument spreadsheet");
+
+    // not on the list: refused, local ones shown in their folder
+    for (const char* n : {"x.exe", "x.pyz", "x.rdp", "x.theme", "x.mht", "x.docm", "x.xlsm", "x.pptm", "x.msu", "x.appinstaller",
+                          "invoice.pdf.exe", "noext", "x.html", "x.svg", "x.zip"}) {
+        INFO(n);
+        auto r = openLink(std::string(R"(C:\r\)") + n);
+        CHECK(r.action == OpenAction::Refuse);
+        CHECK(r.target.empty());
+        CHECK(r.folderPath == std::string(R"(C:\r\)") + n);
+        CHECK((r.reason == RefuseReason::Program || r.reason == RefuseReason::FileType));
+        auto e = openEmbedded(n);
+        CHECK(e.action == OpenAction::Refuse);
+        CHECK(e.target.empty());
+    }
+    CHECK(openLink(R"(C:\r\x.pyz)").reason == RefuseReason::FileType);
+    CHECK(openLink(R"(C:\r\x.exe)").reason == RefuseReason::Program);
+    // a trailing dot does not make "x.PDF." a PDF
+    CHECK(openLink(R"(C:\r\x.PDF.)").action == OpenAction::Refuse);
+    CHECK(openEmbedded("x.PDF.").action == OpenAction::Refuse);
+    CHECK(openEmbedded("x.pdf ").action == OpenAction::Refuse);
+    CHECK(openableType("a.PDF") == FileTypeClass::Viewable);
+    CHECK(openableType("a.docm") == FileTypeClass::Blocked);
+    CHECK(openableType("a.pdf.exe") == FileTypeClass::Blocked);
+}
+
+TEST_CASE("decideOpen: what needs the user's approval before the shell") {
+    // every non-Refuse decision with a confirmType needs approval, as do network, web and mail
+    for (const char* l : {R"(C:\r\a.docx)", R"(C:\r\a.XLSX)", R"(C:\r\a.pptx)", R"(C:\r\a.odt)", R"(C:\r\a.ods)", R"(\\h\s\a.pdf)",
+                          "https://example.com/x", "mailto:a@example.com", R"(\\h\s\a.docx)"}) {
+        INFO(l);
+        auto d = openLink(l);
+        REQUIRE(d.action != OpenAction::Refuse);
+        CHECK(needsApproval(d));
+    }
+    for (const char* n : {"a.docx", "a.xlsx", "a.pptx", "a.odt", "a.ods"}) {
+        auto d = openEmbedded(n);
+        REQUIRE(d.action == OpenAction::OpenEmbeddedTemp);
+        CHECK_FALSE(d.confirmType.empty());
+        CHECK(needsApproval(d));
+    }
+    // plain local documents and pictures open directly
+    CHECK_FALSE(needsApproval(openLink(R"(C:\r\a.pdf)")));
+    CHECK_FALSE(needsApproval(openEmbedded("a.png")));
+    // whatever the action, a set confirmType always asks
+    OpenDecision forged;
+    forged.action = OpenAction::OpenLocalFile;
+    forged.target = R"(C:\r\a.docx)";
+    forged.confirmType = "Word document";
+    CHECK(needsApproval(forged));
+}
+
+TEST_CASE("Quotes: a book cannot choose the host a quote request goes to") {
+    // the hosts are built in (overridable only by environment variables for tests); a symbol from
+    // the book is percent-encoded into the path, so it cannot add a host, a port or a query
+    QuoteEndpoints ep;
+    CHECK(ep.yahoo == "https://query1.finance.yahoo.com");
+    CHECK(ep.nasdaq == "https://api.nasdaq.com");
+    std::string e = urlEncode("x@evil.example:443/../?a=b#c\\d");
+    CHECK(e.find_first_of("@:/?#\\") == std::string::npos);
+    // the provider override stored per security is one of the built-in providers or nothing
+    CHECK_FALSE(quoteSourceFromKey("https://evil.example").has_value());
+}

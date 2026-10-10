@@ -3,8 +3,10 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <set>
 #include <sstream>
 
@@ -64,9 +66,8 @@ std::optional<AttachKind> attachKindFromName(const std::string& s) {
 
 bool Attachment::isUrl() const {
     if (!linked()) return false;
-    auto p = link.find("://");
-    if (p == std::string::npos || p < 2) return false;
-    return lower(link.substr(0, p)) != "file";
+    auto t = resolveLink(link);
+    return !t.scheme.empty() && t.scheme != "file";
 }
 
 std::string mimeFor(const std::string& fileName, const std::string& bytes) {
@@ -148,10 +149,303 @@ std::string linkPath(const std::string& link) {
 }
 }  // namespace
 
+bool isLocalDrivePath(const std::string& p) {
+    return p.size() >= 3 && std::isalpha(static_cast<unsigned char>(p[0])) && p[1] == ':' && (p[2] == '\\' || p[2] == '/');
+}
+
+namespace {
+bool hasControl(const std::string& s) {
+    for (unsigned char c : s)
+        if (c < 32 || c == 127) return true;
+    return false;
+}
+bool isSlash(char c) { return c == '/' || c == '\\'; }
+// %XX decoding; nullopt on a malformed escape or a decoded control character.
+std::optional<std::string> percentDecode(const std::string& s) {
+    std::string out;
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (s[i] != '%') {
+            out += s[i];
+            continue;
+        }
+        if (i + 2 >= s.size() || !std::isxdigit(static_cast<unsigned char>(s[i + 1])) || !std::isxdigit(static_cast<unsigned char>(s[i + 2])))
+            return std::nullopt;
+        out += static_cast<char>(std::stoi(s.substr(i + 1, 2), nullptr, 16));
+        i += 2;
+    }
+    if (hasControl(out)) return std::nullopt;
+    return out;
+}
+// The resolved path must be what it looks like: no device prefix, no alternate data stream
+// ("a.pdf:evil.exe"), no trailing dot or space in the last part (Windows drops them, so
+// "x.exe." runs x.exe), no 8.3 short name ("INVOIC~1.PDF": what it stands for is hidden).
+bool cleanPath(const std::string& p, bool drive) {
+    if (hasControl(p)) return false;
+    if (p.size() >= 4 && isSlash(p[0]) && isSlash(p[1]) && (p[2] == '?' || p[2] == '.') && isSlash(p[3])) return false;
+    // characters no Windows file name may hold (a quote could also break out of a command line)
+    if (p.find_first_of("\"<>|*?") != std::string::npos) return false;
+    if (p.find(':', drive ? 2 : 0) != std::string::npos) return false;
+    size_t s = p.find_last_of("/\\");
+    std::string last = s == std::string::npos ? p : p.substr(s + 1);
+    if (last.empty() || last.back() == '.' || last.back() == ' ') return false;
+    for (size_t i = 0; i + 1 < last.size(); ++i)
+        if (last[i] == '~' && std::isdigit(static_cast<unsigned char>(last[i + 1]))) return false;
+    return true;
+}
+
+// A path (backslashes or slashes) as local drive or network; Refused otherwise.
+LinkTarget classifyPath(std::string p) {
+    LinkTarget t;
+    if (p.size() >= 2 && std::isalpha(static_cast<unsigned char>(p[0])) && p[1] == '|') p[1] = ':';  // old "c|/x"
+    if (!cleanPath(p, p.size() >= 2 && p[1] == ':')) return t;
+    if (p.size() >= 2 && isSlash(p[0]) && isSlash(p[1])) {
+        for (auto& c : p)
+            if (c == '/') c = '\\';
+        t.place = LinkPlace::NetworkPath;  // \\host\share, \\?\..., \\.\... : never touched by itself
+        t.path = p;
+        return t;
+    }
+    if (p.size() >= 2 && std::isalpha(static_cast<unsigned char>(p[0])) && p[1] == '|') p[1] = ':';  // old "c|/x"
+    if (isLocalDrivePath(p)) {
+        for (auto& c : p)
+            if (c == '/') c = '\\';
+        t.place = LinkPlace::LocalFile;
+        t.path = p;
+        return t;
+    }
+    t.place = LinkPlace::Refused;  // relative and other odd paths resolve against nothing we trust
+    return t;
+}
+}  // namespace
+
+LinkTarget resolveLink(const std::string& link) {
+    LinkTarget t;
+    t.place = LinkPlace::Refused;
+    if (link.size() > 4096) return t;
+    std::string s = link;
+    auto ws = [](unsigned char c) { return std::isspace(c) || c < 32; };
+    while (!s.empty() && ws(static_cast<unsigned char>(s.front()))) s.erase(s.begin());
+    while (!s.empty() && ws(static_cast<unsigned char>(s.back()))) s.pop_back();
+    if (s.empty() || hasControl(s)) return t;
+    // scheme: letters, then letters, digits, + - . up to the first ':' (one letter is a drive)
+    size_t colon = s.find(':');
+    bool schemeShape = colon != std::string::npos && colon >= 2 && std::isalpha(static_cast<unsigned char>(s[0]));
+    for (size_t i = 0; schemeShape && i < colon; ++i) {
+        char c = s[i];
+        if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '+' || c == '-' || c == '.')) schemeShape = false;
+    }
+    if (!schemeShape) {
+        // "%66ile:" and the like: an encoded scheme is a trick, not a path
+        if (colon != std::string::npos && s.substr(0, colon).find('%') != std::string::npos) return t;
+        return classifyPath(s);
+    }
+    t.scheme = lower(s.substr(0, colon));
+    std::string rest = s.substr(colon + 1);
+    if (t.scheme == "http" || t.scheme == "https") {
+        // "http:" must be followed by // and a host
+        if (rest.size() < 3 || rest[0] != '/' || rest[1] != '/' || isSlash(rest[2])) return t;
+        for (char c : rest)
+            if (c == '\\' || c == ' ' || c == '"') return t;
+        t.place = LinkPlace::WebUrl;
+        t.url = s;
+        return t;
+    }
+    if (t.scheme == "mailto") {
+        if (rest.empty() || rest.find('"') != std::string::npos) return t;
+        t.place = LinkPlace::Mail;
+        t.url = s;
+        return t;
+    }
+    if (t.scheme != "file") return t;  // ms-msdt:, search-ms:, shell:, javascript:, ... never opened
+    // file: in any spelling: file:///C:/x, file:/C:/x, file:C:/x, file://localhost/C:/x,
+    // file://host/share/x, file:\\host\share\x, file:////host/share/x, file:///c|/x
+    // double encoding and encoded separators are tricks, not paths
+    {
+        std::string lr = lower(rest);
+        for (const char* bad : {"%25", "%2f", "%5c", "%3a", "%7c"})
+            if (lr.find(bad) != std::string::npos) return t;
+    }
+    auto dec = percentDecode(rest);
+    if (!dec) return t;
+    std::string p = *dec;
+    size_t n = 0;
+    while (n < p.size() && isSlash(p[n])) ++n;
+    std::string after = p.substr(n);
+    auto drive = [](const std::string& x) {
+        return x.size() >= 3 && std::isalpha(static_cast<unsigned char>(x[0])) && (x[1] == ':' || x[1] == '|') && isSlash(x[2]);
+    };
+    if (drive(after) && n != 2) return classifyPath(after);  // file:C:/, file:/C:/, file:///C:/
+    if (n == 2) {
+        // file://host/... : localhost means this computer
+        size_t slash = after.find_first_of("/\\");
+        std::string host = lower(after.substr(0, slash));
+        if (host.empty()) return t;
+        if (host == "localhost") {
+            std::string local = slash == std::string::npos ? std::string() : after.substr(slash + 1);
+            return drive(local) ? classifyPath(local) : t;
+        }
+        if (slash == std::string::npos) return t;
+        return classifyPath("\\\\" + after);
+    }
+    if (n >= 4 && !after.empty()) return classifyPath("\\\\" + after);  // file:////host/share
+    return t;  // anything else is not resolved cleanly: refused
+}
+
+LinkPlace linkPlace(const std::string& link) { return resolveLink(link).place; }
+
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(error : 4061 4062)  // every action / place handled: a new one must not slip through
+#endif
+FileTypeClass openableType(const std::string& path, std::string* label) {
+    std::string b = baseName(path);
+    if (b.empty() || b.back() == '.' || b.back() == ' ') return FileTypeClass::Blocked;
+    auto dot = b.find_last_of('.');
+    if (dot == std::string::npos || dot == 0 || dot + 1 >= b.size()) return FileTypeClass::Blocked;
+    std::string ext = lower(b.substr(dot + 1));
+    static const std::set<std::string> viewable = {"pdf", "png", "jpg", "jpeg", "gif", "bmp", "tif", "tiff", "webp", "heic", "txt", "csv"};
+    if (viewable.count(ext)) return FileTypeClass::Viewable;
+    static const std::map<std::string, std::string> office = {{"docx", "Word document"},          {"xlsx", "Excel workbook"},
+                                                              {"pptx", "PowerPoint presentation"}, {"odt", "OpenDocument text"},
+                                                              {"ods", "OpenDocument spreadsheet"}};
+    auto it = office.find(ext);
+    if (it != office.end()) {
+        if (label) *label = it->second;
+        return FileTypeClass::Office;
+    }
+    return FileTypeClass::Blocked;
+}
+
+OpenDecision decideOpen(const Attachment& a) {
+    OpenDecision d;  // Refuse unless proven otherwise
+    // the type check: an allowlist on the resolved name; the denylist only names the reason
+    auto typeCheck = [&d](const std::string& name) {
+        std::string label;
+        switch (openableType(name, &label)) {
+            case FileTypeClass::Viewable: return true;
+            case FileTypeClass::Office: d.confirmType = label; return true;
+            case FileTypeClass::Blocked: break;
+        }
+        d.reason = isRiskyFileName(name) ? RefuseReason::Program : RefuseReason::FileType;
+        return false;
+    };
+    if (!a.linked()) {
+        // the stored name decides (a trailing dot or space is not stripped into an allowed type)
+        std::string name = safeTempFileName(a.name, a.origName);
+        std::string stored = baseName(a.name);
+        bool trailing = !stored.empty() && (stored.back() == '.' || stored.back() == ' ');
+        if (trailing || !typeCheck(name)) {
+            if (trailing) d.reason = RefuseReason::FileType;
+            d.action = OpenAction::Refuse;
+            d.confirmType.clear();
+            return d;
+        }
+        d.action = OpenAction::OpenEmbeddedTemp;
+        d.target = name;
+        return d;
+    }
+    LinkTarget t = resolveLink(a.link);
+    switch (t.place) {
+        case LinkPlace::WebUrl:
+            d.action = OpenAction::ConfirmWebUrl;
+            d.target = t.url;
+            return d;
+        case LinkPlace::Mail:
+            d.action = OpenAction::ConfirmMail;
+            d.target = t.url;
+            return d;
+        case LinkPlace::LocalFile:
+        case LinkPlace::NetworkPath:
+            if (t.path.empty()) break;
+            if (!typeCheck(t.path)) {
+                d.action = OpenAction::Refuse;
+                d.confirmType.clear();
+                if (t.place == LinkPlace::LocalFile) d.folderPath = t.path;
+                return d;
+            }
+            d.action = t.place == LinkPlace::LocalFile ? OpenAction::OpenLocalFile : OpenAction::ConfirmNetworkFile;
+            d.target = t.path;
+            return d;
+        case LinkPlace::Refused:
+            break;
+    }
+    d.action = OpenAction::Refuse;
+    d.reason = RefuseReason::LinkKind;
+    d.target.clear();
+    return d;
+}
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
+
+bool needsApproval(const OpenDecision& d) {
+    if (!d.confirmType.empty()) return true;
+    switch (d.action) {
+        case OpenAction::ConfirmNetworkFile:
+        case OpenAction::ConfirmWebUrl:
+        case OpenAction::ConfirmMail:
+        case OpenAction::Refuse:  // never opened; asking is the caller's refusal path
+            return true;
+        case OpenAction::OpenLocalFile:
+        case OpenAction::OpenEmbeddedTemp:
+            return false;
+    }
+    return true;
+}
+
+bool isRiskyFileName(const std::string& name) {
+    std::string b = lower(baseName(name));
+    while (!b.empty() && (b.back() == '.' || b.back() == ' ')) b.pop_back();  // "x.exe." runs as x.exe
+    auto dot = b.find_last_of('.');
+    if (dot == std::string::npos || dot + 1 >= b.size()) return true;
+    static const std::set<std::string> risky = {
+        "exe", "com", "bat", "cmd", "ps1", "psm1", "psd1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "hta", "msi", "msp", "mst",
+        "lnk", "url", "scr", "cpl", "reg", "jar", "pif", "application", "appref-ms", "gadget", "msc", "inf", "chm", "dll",
+        "sys", "ocx", "sct", "shs", "scf", "website", "library-ms", "searchconnector-ms", "settingcontent-ms", "diagcab",
+        "xll", "xbap", "appx", "appxbundle", "msix", "msixbundle", "iso", "img", "vhd", "vhdx", "py", "pyw", "pl", "rb", "sh",
+        "lnk", "ws", "mshxml", "ins", "isp", "job", "crt", "hlp"};
+    return risky.count(b.substr(dot + 1)) > 0;
+}
+
+std::string safeTempFileName(const std::string& name, const std::string& origName) {
+    std::string n = baseName(name);
+    auto ext = [](const std::string& s) {
+        auto d = s.find_last_of('.');
+        return d == std::string::npos || d == 0 ? std::string() : s.substr(d + 1);
+    };
+    std::string oe = ext(baseName(origName));
+    if (ext(n).empty() && !oe.empty()) n += "." + oe;
+    std::string o;
+    for (char ch : n) {
+        unsigned char u = static_cast<unsigned char>(ch);
+        if (u < 32 || std::strchr("<>:\"/\\|?*", ch)) o += '_';
+        else o += ch;
+    }
+    while (!o.empty() && (o.back() == '.' || o.back() == ' ')) o.pop_back();
+    while (!o.empty() && (o.front() == '.' || o.front() == ' ')) o.erase(o.begin());
+    // device names are reserved with any extension: "CON.txt", "nul.pdf", "COM1.png"
+    std::string stem = lower(o.substr(0, o.find('.')));
+    while (!stem.empty() && stem.back() == ' ') stem.pop_back();
+    static const std::set<std::string> devices = {"con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7",
+                                                  "com8", "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+                                                  "conin$", "conout$"};
+    if (devices.count(stem)) o = "_" + o;
+    if (o.size() > 120) o = o.substr(o.size() - 120);
+    return o.empty() ? "attachment" : o;
+}
+
 bool linkBroken(const Attachment& a) {
     if (!a.linked() || a.isUrl()) return false;
+    auto t = resolveLink(a.link);
+    if (t.place != LinkPlace::LocalFile) return false;  // never touched automatically
     std::error_code ec;
-    return !std::filesystem::exists(u8path(linkPath(a.link)), ec);
+    return !std::filesystem::exists(u8path(t.path), ec);
+}
+
+bool linkUnchecked(const Attachment& a) {
+    if (!a.linked()) return false;
+    auto p = linkPlace(a.link);
+    return p == LinkPlace::NetworkPath || (p == LinkPlace::Refused && !a.isUrl());
 }
 
 std::optional<std::string> readFileBytes(const std::string& path) {

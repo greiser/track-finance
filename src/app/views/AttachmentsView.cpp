@@ -351,7 +351,7 @@ private:
             }
             dc.SetFont(theme::font(Font::BodyBold));
             dc.SetTextForeground(r.broken ? c.negative : c.text);
-            wxString sub = attachui::TypeLabel(r.a) + (r.broken ? wxString(L" \x00B7 link broken") : r.a.linked() && !r.a.isUrl() ? wxString(L" \x00B7 linked") : wxString());
+            wxString sub = attachui::TypeLabel(r.a) + (r.broken ? wxString(L" \x00B7 link broken") : tf::linkUnchecked(r.a) ? wxString(L" \x00B7 network location, not checked") : r.a.linked() && !r.a.isUrl() ? wxString(L" \x00B7 linked") : wxString());
             theme::drawTextEllipsized(dc, theme::u8(r.a.name), nx, y + 5, nw);
             dc.SetFont(theme::font(Font::Small));
             dc.SetTextForeground(r.broken ? c.negative : c.textMuted);

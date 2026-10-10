@@ -1,4 +1,5 @@
 #include "Attach.h"
+#include "Prefs.h"
 
 #include <wx/msw/wrapwin.h>
 #include <shlobj.h>
@@ -14,6 +15,7 @@
 #include <wx/log.h>
 #include <wx/graphics.h>
 #include <wx/menu.h>
+#include <wx/msgdlg.h>
 #include <wx/mstream.h>
 #include <wx/scrolwin.h>
 #include <wx/sizer.h>
@@ -22,10 +24,13 @@
 #include <wx/utils.h>
 
 #include <algorithm>
+#include <cctype>
+#include <filesystem>
 #include <cmath>
 #include <list>
 #include <set>
 #include <memory>
+#include <optional>
 
 #include "Forms.h"
 #include "PdfRender.h"
@@ -78,25 +83,59 @@ std::string lowerExt(const std::string& name) {
 // shell): %TEMP%\TrackFinance\<hash>\<name>. The name keeps the extension, so Windows picks the
 // right app.
 wxString tempCopyPath(const tf::Attachment& a) {
-    wxString dir = wxStandardPaths::Get().GetTempDir() + "\\TrackFinance\\" + theme::u8(a.sha256.substr(0, 16));
-    wxString name = theme::u8(a.name);
-    // keep the original extension when the user renamed it without one
-    wxString origExt = wxFileName(theme::u8(a.origName)).GetExt();
-    if (wxFileName(name).GetExt().empty() && !origExt.empty()) name += "." + origExt;
-    for (auto ch : wxString("<>:\"/\\|?*")) name.Replace(wxString(ch), "_");
-    if (name.empty()) name = "attachment";
-    return dir + "\\" + name;
+    // the hash and the name come from the book: only hex digits for the folder and a plain,
+    // sanitized file name (no separators, no device names; the original's extension kept when
+    // the name has none), so a crafted book cannot make the copy land anywhere else
+    std::string hash;
+    for (char ch : a.sha256.substr(0, 16))
+        if (std::isxdigit(static_cast<unsigned char>(ch))) hash += ch;
+    if (hash.empty()) hash = "x";
+    wxString dir = wxStandardPaths::Get().GetTempDir() + "\\TrackFinance\\" + theme::u8(hash);
+    return dir + "\\" + theme::u8(tf::safeTempFileName(a.name, a.origName));
 }
 
 // Writes the attachment's contents to its temp path (once). Empty when it cannot.
 wxString materialize(AppContext& ctx, const tf::Attachment& a) {
-    if (a.linked()) return a.isUrl() ? wxString() : theme::u8(a.link);
+    if (a.linked()) {
+        // the decoded, checked path (never the raw link text); local drives only here
+        auto t = tf::resolveLink(a.link);
+        return t.place == tf::LinkPlace::LocalFile ? theme::u8(t.path) : wxString();
+    }
     wxString path = tempCopyPath(a);
     if (wxFileExists(path) && wxFileName::GetSize(path) == wxULongLong(static_cast<unsigned long long>(a.size))) return path;
     wxFileName::Mkdir(wxFileName(path).GetPath(), wxS_DIR_DEFAULT, wxPATH_MKDIR_FULL);
+    ::SetFileAttributesW(path.wc_str(), FILE_ATTRIBUTE_NORMAL);  // an older read-only copy
     if (!tf::writeFileBytes(theme::s8(path), tf::attachmentBytes(*ctx.ledger, a))) return {};
+    // Mark of the Web: the copy came from a book, which may come from anywhere. Office opens it in
+    // Protected View and Windows applies its usual checks. Best effort (not on non-NTFS drives).
+    {
+        wxString ads = path + ":Zone.Identifier";
+        HANDLE h = ::CreateFileW(ads.wc_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h != INVALID_HANDLE_VALUE) {
+            static const char kZone[] = "[ZoneTransfer]\r\nZoneId=3\r\n";
+            DWORD written = 0;
+            ::WriteFile(h, kZone, static_cast<DWORD>(sizeof kZone - 1), &written, nullptr);
+            ::CloseHandle(h);
+        }
+    }
+    ::SetFileAttributesW(path.wc_str(), FILE_ATTRIBUTE_READONLY);
     return path;
 }
+
+}  // namespace (reopened below)
+
+void CleanTempCopies() {
+    // %TEMP%\TrackFinance\<hash>\<name>: read-only copies made to open or thumbnail attachments
+    wxString root = wxStandardPaths::Get().GetTempDir() + "\\TrackFinance";
+    std::error_code ec;
+    std::filesystem::path p(root.ToStdWstring());
+    if (!std::filesystem::is_directory(p, ec)) return;
+    for (auto it = std::filesystem::recursive_directory_iterator(p, ec); !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec))
+        if (it->is_regular_file(ec)) ::SetFileAttributesW(it->path().c_str(), FILE_ATTRIBUTE_NORMAL);
+    std::filesystem::remove_all(p, ec);  // a copy still open in another app stays; ignored
+}
+
+namespace {
 
 // A Windows shell thumbnail (what Explorer shows), via IShellItemImageFactory.
 wxImage shellThumb(const wxString& path, int size) {
@@ -234,7 +273,10 @@ Rendered Render(AppContext& ctx, const tf::Attachment& a, int page) {
     if (a.isUrl()) return out;
     std::string bytes;
     if (a.linked()) {
-        auto b = tf::linkBroken(a) ? std::nullopt : tf::readFileBytes(a.link);
+        // previews read local-drive links only: a network path is never opened by itself
+        const auto t = tf::resolveLink(a.link);
+        if (t.place != tf::LinkPlace::LocalFile) return out;
+        auto b = tf::linkBroken(a) ? std::nullopt : tf::readFileBytes(t.path);
         if (!b) return out;  // broken links are not cached: they may come back
         bytes = std::move(*b);
     } else {
@@ -247,7 +289,10 @@ Rendered Render(AppContext& ctx, const tf::Attachment& a, int page) {
         out.pages = p.pageCount;
         if (!p.png.empty()) out.img = decodeImage(p.png);
     }
-    if (!out.img.IsOk()) {
+    // the shell's thumbnailers are not asked about programs, shortcuts (.lnk / .url can point
+    // their icon at a network share) or scripts
+    bool riskyName = tf::isRiskyFileName(a.linked() ? tf::resolveLink(a.link).path : tf::safeTempFileName(a.name, a.origName));
+    if (!out.img.IsOk() && !riskyName) {
         wxString path = materialize(ctx, a);
         if (!path.empty()) {
             out.img = shellThumb(path, 768);
@@ -283,7 +328,13 @@ wxString ExtLabel(const tf::Attachment& a) {
 }
 
 wxString TypeLabel(const tf::Attachment& a) {
-    if (a.isUrl()) return "Web link";
+    if (a.isUrl()) {
+        switch (tf::linkPlace(a.link)) {
+            case tf::LinkPlace::WebUrl: return "Web link";
+            case tf::LinkPlace::Mail: return "E-mail link";
+            default: return "Link (not opened from a book)";
+        }
+    }
     const auto& m = a.mime;
     if (m == "application/pdf") return "PDF document";
     if (tf::isImageMime(m)) return ExtLabel(a) + " image";
@@ -308,7 +359,8 @@ wxColour KindColour(tf::AttachKind k) {
 
 wxString Where(const tf::Attachment& a, bool broken) {
     if (!a.linked()) return "In this book";
-    if (a.isUrl()) return "Web link";
+    if (tf::linkPlace(a.link) == tf::LinkPlace::WebUrl) return "Web link";
+    if (tf::linkUnchecked(a)) return "Network location, not checked";
     return broken ? wxString("Link broken: file not found") : wxString("Linked file");
 }
 
@@ -473,14 +525,22 @@ std::vector<tf::AttachmentRecord> RecordsFromClipboard(AppContext& ctx, tf::Id t
     return out;
 }
 
-bool ChooseFiles(wxWindow* parent, wxArrayString& out) {
-    wxFileDialog dlg(parent, "Attach receipts, invoices or statements", "", "",
+namespace {
+// Where the attach, link and replace choosers open: the folder a file was last picked from, a
+// per-user preference (never the book's meta: a shared book must not point the app at a folder).
+wxString pickDir(const AppContext&) { return prefs::Folder("attach_dir"); }
+void rememberPickDir(AppContext&, const wxString& file) { prefs::RememberFolderOf("attach_dir", file); }
+}  // namespace
+
+bool ChooseFiles(wxWindow* parent, AppContext& ctx, wxArrayString& out) {
+    wxFileDialog dlg(parent, "Attach receipts, invoices or statements", pickDir(ctx), "",
                      "Receipts and documents (*.png;*.jpg;*.jpeg;*.pdf;*.gif;*.bmp;*.tif;*.tiff;*.heic;*.webp)|*.png;*.jpg;*.jpeg;*.pdf;*.gif;*.bmp;"
                      "*.tif;*.tiff;*.heic;*.webp|Images|*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.tif;*.tiff;*.heic;*.webp|PDF documents (*.pdf)|*.pdf|"
                      "All files (*.*)|*.*",
                      wxFD_OPEN | wxFD_FILE_MUST_EXIST | wxFD_MULTIPLE);
     if (dlg.ShowModal() != wxID_OK) return false;
     dlg.GetPaths(out);
+    if (!out.empty()) rememberPickDir(ctx, out[0]);
     return !out.empty();
 }
 
@@ -493,8 +553,11 @@ std::vector<tf::Id> commitRecords(AppContext& ctx, tf::Id txnId, std::vector<tf:
     ctx.run(tf::makeAddAttachments(std::move(recs), ids));
     auto t = ctx.ledger->transaction(txnId);
     wxString to = t ? theme::u8(t->payee) + " " + theme::date(t->date) : wxString("the transaction");
-    status(ctx, (n == 1 ? how + " " + first : how + wxString::Format(" %d files", static_cast<int>(n))) + " to " + to +
-                    ".  Ctrl+Z undoes it.");
+    // a pasted image is already named "Pasted image ...": no "Pasted Pasted image"
+    wxString what = n != 1 ? how + wxString::Format(" %d files", static_cast<int>(n))
+                    : first.Lower().StartsWith(how.Lower() + " ") ? first + " attached"
+                                                                  : how + " " + first;
+    status(ctx, what + " to " + to + ".  Ctrl+Z undoes it.");
     return *ids;
 }
 }  // namespace
@@ -512,7 +575,7 @@ std::vector<tf::Id> AddPaths(AppContext& ctx, tf::Id txnId, const wxArrayString&
 
 std::vector<tf::Id> AddFiles(wxWindow* parent, AppContext& ctx, tf::Id txnId) {
     wxArrayString paths;
-    if (!ChooseFiles(parent, paths)) return {};
+    if (!ChooseFiles(parent, ctx, paths)) return {};
     return AddPaths(ctx, txnId, paths);
 }
 
@@ -558,8 +621,11 @@ public:
         auto* browse = new FlatButton(B, L"Browse\x2026", ButtonStyle::Secondary);
         browse->SetAccessibleName("Browse for the file to link");
         browse->onClick = [this] {
-            wxFileDialog dlg(this, "Link to a file", "", "", "All files (*.*)|*.*", wxFD_OPEN | wxFD_FILE_MUST_EXIST);
-            if (dlg.ShowModal() == wxID_OK) target_->SetValue(dlg.GetPath());
+            wxFileDialog dlg(this, "Link to a file", pickDir(ctx_), "", "All files (*.*)|*.*", wxFD_OPEN | wxFD_FILE_MUST_EXIST);
+            if (dlg.ShowModal() == wxID_OK) {
+                target_->SetValue(dlg.GetPath());
+                rememberPickDir(ctx_, dlg.GetPath());
+            }
         };
         row->Add(browse, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, 6);
         Content()->Add(row, 0, wxEXPAND);
@@ -674,30 +740,169 @@ bool Rename(wxWindow* parent, AppContext& ctx, const tf::Attachment& a) {
     return card.RunModal() == wxID_OK;
 }
 
-void Open(wxWindow* parent, AppContext& ctx, const tf::Attachment& a) {
-    if (a.isUrl()) {
-        wxLaunchDefaultBrowser(theme::u8(a.link));
-        status(ctx, "Opened " + theme::u8(a.link) + " in the browser.");
-        return;
-    }
-    if (a.linked() && tf::linkBroken(a)) {
-        status(ctx, "The linked file is missing: " + theme::u8(a.link) + ". Replace or relink it.");
-        wxBell();
-        return;
-    }
-    wxString path = materialize(ctx, a);
-    if (path.empty()) {
-        status(ctx, "Could not write a copy to open.");
-        wxBell();
-        return;
-    }
-    HINSTANCE r = ShellExecuteW(parent ? static_cast<HWND>(parent->GetHWND()) : nullptr, L"open", path.wc_str(), nullptr, nullptr, SW_SHOWNORMAL);
-    if (reinterpret_cast<INT_PTR>(r) <= 32) {
-        // no app for this type: let Windows ask
-        ShellExecuteW(nullptr, L"openas", path.wc_str(), nullptr, nullptr, SW_SHOWNORMAL);
-    }
-    status(ctx, a.linked() ? "Opened " + theme::u8(a.name) + "." : "Opened a copy of " + theme::u8(a.name) + " (the book keeps the original).");
+namespace {
+// Asked only for a path the user is opening: says so in the status bar when it is gone.
+bool linkedFileMissing(AppContext& ctx, const wxString& path) {
+    std::error_code ec;
+    bool there = std::filesystem::exists(std::filesystem::path(path.ToStdWstring()), ec);
+    if (there) return false;
+    status(ctx, "The linked file is missing: " + path + ". Replace or relink it.");
+    wxBell();
+    return true;
 }
+// Opens Explorer with the file selected (the user decides what to do with it there).
+// No command line is built: the shell gets an item ID list for the path. Only for a resolved
+// local-drive path (decideOpen's folderPath) whose folder exists.
+void showInFolder(const wxString& path) {
+    if (!tf::isLocalDrivePath(theme::s8(path)) || tf::linkPlace(theme::s8(path)) != tf::LinkPlace::LocalFile) return;
+    if (!wxDirExists(wxFileName(path).GetPath())) return;
+    HRESULT hr = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    if (PIDLIST_ABSOLUTE pidl = ::ILCreateFromPathW(path.wc_str())) {
+        ::SHOpenFolderAndSelectItems(pidl, 0, nullptr, 0);
+        ::ILFree(pidl);
+    }
+    if (SUCCEEDED(hr)) ::CoUninitialize();
+}
+}  // namespace
+
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(error : 4061 4062)  // every action / place handled: a new one must not slip through
+#endif
+namespace {
+// The only way to the shell: an ApprovedOpen, which only approveOpen() makes, after showing the
+// confirmation whenever tf::needsApproval() says so (an Office document, a network file, a web
+// or mail link). A refused decision is never approved.
+class ApprovedOpen {
+public:
+    const tf::OpenDecision& decision() const { return d_; }
+
+private:
+    explicit ApprovedOpen(const tf::OpenDecision& d) : d_(d) {}
+    tf::OpenDecision d_;
+    friend std::optional<ApprovedOpen> approveOpen(wxWindow* parent, const tf::OpenDecision& d);
+};
+
+std::optional<ApprovedOpen> approveOpen(wxWindow* parent, const tf::OpenDecision& d) {
+    if (d.action == tf::OpenAction::Refuse || d.target.empty()) return std::nullopt;
+    if (!tf::needsApproval(d)) return ApprovedOpen(d);
+    const wxString target = theme::u8(d.target);
+    wxString what;
+    bool warn = true;
+    if (!d.confirmType.empty()) {
+        what = "Open this " + theme::u8(d.confirmType) + "?\n\nOffice documents can carry harmful content; open it only if you trust "
+               "where this book came from. It opens in Protected View when it is a copy from the book.";
+    } else if (d.action == tf::OpenAction::ConfirmNetworkFile) {
+        what = "This link points to a network location. Open it only if you trust where this book came from.";
+    } else if (d.action == tf::OpenAction::ConfirmMail) {
+        what = "Write an e-mail to this address?";
+        warn = false;
+    } else {
+        what = "Open this web address in your browser?";
+        warn = false;
+    }
+    if (!d.confirmType.empty() && d.action == tf::OpenAction::ConfirmNetworkFile) what += "\n\nIt is on a network location.";
+    wxMessageDialog dlg(parent, what + "\n\n" + target, "Open attachment", wxYES_NO | (warn ? wxNO_DEFAULT | wxICON_WARNING : wxYES_DEFAULT | wxICON_QUESTION));
+    dlg.SetYesNoLabels("&Open", "Cancel");
+    if (dlg.ShowModal() != wxID_YES) return std::nullopt;
+    return ApprovedOpen(d);
+}
+
+// Hands an approved target to the shell. `path` is the approved target itself, or for an
+// embedded attachment the temp copy whose file name is the approved target.
+void shellOpen(wxWindow* parent, const ApprovedOpen& ok, const wxString& path) {
+    const tf::OpenDecision& d = ok.decision();
+    const wxString target = theme::u8(d.target);
+    bool same = d.action == tf::OpenAction::OpenEmbeddedTemp ? wxFileName(path).GetFullName() == target : path == target;
+    if (!same || path.empty()) return;
+    if (d.action == tf::OpenAction::ConfirmWebUrl || d.action == tf::OpenAction::ConfirmMail) {
+        wxLaunchDefaultBrowser(target);
+        return;
+    }
+    HWND owner = parent ? static_cast<HWND>(parent->GetHWND()) : nullptr;
+    HINSTANCE r = ShellExecuteW(owner, L"open", path.wc_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    if (reinterpret_cast<INT_PTR>(r) <= 32) ShellExecuteW(nullptr, L"openas", path.wc_str(), nullptr, nullptr, SW_SHOWNORMAL);  // no app: let Windows ask
+}
+}  // namespace
+
+void Open(wxWindow* parent, AppContext& ctx, const tf::Attachment& a) {
+    // Books are shared: what a link points at, and what an embedded file is, are untrusted. The
+    // decision is made in core (tf::decideOpen, failing closed); only its `target` ever reaches
+    // the shell, never the attachment's raw link text, and only through approveOpen().
+    const tf::OpenDecision d = tf::decideOpen(a);
+    const wxString target = theme::u8(d.target);
+    auto refuse = [&] {
+        if (d.reason == tf::RefuseReason::Program || d.reason == tf::RefuseReason::FileType) {
+            // one line of why; then only Save as... (a copy) and, for a local file, Show in folder
+            wxString why = d.reason == tf::RefuseReason::Program ? "Program files and scripts are never opened from a book."
+                                                                  : "Only documents and pictures (PDF, images, text, CSV, Office files) are opened from a book.";
+            wxString what = theme::u8(a.linked() ? a.link : a.name).Left(300);
+            bool folder = !d.folderPath.empty();
+            wxMessageDialog dlg(parent, why + "\n\n" + what, "Open attachment", (folder ? wxYES_NO | wxCANCEL : wxYES_NO) | wxICON_WARNING);
+            if (folder) dlg.SetYesNoCancelLabels(L"&Save as\x2026", "Show in &folder", "Cancel");
+            else dlg.SetYesNoLabels(L"&Save as\x2026", "Cancel");
+            int r = dlg.ShowModal();
+            if (r == wxID_YES) SaveAs(parent, ctx, a);
+            else if (folder && r == wxID_NO) showInFolder(theme::u8(d.folderPath));
+            status(ctx, "Not opened: " + theme::u8(a.name) + ". " + why);
+            return;
+        }
+        wxString raw = theme::u8(a.link);
+        wxMessageDialog dlg(parent, "This kind of link is not opened from a book:\n\n" + raw.Left(500), "Open link", wxYES_NO | wxNO_DEFAULT | wxICON_WARNING);
+        dlg.SetYesNoLabels("&Copy link", "Close");
+        if (dlg.ShowModal() == wxID_YES && wxTheClipboard->Open()) {
+            wxTheClipboard->SetData(new wxTextDataObject(raw));
+            wxTheClipboard->Close();
+            status(ctx, "Copied the link.");
+        }
+    };
+    switch (d.action) {
+        case tf::OpenAction::Refuse:
+            refuse();
+            return;
+        case tf::OpenAction::ConfirmWebUrl:
+        case tf::OpenAction::ConfirmMail: {
+            auto ok = approveOpen(parent, d);
+            if (!ok) return;
+            shellOpen(parent, *ok, target);
+            status(ctx, "Opened " + target + ".");
+            return;
+        }
+        case tf::OpenAction::ConfirmNetworkFile: {
+            // looked at only now that the user asked, after showing exactly where it goes
+            auto ok = approveOpen(parent, d);
+            if (!ok || linkedFileMissing(ctx, target)) return;
+            shellOpen(parent, *ok, target);
+            status(ctx, "Opened " + target + ".");
+            return;
+        }
+        case tf::OpenAction::OpenLocalFile: {
+            if (target.empty() || linkedFileMissing(ctx, target)) return;
+            auto ok = approveOpen(parent, d);
+            if (!ok) return;
+            shellOpen(parent, *ok, target);
+            status(ctx, "Opened " + theme::u8(a.name) + ".");
+            return;
+        }
+        case tf::OpenAction::OpenEmbeddedTemp: {
+            auto ok = approveOpen(parent, d);
+            if (!ok) return;
+            wxString path = materialize(ctx, a);  // %TEMP%\TrackFinance\<hash>\<target>, read-only, marked as from the internet
+            if (path.empty() || wxFileName(path).GetFullName() != target) {
+                status(ctx, "Could not write a copy to open.");
+                wxBell();
+                return;
+            }
+            shellOpen(parent, *ok, path);
+            status(ctx, "Opened a copy of " + theme::u8(a.name) + " (the book keeps the original).");
+            return;
+        }
+    }
+    refuse();  // an action this code does not know: fail closed
+}
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
 
 void SaveAs(wxWindow* parent, AppContext& ctx, const tf::Attachment& a) {
     if (a.isUrl()) {
@@ -706,7 +911,21 @@ void SaveAs(wxWindow* parent, AppContext& ctx, const tf::Attachment& a) {
     }
     std::string bytes;
     if (a.linked()) {
-        auto b = tf::readFileBytes(a.link);
+        // the resolved path only; a network location is read only after the user confirms it
+        const auto t = tf::resolveLink(a.link);
+        if (t.place != tf::LinkPlace::LocalFile && t.place != tf::LinkPlace::NetworkPath) {
+            status(ctx, "This kind of link is not read from a book.");
+            wxBell();
+            return;
+        }
+        if (t.place == tf::LinkPlace::NetworkPath) {
+            wxMessageDialog dlg(parent, "This link points to a network location:\n\n" + theme::u8(t.path) +
+                                            "\n\nRead it only if you trust where this book came from.",
+                                "Save attachment", wxYES_NO | wxNO_DEFAULT | wxICON_WARNING);
+            dlg.SetYesNoLabels("&Read it", "Cancel");
+            if (dlg.ShowModal() != wxID_YES) return;
+        }
+        auto b = tf::readFileBytes(t.path);
         if (!b) {
             status(ctx, "The linked file is missing: " + theme::u8(a.link));
             wxBell();
@@ -718,7 +937,7 @@ void SaveAs(wxWindow* parent, AppContext& ctx, const tf::Attachment& a) {
     }
     wxString name = wxFileName(tempCopyPath(a)).GetFullName();
     wxString ext = wxFileName(name).GetExt();
-    wxString lastDir = theme::u8(ctx.ledger->meta("attach_save_dir"));
+    wxString lastDir = prefs::Folder("attach_save_dir");
     wxFileDialog dlg(parent, "Save attachment as", lastDir, name,
                      ext.empty() ? wxString("All files (*.*)|*.*") : ext.Upper() + " files (*." + ext + ")|*." + ext + "|All files (*.*)|*.*",
                      wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
@@ -728,7 +947,7 @@ void SaveAs(wxWindow* parent, AppContext& ctx, const tf::Attachment& a) {
         wxBell();
         return;
     }
-    ctx.ledger->setMeta("attach_save_dir", theme::s8(wxFileName(dlg.GetPath()).GetPath()));
+    prefs::RememberFolderOf("attach_save_dir", dlg.GetPath());
     status(ctx, wxString::Format("Saved %s (%s, identical to the attached file).", dlg.GetPath(), theme::u8(tf::formatSize(static_cast<int64_t>(bytes.size())))));
 }
 
@@ -738,8 +957,9 @@ void Remove(AppContext& ctx, const tf::Attachment& a) {
 }
 
 bool Replace(wxWindow* parent, AppContext& ctx, const tf::Attachment& a) {
-    wxFileDialog dlg(parent, "Replace " + theme::u8(a.name) + " with", "", "", "All files (*.*)|*.*", wxFD_OPEN | wxFD_FILE_MUST_EXIST);
+    wxFileDialog dlg(parent, "Replace " + theme::u8(a.name) + " with", pickDir(ctx), "", "All files (*.*)|*.*", wxFD_OPEN | wxFD_FILE_MUST_EXIST);
     if (dlg.ShowModal() != wxID_OK) return false;
+    rememberPickDir(ctx, dlg.GetPath());
     auto bytes = tf::readFileBytes(theme::s8(dlg.GetPath()));
     if (!bytes) {
         status(ctx, "Could not read " + dlg.GetPath());
@@ -1122,7 +1342,10 @@ private:
             DrawBadge(dc, br, *a_);
             dc.SetFont(theme::font(Font::BodyBold));
             dc.SetTextForeground(broken_ ? c.negative : c.text);
-            wxString t = a_->isUrl() ? wxString("Web link") : broken_ ? wxString("The linked file is missing") : wxString("No preview for this file type");
+            wxString t = a_->isUrl() ? wxString("Web link")
+                         : tf::linkUnchecked(*a_) ? wxString("Network location, not checked: Open checks it")
+                         : broken_ ? wxString("The linked file is missing")
+                                   : wxString("No preview for this file type");
             auto ts = dc.GetTextExtent(t);
             dc.DrawText(t, (sz.x - ts.x) / 2, br.GetBottom() + 18);
             dc.SetFont(theme::font(Font::Body));
@@ -1512,7 +1735,7 @@ private:
             if (!a->linked()) {
                 f.push_back({"KEPT", "In this book"});
             } else {
-                f.push_back({"KEPT", a->isUrl() ? wxString("Web link") : broken ? wxString("Missing file") : wxString("Linked file")});
+                f.push_back({"KEPT", a->isUrl() ? wxString("Web link") : tf::linkUnchecked(*a) ? wxString("Network location, not checked") : broken ? wxString("Missing file") : wxString("Linked file")});
                 if (broken) red = static_cast<int>(f.size()) - 1;
             }
             if (a->added) f.push_back({"ADDED", theme::date(tf::Date(a->added))});

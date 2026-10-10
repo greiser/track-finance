@@ -190,6 +190,15 @@ std::string serializeSpec(const FindSpec& s) {
     return o;
 }
 
+namespace {
+constexpr size_t kMaxStages = 32;
+// A real calendar date ("20260931" or garbage is no date), as in report specs.
+Date specDate(const std::string& v) {
+    auto d = Date::parse(trim(v));
+    return d && d->year() >= 1900 && d->year() <= 2200 ? *d : Date();
+}
+}  // namespace
+
 std::optional<FindSpec> parseSpec(const std::string& text) {
     FindSpec s;
     s.stages.clear();
@@ -202,6 +211,8 @@ std::optional<FindSpec> parseSpec(const std::string& text) {
             if (!line.empty() && line.back() == '\r') line.pop_back();
             if (line.empty()) continue;
             if (line == "--") {
+                // a saved search comes from a book, which may be crafted: keep it to a sane size
+                if (s.stages.size() >= kMaxStages) return std::nullopt;
                 s.stages.emplace_back();
                 continue;
             }
@@ -210,7 +221,7 @@ std::optional<FindSpec> parseSpec(const std::string& text) {
             std::string k = line.substr(0, eq), v = line.substr(eq + 1);
             auto& c = s.stages.back();
             if (k == "v") sawVersion = true;
-            else if (k == "text") c.text = unescape(v);
+            else if (k == "text") c.text = unescape(v.substr(0, 1000));
             else if (k == "in") {
                 c.inPayee = v.find('p') != std::string::npos;
                 c.inMemo = v.find('m') != std::string::npos;
@@ -225,8 +236,8 @@ std::optional<FindSpec> parseSpec(const std::string& text) {
             else if (k == "date") {
                 int p = std::stoi(v);
                 if (p >= 0 && p <= static_cast<int>(DatePreset::Custom)) c.datePreset = static_cast<DatePreset>(p);
-            } else if (k == "from") c.from = Date(std::stoi(v));
-            else if (k == "to") c.to = Date(std::stoi(v));
+            } else if (k == "from") c.from = specDate(v);
+            else if (k == "to") c.to = specDate(v);
             else if (k == "accounts") c.accounts = splitIds(v);
             else if (k == "cats") c.categories = splitIds(v);
             else if (k == "sub") c.includeSubcategories = v != "0";

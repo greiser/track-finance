@@ -62,7 +62,11 @@ std::vector<tf::Id> LinkTo(wxWindow* parent, AppContext& ctx, tf::Id txnId);
 // Records without committing them (the entry row and investment forms attach after saving).
 std::vector<tf::AttachmentRecord> RecordsFromPaths(AppContext& ctx, tf::Id txnId, const wxArrayString& paths, wxString* err);
 std::vector<tf::AttachmentRecord> RecordsFromClipboard(AppContext& ctx, tf::Id txnId, wxString* what);
-bool ChooseFiles(wxWindow* parent, wxArrayString& out);
+// The file chooser opens in the folder files were last picked from (a per-user preference on
+// this computer, never the book), and remembers the new one.
+// Deletes the read-only temp copies made to open or preview attachments (start-up and exit).
+void CleanTempCopies();
+bool ChooseFiles(wxWindow* parent, AppContext& ctx, wxArrayString& out);
 bool ClipboardHasAttachable();
 void Open(wxWindow* parent, AppContext& ctx, const tf::Attachment& a);
 void SaveAs(wxWindow* parent, AppContext& ctx, const tf::Attachment& a);

@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <memory>
 
+#include "Attach.h"
 #include "Cli.h"
 #include "MainFrame.h"
 #include "Screenshot.h"
@@ -98,7 +99,10 @@ public:
     }
 
     int OnRun() override {
+        bool shot = !g_opts.shotView.empty();
+        if (!shot) attachui::CleanTempCopies();  // copies left by an earlier run
         int rc = wxApp::OnRun();
+        if (!shot) attachui::CleanTempCopies();
         return exitCode_ != 0 ? exitCode_ : rc;
     }
 

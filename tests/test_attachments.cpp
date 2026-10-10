@@ -367,3 +367,114 @@ TEST_CASE("Attachments: contents nothing uses are dropped when the book is reope
     Ledger l(path);
     CHECK(blobCount(l) == 0);
 }
+
+TEST_CASE("Link places: only local-drive files are touched without asking") {
+    CHECK(linkPlace(R"(C:\Receipts\a.pdf)") == LinkPlace::LocalFile);
+    CHECK(linkPlace("d:/scans/b.png") == LinkPlace::LocalFile);
+    CHECK(linkPlace("file:///C:/Receipts/a%20b.pdf") == LinkPlace::LocalFile);
+    CHECK(linkPlace(R"(\\evil.example\share\x.pdf)") == LinkPlace::NetworkPath);
+    CHECK(linkPlace(R"(\\?\UNC\evil.example\share\x.pdf)") == LinkPlace::Refused);  // device paths are tricks
+    CHECK(linkPlace("//evil.example/share/x.pdf") == LinkPlace::NetworkPath);
+    CHECK(linkPlace("file://evil.example/share/x.pdf") == LinkPlace::NetworkPath);
+    CHECK(linkPlace(R"(\\?\C:\x.pdf)") == LinkPlace::Refused);
+    CHECK(linkPlace(R"(\\.\C:\x.pdf)") == LinkPlace::Refused);
+    CHECK(linkPlace("https://example.com/r.pdf") == LinkPlace::WebUrl);
+    CHECK(linkPlace("HTTP://example.com") == LinkPlace::WebUrl);
+    CHECK(linkPlace("mailto:billing@example.com") == LinkPlace::Mail);
+    CHECK(linkPlace("receipts/a.pdf") == LinkPlace::Refused);
+    CHECK(linkPlace("") == LinkPlace::Refused);
+
+    // every scheme but http, https, mailto and file is refused, in any case
+    for (const char* l : {"ftp://example.com/x", "javascript://alert(1)", "javascript:alert(1)", "vbscript:msgbox", "ms-settings:privacy",
+                          "ms-msdt:/id PCWDiagnostic", "search-ms:query=x&crumb=location:\\\\evil\\share", "search:query=x",
+                          "ms-officecmd:{}", "shell:startup", "SHELL:Startup", "ms-appinstaller:?source=https://evil/x.appx",
+                          "Ms-MsDt:/id x", "data:text/html,<script>", "hcp://x", "its:x.chm::/a.htm", "mk:@MSITStore:x.chm"})
+        CHECK(linkPlace(l) == LinkPlace::Refused);
+
+    // file: links in any spelling resolve to a path, then the path rules apply
+    auto rl = resolveLink("FILE:/C:/x.exe");
+    CHECK(rl.place == LinkPlace::LocalFile);
+    CHECK(rl.path == R"(C:\x.exe)");
+    CHECK(isRiskyFileName(rl.path));
+    CHECK(resolveLink("file:///c|/x.exe").path == R"(c:\x.exe)");
+    CHECK(resolveLink("file:C:/a.pdf").place == LinkPlace::LocalFile);
+    CHECK(resolveLink("file://localhost/C:/a.pdf").path == R"(C:\a.pdf)");
+    auto unc = resolveLink(R"(file:\\host\share\x.exe)");
+    CHECK(unc.place == LinkPlace::NetworkPath);
+    CHECK(unc.path == R"(\\host\share\x.exe)");
+    CHECK(resolveLink("file:////host/share/x.pdf").place == LinkPlace::NetworkPath);
+    CHECK(resolveLink("file://evil.example/share/x.pdf").path == R"(\\evil.example\share\x.pdf)");
+    CHECK(resolveLink("file:///C:/a%20b.pdf").path == R"(C:\a b.pdf)");
+    CHECK(linkPlace("file:relative.pdf") == LinkPlace::Refused);  // cannot be resolved cleanly
+    CHECK(linkPlace("file:") == LinkPlace::Refused);
+    CHECK(linkPlace("file://") == LinkPlace::Refused);
+    CHECK(linkPlace("file:///C:/a%0a.pdf") == LinkPlace::Refused);  // encoded control character
+    CHECK(linkPlace("file:///C:/a%zz.pdf") == LinkPlace::Refused);  // malformed escape
+
+    // tricks
+    CHECK(linkPlace("  https://example.com/r.pdf \t") == LinkPlace::WebUrl);  // outer whitespace trimmed
+    CHECK(linkPlace("https://exa\x01mple.com") == LinkPlace::Refused);         // inner control character
+    CHECK(linkPlace("%66ile:///C:/x.exe") == LinkPlace::Refused);             // encoded scheme
+    CHECK(linkPlace("%6a%61vascript:alert(1)") == LinkPlace::Refused);
+    CHECK(linkPlace("http:example.com") == LinkPlace::Refused);               // no slashes
+    CHECK(linkPlace("http:///example.com") == LinkPlace::Refused);
+    CHECK(linkPlace("https://" + std::string(5000, 'a') + ".com") == LinkPlace::Refused);  // very long
+    CHECK(linkPlace(" ms-msdt:/id x") == LinkPlace::Refused);
+
+    // decoded once in core; the checks run on what the shell would get
+    auto enc = resolveLink("file:///C:/x%2Eexe");
+    REQUIRE(enc.place == LinkPlace::LocalFile);
+    CHECK(enc.path == R"(C:\x.exe)");
+    CHECK(isRiskyFileName(enc.path));
+    CHECK(isRiskyFileName(resolveLink("file:///C:/x.ex%65").path));
+    CHECK(linkPlace("file:///C:/x%252Eexe") == LinkPlace::Refused);  // double encoding
+    CHECK(linkPlace("file:///C:/dir%2Fx.pdf") == LinkPlace::Refused);  // encoded separators
+    CHECK(linkPlace("file:///C:/dir%5Cx.pdf") == LinkPlace::Refused);
+    CHECK(linkPlace("file:///C:/x%00.pdf") == LinkPlace::Refused);    // NUL after decoding
+    CHECK(linkPlace("file:///C:/x.pdf%0d") == LinkPlace::Refused);
+    CHECK(linkPlace(R"(C:\x.exe.)") == LinkPlace::Refused);           // trailing dot
+    CHECK(linkPlace("file:///C:/x.exe%20") == LinkPlace::Refused);    // trailing space
+    CHECK(linkPlace(R"(C:\r\a.pdf:evil.exe)") == LinkPlace::Refused); // alternate data stream
+    CHECK(linkPlace("file:///C:/a.pdf%3Aevil.exe") == LinkPlace::Refused);
+    CHECK(linkPlace(R"(\\host\share\a.pdf:x)") == LinkPlace::Refused);
+    CHECK(linkPlace(R"(C:\r\INVOIC~1.PDF)") == LinkPlace::Refused);   // 8.3 short name
+    CHECK(linkPlace(R"(C:\PROGRA~1\a.pdf)") == LinkPlace::LocalFile);  // only the last part matters
+    CHECK(isLocalDrivePath(R"(C:\x)"));
+    CHECK_FALSE(isLocalDrivePath(R"(\\host\share)"));
+    CHECK_FALSE(isLocalDrivePath(R"(\\?\UNC\host\share)"));
+    CHECK_FALSE(isLocalDrivePath("//host/share"));
+    CHECK_FALSE(isLocalDrivePath("https://example.com/x"));
+    CHECK_FALSE(isLocalDrivePath("C:x"));
+
+    // a network link is never stat'ed automatically, so it is never "broken", only unchecked
+    Attachment net;
+    net.link = R"(\\evil.example\share\missing.pdf)";
+    CHECK_FALSE(linkBroken(net));
+    CHECK(linkUnchecked(net));
+    Attachment local;
+    local.link = R"(C:\definitely\not\here\x.pdf)";
+    CHECK(linkBroken(local));
+    CHECK_FALSE(linkUnchecked(local));
+    Attachment web;
+    web.link = "https://example.com/r.pdf";
+    CHECK_FALSE(linkBroken(web));
+    CHECK_FALSE(linkUnchecked(web));
+}
+
+TEST_CASE("Risky file names and safe temp names") {
+    for (const char* n : {"run.exe", "a.BAT", "x.cmd", "s.ps1", "v.vbs", "j.js", "w.wsf", "h.hta", "i.msi", "l.lnk", "u.url",
+                          "s.scr", "c.cpl", "r.reg", "j.jar", "noext", "trailing.exe.", R"(C:\dir\evil.com)", "dir/x.jse"})
+        CHECK(isRiskyFileName(n));
+    for (const char* n : {"receipt.pdf", "photo.JPG", "scan.png", "statement.csv", "notes.txt", R"(C:\a.b\invoice.pdf)"})
+        CHECK_FALSE(isRiskyFileName(n));
+
+    CHECK(safeTempFileName("receipt.pdf", "") == "receipt.pdf");
+    CHECK(safeTempFileName("Receipt", "scan.png") == "Receipt.png");
+    CHECK(safeTempFileName(R"(..\..\Startup\x.pdf)", "") == "x.pdf");
+    CHECK(safeTempFileName("a:b*c?.pdf", "") == "a_b_c_.pdf");
+    CHECK(safeTempFileName("CON.pdf", "") == "_CON.pdf");
+    CHECK(safeTempFileName("nul", "") == "_nul");
+    CHECK(safeTempFileName("x.pdf. . ", "") == "x.pdf");
+    CHECK(safeTempFileName("", "") == "attachment");
+    CHECK(safeTempFileName("...", "") == "attachment");
+}

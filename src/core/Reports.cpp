@@ -351,14 +351,17 @@ std::optional<ReportSpec> parseReportSpec(const std::string& text) {
             else if (k == "compare") s.compare = static_cast<CompareMode>(clampEnum(static_cast<int>(num()), 0, 3));
             else if (k == "compare_date") s.compareDate = specDate(v);
             else if (k == "columns") s.columns = static_cast<ColumnMode>(clampEnum(static_cast<int>(num()), 0, 2));
-            else if (k == "depth") s.depth = std::max(0, static_cast<int>(num()));
+            else if (k == "depth") s.depth = std::clamp(static_cast<int>(std::clamp<long long>(num(), 0, 99)), 0, 99);
             else if (k == "show_zero") s.showZero = num() != 0;
             else if (k == "accounts") s.accounts = parseIds(v);
             else if (k == "categories") s.categories = parseIds(v);
-            else if (k == "payee") s.payees.push_back(unesc(v));
+            else if (k == "payee") {
+                // a spec comes from a book, which may be crafted: bounded
+                if (s.payees.size() < 500) s.payees.push_back(unesc(v.substr(0, 500)));
+            }
             else if (k == "amount_min") s.amountMin = Money(num());
             else if (k == "amount_max") s.amountMax = Money(num());
-            else if (k == "text") s.text = unesc(v);
+            else if (k == "text") s.text = unesc(v.substr(0, 1000));
             else if (k == "status") {
                 s.uncleared = v.find('n') != std::string::npos;
                 s.cleared = v.find('c') != std::string::npos;

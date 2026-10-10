@@ -29,6 +29,7 @@
 #include "Forms.h"
 #include "Pdf.h"
 #include "QifExport.h"
+#include "Prefs.h"
 #include "Theme.h"
 #include "Widgets.h"
 
@@ -853,25 +854,15 @@ wxCheckBox* checkBox(FormPanel* B, const wxString& label, bool value) {
     return cb;
 }
 
-// The folder every export, PDF and check file goes to by default: the last one used, kept in the
-// book (export_dir) and for the session (another book opened later starts there too), else
-// Documents.
-wxString& sessionExportDir() {
-    static wxString d;
-    return d;
+// The folder every export, PDF and check file goes to by default: the last one used, a per-user
+// preference on this computer (never the book: a shared book must not choose where files are
+// written, or make the app look at a network path), else Documents. A book's old export_dir
+// meta is ignored.
+wxString defaultExportDir(const AppContext&) {
+    wxString d = prefs::Folder("export_dir");
+    return d.empty() ? wxStandardPaths::Get().GetDocumentsDir() : d;
 }
-wxString defaultExportDir(const AppContext& ctx) {
-    wxString d = theme::u8(ctx.ledger->meta("export_dir"));
-    if (!d.empty() && wxDirExists(d)) return d;
-    if (!sessionExportDir().empty() && wxDirExists(sessionExportDir())) return sessionExportDir();
-    return wxStandardPaths::Get().GetDocumentsDir();
-}
-void rememberExportDir(AppContext& ctx, const wxString& filePath) {
-    wxString dir = wxFileName(filePath).GetPath();
-    if (dir.empty()) return;
-    sessionExportDir() = dir;
-    ctx.ledger->setMeta("export_dir", theme::s8(dir));
-}
+void rememberExportDir(AppContext&, const wxString& filePath) { prefs::RememberFolderOf("export_dir", filePath); }
 
 wxString withCount(int n, const char* one, const char* many) {
     return theme::money(tf::Money(static_cast<int64_t>(n) * 100)).BeforeLast('.') + " " + (n == 1 ? one : many);
@@ -979,7 +970,7 @@ public:
         opts_->Add(orientL_, 0, wxALIGN_CENTER_VERTICAL);
         opts_->Add(orient_, 1, wxEXPAND);
         auto* flags = new wxBoxSizer(wxVERTICAL);
-        bom_ = checkBox(B, "UTF-8 with BOM (Excel opens accents correctly)", ctx_.ledger->meta("export_bom", "1") != "0");
+        bom_ = checkBox(B, "UTF-8 with BOM (Excel opens accents correctly)", prefs::GetBool("export_bom", true));
         bom_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) { Sync(false); });
         splits_ = checkBox(B, "Include split lines", true);
         splits_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) { Sync(false); });
@@ -1275,7 +1266,7 @@ private:
             return;
         }
         rememberExportDir(ctx_, fn.GetFullPath());
-        L.setMeta("export_bom", bom_->GetValue() ? "1" : "0");
+        prefs::SetBool("export_bom", bom_->GetValue());
         if (target_ == Target::ViewPdf) SavePageSetup(L, page_);
         if (ctx_.setStatus) ctx_.setStatus(wxString::Format(L"Exported %s to %s", what, fn.GetFullPath()));
         Accept();

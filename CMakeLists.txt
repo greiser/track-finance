@@ -111,6 +111,7 @@ set(TF_APP_SOURCES
   src/app/ExportPrint.cpp
   src/app/Attach.cpp
   src/app/PdfRender.cpp
+  src/app/Prefs.cpp
   src/app/views/AttachmentsView.cpp
   src/app/views/LotsView.cpp
   src/app/views/JournalView.cpp
@@ -149,6 +150,7 @@ add_executable(ledger_tests
   tests/test_attachments.cpp
   tests/test_quotes.cpp
   tests/test_views.cpp
+  tests/test_link_safety.cpp
 )
 target_link_libraries(ledger_tests PRIVATE ledger_core Catch2::Catch2WithMain)
 target_compile_definitions(ledger_tests PRIVATE TF_DATA_DIR="${CMAKE_SOURCE_DIR}/data" TF_TEST_DATA_DIR="${CMAKE_SOURCE_DIR}/tests/data")

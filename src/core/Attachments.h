@@ -66,8 +66,60 @@ bool isImageMime(const std::string& mime);
 AttachKind guessKind(const std::string& fileName);
 // "12.4 KB", "1.2 MB", "820 bytes"
 std::string formatSize(int64_t bytes);
-// A file link whose file no longer exists (URLs are never reported broken).
+// Where a link points. Books are shared, so a link is untrusted: only a LocalFile is ever touched
+// without the user asking (exists checks, thumbnails); a network path (\\host\share, //host,
+// file://host/...) or anything else is "not checked" until the user opens it.
+// Only http, https and mailto are ever handed to the shell (after the user confirms); every
+// other scheme (ms-msdt:, search-ms:, shell:, javascript:, ...) and anything that does not
+// resolve cleanly is Refused. A file: URL in any spelling and a bare path resolve to a
+// filesystem path, classified as a local drive or a network path.
+enum class LinkPlace { LocalFile, NetworkPath, WebUrl, Mail, Refused };
+struct LinkTarget {
+    LinkPlace place = LinkPlace::Refused;
+    std::string path;    // LocalFile / NetworkPath: the filesystem path (backslashes)
+    std::string url;     // WebUrl / Mail: the cleaned link
+    std::string scheme;  // lower case, "" for a bare path
+};
+LinkTarget resolveLink(const std::string& link);
+
+// What "Open" may do with an attachment, decided in one place and failing closed. `target` is the
+// only string the UI may hand to the shell: a decoded local or UNC path from resolveLink, a
+// cleaned http / https / mailto URL, or (OpenEmbeddedTemp) the sanitized temp file name.
+enum class OpenAction { Refuse, OpenLocalFile, ConfirmNetworkFile, ConfirmWebUrl, ConfirmMail, OpenEmbeddedTemp };
+enum class RefuseReason { None, LinkKind, Program, FileType };
+struct OpenDecision {
+    OpenAction action = OpenAction::Refuse;
+    std::string target;
+    RefuseReason reason = RefuseReason::None;
+    std::string folderPath;  // Refuse of a file type on a local link: the file, for "Show in folder"
+    std::string confirmType; // an Office document: confirm first, naming this type ("Word document")
+};
+// Which files the app hands to the shell: an allowlist (the denylist in isRiskyFileName can never
+// be complete). Viewable: pdf, png, jpg, jpeg, gif, bmp, tif, tiff, webp, heic, txt, csv. Office:
+// docx, xlsx, pptx, odt, ods, opened only after a confirmation naming the type. Everything else,
+// including no extension, a name ending in a dot or space, and macro-enabled Office files, is
+// Blocked. Case-insensitive, on the last extension of the resolved path.
+enum class FileTypeClass { Viewable, Office, Blocked };
+FileTypeClass openableType(const std::string& path, std::string* label = nullptr);
+OpenDecision decideOpen(const Attachment& a);
+// Whether the user must confirm before the shell gets the target: a network file, a web or mail
+// link, or an Office document (confirmType). A Refuse is never approved at all.
+bool needsApproval(const OpenDecision& d);
+LinkPlace linkPlace(const std::string& link);
+// "C:\..." or "C:/..." (a drive letter, not a device path such as \\?\ or \\.\).
+bool isLocalDrivePath(const std::string& path);
+// A file the shell would run rather than show: an executable or script extension (.exe, .bat,
+// .cmd, .ps1, .vbs, .js, .hta, .msi, .lnk, .url, .scr, .cpl, .reg, .jar, ...), or no extension.
+bool isRiskyFileName(const std::string& name);
+// A plain file name for a temp copy: no path separators or reserved characters, no device name
+// (CON, NUL, COM1, ...), no trailing dots or spaces; the original's extension kept when the
+// display name has none. Never empty.
+std::string safeTempFileName(const std::string& name, const std::string& origName);
+// A file link whose file no longer exists. Only local-drive links are checked: URLs and network
+// or unknown locations are never reported broken (they are not looked at automatically).
 bool linkBroken(const Attachment& a);
+// A file link the app does not check by itself (network or unknown location).
+bool linkUnchecked(const Attachment& a);
 // The file-name part of a path or URL.
 std::string baseName(const std::string& path);
 // Reads a whole file (UTF-8 path). nullopt when it cannot be read.

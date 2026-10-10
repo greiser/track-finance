@@ -558,7 +558,7 @@ public:
                 attachui::ShowViewer(this, ctx_, edit_);
             } else {
                 wxArrayString paths;
-                if (attachui::ChooseFiles(this, paths)) {
+                if (attachui::ChooseFiles(this, ctx_, paths)) {
                     wxString err;
                     for (auto& r : attachui::RecordsFromPaths(ctx_, tf::kNoId, paths, &err)) pending_.push_back(std::move(r));
                 }

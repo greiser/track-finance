@@ -300,6 +300,19 @@ TEST_CASE("Find: specs round-trip through text") {
     REQUIRE(back);
     CHECK(*back == s);
     CHECK_FALSE(parseSpec("garbage"));
+    // a crafted book: impossible dates are dropped, stages and text are bounded
+    auto bad = parseSpec("v=1\nfrom=20261399\nto=-5\ndate=99\namt_op=42\nattach=7\n");
+    REQUIRE(bad);
+    CHECK_FALSE(bad->current().from.valid());
+    CHECK_FALSE(bad->current().to.valid());
+    CHECK(bad->current().amountOp == AmountOp::Any);
+    CHECK(bad->current().attachments == 0);
+    std::string many = "v=1\n";
+    for (int i = 0; i < 1000; ++i) many += "--\n";
+    CHECK_FALSE(parseSpec(many));
+    auto longText = parseSpec("v=1\ntext=" + std::string(5000, 'x') + "\n");
+    REQUIRE(longText);
+    CHECK(longText->current().text.size() <= 1000);
 }
 
 TEST_CASE("Saved searches persist, re-run live, and are undoable") {

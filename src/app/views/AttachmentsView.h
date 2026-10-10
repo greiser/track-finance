@@ -1,4 +1,4 @@
-// Every attachment in the book (Tools > Attachments, Ctrl+Shift+L).
+// Every attachment in the book (Tools > Attachments, Ctrl+8).
 //
 // The header says what the book holds: how many attachments on how many transactions, the bytes
 // actually stored in the book (identical files once) and links, broken ones counted. A search box

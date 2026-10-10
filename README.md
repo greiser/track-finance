@@ -127,7 +127,7 @@ src/app/             track-finance.exe (wxWidgets)
                      clipboard (copied files or an image), link card, the register's hover preview, shell thumbnails
                      (IShellItemImageFactory) for other types, temp copies for Open
   PdfRender.*        first page(s) of a PDF rendered by Windows (Windows.Data.Pdf through C++/WinRT; no library)
-  views/AttachmentsView.* every attachment in the book (Tools > Attachments, Ctrl+Shift+L): totals, search, type
+  views/AttachmentsView.* every attachment in the book (Tools > Attachments, Ctrl+8): totals, search, type
                      filter, sortable table with thumbnails, preview panel and actions
   ExportPrint.*      the Export card (CSV / PDF / HTML of the view, QIF / all splits / account list of the book, live
                      preview), the Print card (page-accurate preview, printer, page setup; a custom wxPrintout) and
@@ -650,11 +650,11 @@ schedule uses them (a category asks for a replacement), and deleting a schedule 
 ## Export, print & checks: model and interaction count
 
 **Export** (File > Export... Ctrl+E, or the Export button on every report, register, find results, holdings and the
-budget; File > Export as PDF..., Ctrl+Shift+E, opens it on the PDF tile). One card: the format as tiles (this view: CSV, PDF, web page; the whole book: QIF, every split as CSV, the
+budget; File > Export as PDF..., Ctrl+Alt+P, opens it on the PDF tile). One card: the format as tiles (this view: CSV, PDF, web page; the whole book: QIF, every split as CSV, the
 account list), the options of that format (numbers as shown or raw, UTF-8 BOM, split lines; orientation and fit for
 PDF), a live preview (the CSV as a spreadsheet opens it, the PDF's first page, the first QIF lines) and the path,
-prefilled in the last export folder (the last folder any export, PDF or check file went to, kept in the book and for
-the session; Documents the first time) with a name that says what it is ("Income statement Jan - Sep 2026.csv"). Enter
+prefilled in the last export folder (the last folder any export, PDF or check file went to: a per-user setting on this
+computer, never the book; Documents the first time) with a name that says what it is ("Income statement Jan - Sep 2026.csv"). Enter
 exports; the status bar says how many rows went where. Every report is a table model (`Reports.h`), so a CSV holds the
 figures and totals exactly as on screen. The register export is oldest first with Payment, Deposit, a signed Amount
 and the running Balance (one row per transaction; split lines optional). PDF: vector, paginated, a header with the
@@ -687,7 +687,7 @@ and the ones after stay queued for reprinting.
 | Sub-task | Ours | GnuCash 5.17 | Quicken |
 |---|---|---|---|
 | Export the open report to CSV | Ctrl+E (or Export), Enter: **2** | 5 (HTML only) | 5 (Excel) |
-| ... to PDF | Ctrl+Shift+E, Enter: **2** (or Export, PDF tile, Enter: 3) | 2 (no options) | 4 |
+| ... to PDF | Ctrl+Alt+P, Enter: **2** (or Export, PDF tile, Enter: 3) | 2 (no options) | 4 |
 | Export a register to CSV | Ctrl+E, Enter: **2** | 19 (10 at best) | 5 (copy) |
 | Whole book to QIF | Ctrl+E, QIF tile, Enter: **3** (or File > Export Book to QIF, Enter: **3**) | not available | 7 |
 | Print a report to a PDF printer | Ctrl+P, Print, file name, Save: **4** (printer remembered) | 4 (no preview) | 10 |
@@ -706,6 +706,22 @@ mime type, size, hash, date added and position. A **link** keeps only a file pat
 a file link whose target was moved or renamed shows as broken (a red mark in the register and the list), and links are
 re-checked whenever the app is re-activated. Older books gain both tables when opened; nothing else changes.
 
+**Books are shared, so a link is untrusted.** Every link is decoded and resolved once (`resolveLink`): a local-drive
+file, a network path (UNC, `file://host/...` in any spelling), an http / https web address or a mailto address; every
+other scheme (ms-msdt:, search-ms:, shell:, javascript:, ...), device paths, double or encoded separators, control
+characters, alternate data streams, trailing dots or spaces, 8.3 short names and the characters Windows forbids in
+names are refused ("This kind of link is not opened from a book", with Copy link). Only local-drive links are ever
+looked at by themselves (broken marks, previews); a network link shows "network location, not checked" and is read
+only when the user opens it, after a confirmation that shows the full target. **Open** (`decideOpen`) hands the shell
+only the resolved target, and only file types on an allowlist: PDF, pictures (png, jpg, gif, bmp, tif, webp, heic),
+txt and csv directly; Word, Excel, PowerPoint and OpenDocument files after a confirmation naming the type; everything
+else (programs, scripts, shortcuts, macro-enabled Office files, no extension, "invoice.pdf.exe") is not opened and offers
+Save as... or Show in folder. Web and mail links open after a confirmation. An embedded file opens as a read-only temp
+copy with a sanitized name, marked as downloaded from the internet (Zone.Identifier, ZoneId=3, so Office uses Protected
+View); temp copies are deleted when the app starts and exits. The folders the file choosers and exports start in are a
+per-user setting on this computer (`%APPDATA%\TrackFinance\settings.ini`, or the file `TF_SETTINGS` names), never stored in the
+book, and only a local-drive folder is used.
+
 Ways in: the register's paperclip column (click: the viewer, or straight to the file chooser when there is nothing
 yet; hover: a preview of the receipt and the list), the **Attach...** button over the register, Edit > **Attach File
 to Transaction** (Ctrl+Shift+A), Edit > **Paste as Attachment** (Ctrl+Shift+V: a copied file, or an image such as a
@@ -721,7 +737,7 @@ starts the default app (an embedded file opens as a temp copy), Save as (Ctrl+S)
 Rename (F2), Remove (Delete), the type picker; Insert / Ctrl+O adds files, Ctrl+V pastes, Ctrl+L links, files can be
 dropped anywhere on the card, and Ctrl+Z / Ctrl+Y undo and redo inside it. Every change is one undoable command;
 **deleting a transaction keeps its attachments** (with their contents) so Ctrl+Z brings them back. Contents nothing
-uses any more are dropped the next time the book is opened. **Tools > Attachments** (Ctrl+Shift+L) lists every
+uses any more are dropped the next time the book is opened. **Tools > Attachments** (Ctrl+8) lists every
 attachment with its date, payee, account, amount, type and size, the bytes the book stores, links and broken ones;
 search and type filter; "Transactions without a receipt" opens Find with that criterion. Find has **Attached** /
 **Not attached** chips. Import and export are unchanged (QIF / CSV carry no attachments).
@@ -736,7 +752,7 @@ search and type filter; "Transactions without a receipt" opens Find with that cr
 | Open it in its app | + Enter: **3** | 4 | 1 |
 | Save a copy | open the account, paperclip, Ctrl+S, Save: **4** | 8 | not possible |
 | Remove one (undoable) | open the account, paperclip, Delete: **3** | 6 (no undo) | 7 (no undo) |
-| List every document | Ctrl+Shift+L: **1** (or Tools > Attachments: 2) | not available | 3 |
+| List every document | Ctrl+8: **1** (or Tools > Attachments: 2) | not available | 3 |
 
 ## Online price quotes: model and interaction count
 

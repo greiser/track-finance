@@ -1597,7 +1597,7 @@ void RegisterEntryRow::AttachClicked() {
         return;
     }
     wxArrayString paths;
-    if (attachui::ChooseFiles(this, paths)) AddPending(paths);
+    if (attachui::ChooseFiles(this, ctx_, paths)) AddPending(paths);
 }
 
 void RegisterEntryRow::AddPending(const wxArrayString& paths) {
