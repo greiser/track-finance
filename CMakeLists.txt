@@ -64,6 +64,8 @@ add_library(ledger_core STATIC
   src/core/Checks.cpp
   src/core/Sha256.cpp
   src/core/Attachments.cpp
+  src/core/Json.cpp
+  src/core/Quotes.cpp
 )
 target_include_directories(ledger_core PUBLIC src/core)
 target_link_libraries(ledger_core PUBLIC unofficial::sqlite3::sqlite3)
@@ -109,10 +111,13 @@ set(TF_APP_SOURCES
   src/app/Attach.cpp
   src/app/PdfRender.cpp
   src/app/views/AttachmentsView.cpp
+  src/app/Http.cpp
+  src/app/QuoteDialogs.cpp
 )
 add_executable(track-finance WIN32 ${TF_APP_SOURCES} src/app/app.rc src/app/track-finance.manifest)
 target_include_directories(track-finance PRIVATE src/app)
-target_link_libraries(track-finance PRIVATE ledger_core wx::core wx::base)
+# winhttp: online price quotes (a Windows system DLL; nothing new ships next to the exe)
+target_link_libraries(track-finance PRIVATE ledger_core wx::core wx::base winhttp)
 set_target_properties(track-finance PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 endif()
 
@@ -138,9 +143,10 @@ add_executable(ledger_tests
   tests/test_reports.cpp
   tests/test_export.cpp
   tests/test_attachments.cpp
+  tests/test_quotes.cpp
 )
 target_link_libraries(ledger_tests PRIVATE ledger_core Catch2::Catch2WithMain)
-target_compile_definitions(ledger_tests PRIVATE TF_DATA_DIR="${CMAKE_SOURCE_DIR}/data")
+target_compile_definitions(ledger_tests PRIVATE TF_DATA_DIR="${CMAKE_SOURCE_DIR}/data" TF_TEST_DATA_DIR="${CMAKE_SOURCE_DIR}/tests/data")
 set_target_properties(ledger_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 include(Catch)
 catch_discover_tests(ledger_tests DISCOVERY_MODE PRE_TEST)

@@ -12,6 +12,7 @@
 #include "BudgetDialogs.h"
 #include "CategoryDialogs.h"
 #include "InvestDialogs.h"
+#include "QuoteDialogs.h"
 #include "Invest.h"
 #include "NavSidebar.h"
 #include "Theme.h"
@@ -58,6 +59,9 @@ enum MenuIds {
     ID_INV_DIV,
     ID_INV_PRICES,
     ID_INV_NEW,
+    ID_INV_ONLINE,
+    ID_INV_HISTORY,
+    ID_INV_QUOTE_SETTINGS,
     ID_FIND,
     ID_FIND_NEW,
     ID_FIND_SAVE,
@@ -264,7 +268,10 @@ void MainFrame::BuildMenu() {
     inv->Append(ID_INV_DIV, "&Dividend...\tCtrl+Shift+D");
     inv->Append(ID_INV_NEW, "Other &Transaction...\tCtrl+T");
     inv->AppendSeparator();
-    inv->Append(ID_INV_PRICES, "&Update Prices...\tCtrl+Shift+P");
+    inv->Append(ID_INV_ONLINE, "Update Prices &Online\tF9");
+    inv->Append(ID_INV_PRICES, "Enter Prices by &Hand...\tCtrl+Shift+P");
+    inv->Append(ID_INV_HISTORY, "Price Histor&y...\tCtrl+Shift+H");
+    inv->Append(ID_INV_QUOTE_SETTINGS, "Online &Quote Settings...");
     auto* rep = reportsMenu_ = new wxMenu;
     rep->Append(ID_VIEW_REPORTS + 0, "Reports &Home");
     rep->AppendSeparator();
@@ -623,6 +630,41 @@ void MainFrame::BuildMenu() {
     Bind(wxEVT_MENU, invAct(2), ID_INV_DIV);
     Bind(wxEVT_MENU, invAct(3), ID_INV_PRICES);
     Bind(wxEVT_MENU, invAct(4), ID_INV_NEW);
+    // Online quotes work from anywhere: no need to open the holdings first.
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) {
+        if (current_ == ViewId::Holdings) static_cast<HoldingsView*>(View(ViewId::Holdings))->UpdatePricesOnline();
+        else quoteui::UpdateOnline(this, ctx_);
+    }, ID_INV_ONLINE);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) {
+        if (current_ == ViewId::Holdings) {
+            static_cast<HoldingsView*>(View(ViewId::Holdings))->ShowPriceHistory();
+            return;
+        }
+        // the first holding of the first investment account, else the first security
+        tf::Id sec = tf::kNoId, acct = tf::kNoId;
+        for (auto& a : ctx_.ledger->accounts())
+            if (tf::isInvestmentAccount(a) && !a.hidden) {
+                auto p = tf::portfolio(*ctx_.ledger, a.id);
+                if (!p.holdings.empty()) {
+                    sec = p.holdings.front().security.id;
+                    acct = a.id;
+                    break;
+                }
+            }
+        if (sec == tf::kNoId) {
+            auto all = tf::securities(*ctx_.ledger);
+            if (all.empty()) {
+                wxMessageBox("There are no securities yet. Buy one first (Investments > Buy).", "Price history", wxOK | wxICON_INFORMATION, this);
+                return;
+            }
+            sec = all.front().id;
+        }
+        quoteui::PriceHistory(this, ctx_, sec, acct);
+    }, ID_INV_HISTORY);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) {
+        if (current_ == ViewId::Holdings) static_cast<HoldingsView*>(View(ViewId::Holdings))->ShowQuoteSettings();
+        else quoteui::QuoteSettings(this, ctx_);
+    }, ID_INV_QUOTE_SETTINGS);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) {
         e.SetText(current_ == ViewId::Categories ? wxString("New &Category...\tCtrl+Shift+N") : wxString("New &Account...\tCtrl+Shift+N"));
     }, ID_ACCT_NEW);
@@ -702,7 +744,11 @@ void MainFrame::UpdateTitle() {
 }
 
 void MainFrame::RunSchedulesOnOpen() {
-    CallAfter([this] { schedui::RunOnOpen(this, ctx_); });
+    CallAfter([this] {
+        schedui::RunOnOpen(this, ctx_);
+        // prices online in the background when the book asks for it (off by default)
+        quoteui::UpdateOnOpen(this, ctx_);
+    });
 }
 
 void MainFrame::OnOpen() {

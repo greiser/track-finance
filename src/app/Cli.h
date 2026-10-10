@@ -5,6 +5,7 @@
 //   track-finance.exe --db <file> --shot <view> --out <png> [--size 1440x900] [--state <name>]
 //   track-finance.exe --fixture <db> [--data-dir <dir>]
 //   track-finance.exe --bench-import <qif> --db <new.db>
+//   track-finance.exe --update-prices --db <file>   (online quotes, headless; see QuoteDialogs.h)
 // Shot views: accounts, register, register_entry, budget, reports_spending, reports_income,
 //             reports_networth, import, reconcile
 #pragma once
@@ -20,6 +21,7 @@ struct CliOptions {
     std::string fixture;
     std::string benchQif;
     std::string dataDir;
+    bool updatePrices = false;
     bool help = false;
 };
 

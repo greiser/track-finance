@@ -17,6 +17,7 @@
 #include "Attach.h"
 #include "Attachments.h"
 #include "InvestDialogs.h"
+#include "QuoteDialogs.h"
 #include "Theme.h"
 #include "Widgets.h"
 
@@ -438,7 +439,8 @@ private:
 class HoldingsTable : public CardTable {
 public:
     explicit HoldingsTable(wxWindow* parent) : CardTable(parent, "Holdings") {
-        SetHint("Up and Down select a holding. Enter opens it. B buys, S sells, D records a dividend, P updates prices.");
+        SetHint("Up and Down select a holding. Enter opens its price history. B buys, S sells, D records a dividend, U updates prices "
+                "online, P enters prices by hand.");
     }
     void Set(const tf::Portfolio& p) {
         p_ = p;
@@ -772,8 +774,11 @@ HoldingsView::HoldingsView(wxWindow* parent, AppContext& ctx) : ViewBase(parent,
         tf::TableDoc d;
         if (BuildExportDoc(d)) exportui::ExportDoc(this, ctx_, &d);
     };
-    auto* prices = new FlatButton(bar, "Update prices", ButtonStyle::Secondary);
-    prices->SetAccessibleName("Update prices (P)");
+    auto* prices = new FlatButton(bar, "Enter prices", ButtonStyle::Secondary);
+    prices->SetAccessibleName("Enter prices by hand (P)");
+    online_ = new FlatButton(bar, wxString(L"\x21BB  Update online"), ButtonStyle::Secondary);
+    online_->SetAccessibleName("Update prices online (F9 or U)");
+    online_->onClick = [this] { UpdatePricesOnline(); };
     auto* div = new FlatButton(bar, "Dividend", ButtonStyle::Secondary);
     div->SetAccessibleName("Record dividend (D)");
     sell_ = new FlatButton(bar, "Sell", ButtonStyle::Secondary);
@@ -789,10 +794,14 @@ HoldingsView::HoldingsView(wxWindow* parent, AppContext& ctx) : ViewBase(parent,
                                 "&Add shares (already owned)...", "Re&move shares...", "Stock s&plit..."};
         for (int i = 0; i < 8; ++i) m.Append(100 + i, labels[i]);
         m.AppendSeparator();
-        m.Append(200, "&Edit security and prices...");
+        m.Append(201, "Price &history...\tH");
+        m.Append(202, "Online &quote settings...");
+        m.Append(200, "&Edit security...");
         int id = more->GetPopupMenuSelectionFromUser(m, wxPoint(0, more->GetSize().y + 2));
         if (id >= 100 && id < 108) StartAction(acts[id - 100]);
         else if (id == 200) EditSelectedSecurity();
+        else if (id == 201) ShowPriceHistory();
+        else if (id == 202) ShowQuoteSettings();
     };
     prices->onClick = [this] { UpdatePrices(); };
     div->onClick = [this] { StartAction(tf::InvAction::Dividend); };
@@ -802,6 +811,7 @@ HoldingsView::HoldingsView(wxWindow* parent, AppContext& ctx) : ViewBase(parent,
     bs->Add(exportBtn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4);
     bs->Add(more, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4);
     bs->Add(prices, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
+    bs->Add(online_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
     bs->Add(div, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
     bs->Add(sell_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
     bs->Add(buy_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, kMargin);
@@ -841,7 +851,7 @@ HoldingsView::HoldingsView(wxWindow* parent, AppContext& ctx) : ViewBase(parent,
     SetSizer(s);
 
     holdings_->onActivate = [this](int r) {
-        if (holdings_->HoldingAt(r) >= 0) EditSelectedSecurity();
+        if (holdings_->HoldingAt(r) >= 0) ShowPriceHistory();
         else if (holdings_->IsCashRow(r)) StartAction(tf::InvAction::TransferIn);
     };
     holdings_->onMenu = [this](int r, wxPoint pt) {
@@ -854,8 +864,10 @@ HoldingsView::HoldingsView(wxWindow* parent, AppContext& ctx) : ViewBase(parent,
         m.Append(5, "Stock s&plit...")->Enable(h);
         m.Append(6, "Re&move shares...")->Enable(h);
         m.AppendSeparator();
-        m.Append(7, "&Update prices...\tP");
-        m.Append(8, "&Edit security and prices...\tEnter")->Enable(h);
+        m.Append(11, "Update prices &online\tU");
+        m.Append(7, "Enter &prices by hand...\tP");
+        m.Append(12, "Price &history...\tEnter")->Enable(h);
+        m.Append(8, "&Edit security...")->Enable(h);
         m.AppendSeparator();
         m.Append(9, "Transfer cash &in...");
         m.Append(10, "Transfer cash &out...");
@@ -871,6 +883,8 @@ HoldingsView::HoldingsView(wxWindow* parent, AppContext& ctx) : ViewBase(parent,
             case 8: EditSelectedSecurity(); break;
             case 9: StartAction(tf::InvAction::TransferIn); break;
             case 10: StartAction(tf::InvAction::TransferOut); break;
+            case 11: UpdatePricesOnline(); break;
+            case 12: ShowPriceHistory(); break;
             default: break;
         }
     };
@@ -915,7 +929,11 @@ HoldingsView::HoldingsView(wxWindow* parent, AppContext& ctx) : ViewBase(parent,
         e.Skip();
         CallAfter([this] { Layout_(); });
     });
+    // an online update running in the background shows its progress in the note
+    quoteui::SetProgressListener(this, [this] { UpdateNote(); });
 }
+
+HoldingsView::~HoldingsView() { quoteui::RemoveProgressListener(this); }
 
 tf::Id HoldingsView::SelectedTransaction() const {
     const auto* row = txns_ ? txns_->Row(txns_->Selection()) : nullptr;
@@ -932,6 +950,8 @@ bool HoldingsView::HandleKey(wxKeyEvent& e) {
         case 'S': StartAction(tf::InvAction::Sell); return true;
         case 'D': StartAction(tf::InvAction::Dividend); return true;
         case 'P': UpdatePrices(); return true;
+        case 'U': UpdatePricesOnline(); return true;
+        case 'H': ShowPriceHistory(); return true;
         case 'N': StartAction(tf::InvAction::Buy); return true;
         default: return false;
     }
@@ -1009,18 +1029,34 @@ void HoldingsView::Reload() {
     holdings_->Set(port_);
     txns_->Set(reg);
     int n = static_cast<int>(port_.holdings.size());
-    tf::Date priced;
-    for (auto& h : port_.holdings)
-        if (h.priced && h.priceDate > priced) priced = h.priceDate;
-    wxString note = wxString::Format(n == 1 ? "%d position" : "%d positions", n);
-    if (priced.valid()) note += wxString(L"  \x00B7  prices as of ") + theme::date(priced);
-    note += wxString(L"  \x00B7  cost basis first in, first out");
-    if (auto* hn = FindWindowByName("holdingsNote", this)) static_cast<wxStaticText*>(hn)->SetLabel(note);
+    UpdateNote();
     if (auto* tn = FindWindowByName("txnNote", this))
         static_cast<wxStaticText*>(tn)->SetLabel(wxString::Format(reg.size() == 1 ? "%zu entry" : "%zu entries", reg.size()) +
                                                  wxString(L"  \x00B7  newest first  \x00B7  Enter edits, Delete removes"));
     sell_->SetEnabledLook(n > 0);
     Layout_();
+}
+
+void HoldingsView::UpdateNote() {
+    int n = static_cast<int>(port_.holdings.size());
+    tf::Date priced;
+    for (auto& h : port_.holdings)
+        if (h.priced && h.priceDate > priced) priced = h.priceDate;
+    wxString note = wxString::Format(n == 1 ? "%d position" : "%d positions", n);
+    if (priced.valid()) note += wxString(L"  \x00B7  prices as of ") + theme::date(priced);
+    wxString running = quoteui::RunningText();
+    wxString stamp = quoteui::UpdatedStamp(ctx_);
+    if (!running.empty()) note += wxString(L"  \x00B7  ") + running;
+    else if (!stamp.empty()) note += wxString(L"  \x00B7  ") + stamp;
+    note += wxString(L"  \x00B7  cost basis first in, first out");
+    if (auto* hn = FindWindowByName("holdingsNote", this)) {
+        auto* st = static_cast<wxStaticText*>(hn);
+        if (st->GetLabel() != note) {
+            st->SetLabel(note);
+            st->GetParent()->Layout();
+        }
+    }
+    if (online_) online_->SetEnabledLook(running.empty());
 }
 
 void HoldingsView::Layout_() {
@@ -1064,6 +1100,35 @@ void HoldingsView::UpdatePrices() {
     Return from = Origin();
     invui::UpdatePrices(this, ctx_, account_, SelectedSecurity());
     Refocus(from);  // prices can reorder the holdings: the same holding stays selected
+}
+
+void HoldingsView::UpdatePricesOnline() {
+    Return from = Origin();
+    quoteui::UpdateOnline(this, ctx_);
+    Refocus(from);
+}
+
+void HoldingsView::ShowPriceHistory() {
+    tf::Id sec = SelectedSecurity();
+    if (sec == tf::kNoId && !port_.holdings.empty()) sec = port_.holdings.front().security.id;
+    if (sec == tf::kNoId) {
+        auto all = tf::securities(*ctx_.ledger);
+        if (all.empty()) return;
+        sec = all.front().id;
+    }
+    Return from = Origin();
+    quoteui::PriceHistory(this, ctx_, sec, account_);
+    if (!from.txns) {
+        from.sec = sec;
+        from.cash = false;
+    }
+    Refocus(from);
+}
+
+void HoldingsView::ShowQuoteSettings() {
+    Return from = Origin();
+    quoteui::QuoteSettings(this, ctx_, SelectedSecurity());
+    Refocus(from);
 }
 
 void HoldingsView::EditSelectedSecurity() {

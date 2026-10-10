@@ -282,6 +282,12 @@ Id createSecurity(Ledger& l, Security s) {
     st.bindAll(s.symbol, s.name, static_cast<int>(s.type), s.notes);
     st.run();
     Id id = l.db().lastInsertId();
+    // bonds and "other" (private, 401(k) funds...) have no public quote: online quotes start off
+    if (s.type == SecurityType::Bond || s.type == SecurityType::Other) {
+        auto off = l.db().prepare("UPDATE securities SET quote_on=0 WHERE id=?");
+        off.bind(1, id);
+        off.run();
+    }
     l.touch();
     return id;
 }
@@ -316,8 +322,9 @@ void setPrice(Ledger& l, Id securityId, Date date, int64_t price) {
     if (!security(l, securityId)) fail("That security no longer exists.");
     if (!date.valid()) fail("Enter the date of the price.");
     if (price <= 0) fail("Enter a price above zero.");
-    auto st = l.db().prepare("INSERT INTO prices(security_id,date,price) VALUES(?,?,?) "
-                             "ON CONFLICT(security_id,date) DO UPDATE SET price=excluded.price");
+    // a price typed by hand is manual (source ''), also when it replaces an online price
+    auto st = l.db().prepare("INSERT INTO prices(security_id,date,price,source,fetched) VALUES(?,?,?,'',0) "
+                             "ON CONFLICT(security_id,date) DO UPDATE SET price=excluded.price,source='',fetched=0");
     st.bindAll(securityId, date.ymd, price);
     st.run();
     l.touch();
@@ -333,16 +340,20 @@ void deletePrice(Ledger& l, Id securityId, Date date) {
 std::vector<PricePoint> priceHistory(const Ledger& l, Id securityId) {
     std::vector<PricePoint> out;
     {
-        auto st = l.db().prepare("SELECT date,price FROM prices WHERE security_id=?");
+        auto st = l.db().prepare("SELECT date,price,source,fetched FROM prices WHERE security_id=?");
         st.bind(1, securityId);
-        while (st.step()) out.push_back({Date(st.i32(0)), st.i64(1), true, kNoId});
+        while (st.step()) out.push_back({Date(st.i32(0)), st.i64(1), true, kNoId, st.str(2), st.i64(3)});
     }
     {
         auto st = l.db().prepare(
-            "SELECT t.date,i.price,i.txn_id FROM inv_txn i JOIN transactions t ON t.id=i.txn_id "
+            "SELECT t.date,i.price,i.txn_id,i.action FROM inv_txn i JOIN transactions t ON t.id=i.txn_id "
             "WHERE i.security_id=? AND i.price>0 AND i.action IN (0,1,3,8)");
         st.bind(1, securityId);
-        while (st.step()) out.push_back({Date(st.i32(0)), st.i64(1), false, st.i64(2)});
+        while (st.step()) {
+            PricePoint p{Date(st.i32(0)), st.i64(1), false, st.i64(2)};
+            p.action = st.i32(3);
+            out.push_back(p);
+        }
     }
     std::stable_sort(out.begin(), out.end(), [](const PricePoint& a, const PricePoint& b) {
         if (a.date != b.date) return a.date > b.date;
@@ -356,9 +367,9 @@ std::optional<PricePoint> latestPrice(const Ledger& l, Id securityId, std::optio
     int lim = asOf ? asOf->ymd : 99991231;
     std::optional<PricePoint> best;
     {
-        auto st = l.db().prepare("SELECT date,price FROM prices WHERE security_id=? AND date<=? ORDER BY date DESC LIMIT 1");
+        auto st = l.db().prepare("SELECT date,price,source,fetched FROM prices WHERE security_id=? AND date<=? ORDER BY date DESC LIMIT 1");
         st.bindAll(securityId, lim);
-        if (st.step()) best = PricePoint{Date(st.i32(0)), st.i64(1), true, kNoId};
+        if (st.step()) best = PricePoint{Date(st.i32(0)), st.i64(1), true, kNoId, st.str(2), st.i64(3)};
     }
     {
         auto st = l.db().prepare(

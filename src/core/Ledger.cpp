@@ -199,6 +199,38 @@ CREATE TABLE IF NOT EXISTS inv_txn(
   lot_txn_id INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS inv_acct ON inv_txn(account_id);
 )SQL");
+        // Online price quotes (Quotes.h). Books made before them gain, in one transaction, the
+        // per-security quote settings (on for stocks, ETFs and funds; off for bonds and "other",
+        // which have no public quote), the source of each price ('' = typed by hand, so every
+        // existing price stays manual) and the last result of each security. No price, holding
+        // or balance changes.
+        if (!hasCol("securities", "quote_on") || !hasCol("securities", "quote_symbol") || !hasCol("securities", "quote_source") ||
+            !hasCol("prices", "source") || !hasCol("prices", "fetched")) {
+            DbTxn tx(db_);
+            if (!hasCol("securities", "quote_on")) {
+                db_.exec("ALTER TABLE securities ADD COLUMN quote_on INTEGER NOT NULL DEFAULT 1");
+                db_.exec("UPDATE securities SET quote_on=0 WHERE type IN (3,4)");
+            }
+            if (!hasCol("securities", "quote_symbol")) db_.exec("ALTER TABLE securities ADD COLUMN quote_symbol TEXT NOT NULL DEFAULT ''");
+            if (!hasCol("securities", "quote_source")) db_.exec("ALTER TABLE securities ADD COLUMN quote_source TEXT NOT NULL DEFAULT ''");
+            if (!hasCol("prices", "source")) db_.exec("ALTER TABLE prices ADD COLUMN source TEXT NOT NULL DEFAULT ''");
+            if (!hasCol("prices", "fetched")) db_.exec("ALTER TABLE prices ADD COLUMN fetched INTEGER NOT NULL DEFAULT 0");
+            tx.commit();
+        }
+        db_.exec(R"SQL(
+CREATE TABLE IF NOT EXISTS quote_status(
+  security_id INTEGER PRIMARY KEY,
+  ok INTEGER NOT NULL DEFAULT 0,
+  error INTEGER NOT NULL DEFAULT 0,
+  message TEXT NOT NULL DEFAULT '',
+  source TEXT NOT NULL DEFAULT '',
+  date INTEGER NOT NULL DEFAULT 0,
+  price INTEGER NOT NULL DEFAULT 0,
+  prev_close INTEGER NOT NULL DEFAULT 0,
+  time_label TEXT NOT NULL DEFAULT '',
+  fetched INTEGER NOT NULL DEFAULT 0,
+  added INTEGER NOT NULL DEFAULT 0);
+)SQL");
     }
     // Saved searches (Find across all accounts). Older books gain the table when opened; the
     // criteria are stored as text (see Find.h), so new kinds of criteria need no migration.

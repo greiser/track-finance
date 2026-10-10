@@ -10,8 +10,10 @@
 // amount, realized gain and the running cash balance. Enter/F2 edits, Delete deletes (Ctrl+Z
 // restores it), Insert starts a new one.
 //
-// Keys anywhere in the view: B buy, S sell, D dividend, P update prices, N new transaction
-// (any action); each starts from the selected holding. All actions are also toolbar buttons and
+// Keys anywhere in the view: B buy, S sell, D dividend, P enter prices by hand, U update prices
+// online (also F9 anywhere), H price history, N new transaction (any action); each starts from
+// the selected holding. The note above the holdings says when prices were last updated online
+// (and shows the progress while an update runs). All actions are also toolbar buttons and
 // context-menu items, and every mutation is one undoable command.
 #pragma once
 #include "Invest.h"
@@ -26,6 +28,7 @@ class wxStaticText;
 class HoldingsView : public ViewBase {
 public:
     HoldingsView(wxWindow* parent, AppContext& ctx);
+    ~HoldingsView() override;
     void Reload() override;
     void Navigate(const NavRequest& req) override;
     bool ApplyState(const wxString& state) override;
@@ -38,7 +41,10 @@ public:
     // Opens the transaction form for `a`, starting from the selected holding when it applies
     // (fromSelection false: with the symbol empty, as the toolbar's Buy does).
     void StartAction(tf::InvAction a, bool fromSelection = true);
-    void UpdatePrices();
+    void UpdatePrices();         // typed by hand, one date
+    void UpdatePricesOnline();   // F9 / U: every security with online quotes on
+    void ShowPriceHistory();     // the selected holding's chart and prices (Enter, H)
+    void ShowQuoteSettings();
     void EditSelectedSecurity();
     void EditTxn(tf::Id txnId);
     void DeleteTxn(tf::Id txnId);
@@ -46,6 +52,7 @@ public:
 
 private:
     void Layout_();
+    void UpdateNote();
     bool HandleKey(wxKeyEvent& e);
     // Where the keyboard goes back to once a form closes: a table and the row the change is about.
     struct Return {
@@ -73,4 +80,5 @@ private:
     InvTxnTable* txns_ = nullptr;
     FlatButton* buy_ = nullptr;
     FlatButton* sell_ = nullptr;
+    FlatButton* online_ = nullptr;
 };

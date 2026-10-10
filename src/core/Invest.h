@@ -93,10 +93,16 @@ void updateSecurity(Ledger& l, const Security& s);
 struct PricePoint {
     Date date;
     int64_t price = 0;
-    bool manual = true;     // false: the price of a trade (buy, sell, reinvest)
+    bool manual = true;     // true: a stored price (typed by hand or downloaded); false: the price of a trade
     Id txnId = kNoId;       // trade it came from
+    std::string source;     // stored prices: "" typed by hand, else the quote provider ("yahoo", "nasdaq")
+    int64_t fetched = 0;    // downloaded prices: when (unix seconds)
+    int action = -1;        // trades: the InvAction (Buy, Sell, Reinvest, AddShares)
+    bool online() const { return manual && !source.empty(); }
+    bool typed() const { return manual && source.empty(); }
 };
-// Manual price on a date (replaces that day's manual price). price must be > 0.
+// Price typed by hand on a date (replaces that day's stored price, also a downloaded one, and is
+// marked manual). price must be > 0.
 void setPrice(Ledger& l, Id securityId, Date date, int64_t price);
 void deletePrice(Ledger& l, Id securityId, Date date);
 // Manual and trade prices, newest first.

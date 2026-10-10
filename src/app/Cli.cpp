@@ -5,11 +5,14 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <filesystem>
 #include <iostream>
 
 #include "Fixture.h"
+#include "Http.h"
 #include "QifImport.h"
+#include "Quotes.h"
 
 namespace fs = std::filesystem;
 
@@ -20,7 +23,8 @@ std::string usageText() {
            "      views: accounts register register_entry budget reports_spending reports_income\n"
            "             reports_networth import reconcile\n"
            "  track-finance.exe --fixture <db> [--data-dir <dir>]\n"
-           "  track-finance.exe --bench-import <qif> --db <new.db>\n";
+           "  track-finance.exe --bench-import <qif> --db <new.db>\n"
+           "  track-finance.exe --update-prices --db <file>      (prices online, no window; TF_QUOTES_BASEURL overrides the providers)\n";
 }
 
 bool parseCli(const std::vector<std::string>& args, CliOptions& o, std::string& err) {
@@ -41,6 +45,7 @@ bool parseCli(const std::vector<std::string>& args, CliOptions& o, std::string& 
         else if (a == "--fixture") { if (!next(o.fixture)) return false; }
         else if (a == "--bench-import") { if (!next(o.benchQif)) return false; }
         else if (a == "--data-dir") { if (!next(o.dataDir)) return false; }
+        else if (a == "--update-prices") { o.updatePrices = true; }
         else if (a == "--size") {
             std::string s;
             if (!next(s)) return false;
@@ -59,6 +64,10 @@ bool parseCli(const std::vector<std::string>& args, CliOptions& o, std::string& 
     }
     if (!o.shotView.empty() && (o.out.empty() || o.db.empty())) {
         err = "--shot needs --db and --out";
+        return false;
+    }
+    if (o.updatePrices && o.db.empty()) {
+        err = "--update-prices needs --db";
         return false;
     }
     if (!o.benchQif.empty() && o.db.empty()) {
@@ -127,6 +136,39 @@ int runHeadless(const CliOptions& o) {
             return 0;
         } catch (const std::exception& e) {
             std::fprintf(stderr, "bench failed: %s\n", e.what());
+            return 1;
+        }
+    }
+    if (o.updatePrices) {
+        // The same update as Investments > Update Prices Online, without a window: one line per
+        // security, then the book is saved (one transaction). Exit 0 when anything was updated
+        // (or there was nothing to do), 1 when every security failed.
+        try {
+            tf::Ledger l(o.db);
+            auto jobs = tf::quoteJobs(l, tf::Date::today());
+            auto ep = tf::QuoteEndpoints::fromEnvironment();
+            HttpClient http;
+            tf::ProviderHealth health;
+            std::vector<tf::QuoteResult> results;
+            for (auto& j : jobs) results.push_back(tf::fetchQuote(j, [&](const std::string& u) { return http.Get(u); }, ep, &health));
+            auto outs = tf::applyQuotes(l, results, static_cast<int64_t>(std::time(nullptr)));
+            l.db().exec("PRAGMA wal_checkpoint(TRUNCATE)");
+            int ok = 0;
+            for (auto& r : outs) {
+                if (r.ok()) {
+                    ++ok;
+                    std::printf("%-8s ok     %s on %s %s from %s (previous close %s); %d added, %d corrected, %d manual kept\n", r.symbol.c_str(),
+                                tf::formatPrice(r.price, false).c_str(), r.date.iso().c_str(), r.timeLabel.c_str(), tf::quoteSourceName(r.source),
+                                r.prevClose ? tf::formatPrice(r.prevClose, false).c_str() : "-", r.added, r.updated, r.keptManual);
+                } else {
+                    std::printf("%-8s error  %s: %s\n", r.symbol.c_str(), tf::quoteErrorTitle(r.error), r.message.c_str());
+                }
+            }
+            std::printf("updated=%d of %d\n", ok, static_cast<int>(outs.size()));
+            std::fflush(stdout);
+            return ok || outs.empty() ? 0 : 1;
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "update failed: %s\n", e.what());
             return 1;
         }
     }
