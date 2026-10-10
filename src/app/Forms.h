@@ -53,6 +53,9 @@ public:
     wxString Value() const { return sel_ >= 0 && sel_ < static_cast<int>(items_.size()) ? items_[sel_] : wxString(); }
     size_t Count() const { return items_.size(); }
     std::function<void(int)> onChange;
+    // After onChange, when a typed letter picked the only item starting with it (the choice is
+    // settled, so a form can move on to the next field).
+    std::function<void(int)> onTypedPick;
     wxString placeholder = L"Choose…";  // shown while nothing is selected (SetItems(..., -1))
 
 protected:

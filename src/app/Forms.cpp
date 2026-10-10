@@ -154,11 +154,20 @@ PickerBox::PickerBox(wxWindow* parent, const wxString& accessibleName)
         if (ch == WXK_NONE || ch < 32 || e.ControlDown() || e.AltDown()) { e.Skip(); return; }
         wxString t = wxString(ch).Lower();
         int n = static_cast<int>(items_.size());
-        for (int k = 1; k <= n; ++k) {
-            int i = (sel_ + k) % n;
+        auto starts = [&](int i) {
             wxString label = items_[i].Lower();
             label.Trim(false);
-            if (label.StartsWith(t)) { Change(i); return; }
+            return label.StartsWith(t);
+        };
+        for (int k = 1; k <= n; ++k) {
+            int i = (sel_ + k) % n;
+            if (starts(i)) {
+                Change(i);
+                int matches = 0;
+                for (int j = 0; j < n; ++j) matches += starts(j);
+                if (matches == 1 && onTypedPick) onTypedPick(i);
+                return;
+            }
         }
     });
     auto* acc = new SimpleAccessible(this);

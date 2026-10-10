@@ -36,6 +36,9 @@ public:
     // again): re-check what depends on it, e.g. whether linked attachment files still exist.
     // Must not disturb what the user is doing (no reload of entry fields).
     virtual void RefreshExternal() {}
+    // Unsaved edits the view would lose (the app closes, another book opens): ask to save or
+    // discard them. False when the user cancels, so the caller stays put.
+    virtual bool ConfirmLeave() { return true; }
     // What File > Export / Print (Ctrl+E / Ctrl+P) and the view's Export button work on: the
     // table on screen as a printable / exportable document. False when the view has none.
     virtual bool BuildExportDoc(tf::TableDoc& out) const { (void)out; return false; }

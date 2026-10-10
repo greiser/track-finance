@@ -576,13 +576,13 @@ selects all, Shift/Ctrl+click and Shift+arrows extend. Each is one undoable comm
 balances follow at once. **Refine** starts a new, empty set of criteria that narrows the current results ("Back to
 previous" undoes it). **Save search** (Ctrl+Shift+S) names it; saved searches are listed under **Saved searches** in
 the sidebar and in the Find menu, re-run on the current data when opened, and can be renamed or deleted (right-click in
-the sidebar, or the Find menu); changing an open saved search offers Save changes / Save as new. Saved searches live in
+the sidebar, or the Find menu); changing an open saved search marks it "edited" and offers Save changes / Save as new; opening another saved search, another book or closing the app with the changes unsaved asks Save changes / Discard / Cancel. Saved searches live in
 the book (`saved_searches`; older books gain the table when opened). The engine keeps an in-memory index per ledger
 revision: 10,000 transactions build in well under a second and filter in milliseconds.
 
 | Sub-task (reference task) | Ours | Actual | GnuCash |
 |---|---|---|---|
-| Payee or memo contains "insurance", amount 10-200, 2026 to date, all accounts | Ctrl+Shift+F, type, Tab + Right Right Space (Category off), Tab B (Between), 10, Tab 200, Tab Tab Y (year to date): **7** | about 21 (no between: 4 conditions) | 23 (5 rows) |
+| Payee or memo contains "insurance", amount 10-200, 2026 to date, all accounts | Ctrl+Shift+F, type, Tab + Right Right Space (Category off), Tab B (Between; the letter moves on to the first amount), 10, Tab 200, Tab Tab Y (year to date): **7** | about 21 (no between: 4 conditions) | 23 (5 rows) |
 | Save it as "Insurance 2026" | Ctrl+Shift+S, name, Enter: **2** | 2 | not possible |
 | Reopen the saved search | one click in the sidebar: **1** | 4 | - |
 | Refine the results (on or after 07/01) | Refine, click From, type the date: **3** | 4 (add a condition) | 7 (criteria not shown) |

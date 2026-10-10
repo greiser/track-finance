@@ -29,6 +29,8 @@ private:
     void BuildMenu();
     void UpdateTitle();
     void OnOpen();
+    // Every view with unsaved edits asks to save or discard them; false when one was cancelled.
+    bool ConfirmLeaveAll();
     void OnNew();
     void OnImport();
     void RebuildFindMenu();  // saved searches at the bottom of the Find menu

@@ -56,6 +56,9 @@ public:
     FindView(wxWindow* parent, AppContext& ctx);
     void Reload() override;
     void Navigate(const NavRequest& req) override;
+    // The open saved search has changes: Save changes / Discard / Cancel.
+    bool ConfirmLeave() override;
+    bool Edited() const { return searchId_ != tf::kNoId && !(spec_ == savedSpec_); }
     // "focus" (Ctrl+Shift+F: criteria shown, words selected), "new" (blank search),
     // screenshots: "builder", "results", "saved".
     bool ApplyState(const wxString& state) override;

@@ -337,6 +337,13 @@ void MainFrame::BuildMenu() {
     SetMenuBar(bar);
 
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { Close(); }, wxID_EXIT);
+    Bind(wxEVT_CLOSE_WINDOW, [this](wxCloseEvent& e) {
+        if (e.CanVeto() && !ConfirmLeaveAll()) {
+            e.Veto();
+            return;
+        }
+        e.Skip();
+    });
     Bind(wxEVT_MENU, [this](wxCommandEvent& e) { budgetui::HandleBudgetItem(e.GetId(), this, ctx_, ID_BUDGET_BASE); }, ID_BUDGET_BASE, ID_BUDGET_LAST);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { OnOpen(); }, wxID_OPEN);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { OnNew(); }, wxID_NEW);
@@ -845,7 +852,14 @@ void MainFrame::RunSchedulesOnOpen() {
     });
 }
 
+bool MainFrame::ConfirmLeaveAll() {
+    for (auto& [id, v] : views_)
+        if (!v->ConfirmLeave()) return false;
+    return true;
+}
+
 void MainFrame::OnOpen() {
+    if (!ConfirmLeaveAll()) return;
     wxFileDialog dlg(this, "Open book", "", "", "Track Finance books (*.tfdb;*.db)|*.tfdb;*.db|All files (*.*)|*.*",
                      wxFD_OPEN | wxFD_FILE_MUST_EXIST);
     if (dlg.ShowModal() != wxID_OK) return;
@@ -858,6 +872,7 @@ void MainFrame::OnOpen() {
 }
 
 void MainFrame::OnNew() {
+    if (!ConfirmLeaveAll()) return;
     wxFileDialog dlg(this, "New book", "", "untitled.tfdb", "Track Finance books (*.tfdb)|*.tfdb", wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
     if (dlg.ShowModal() != wxID_OK) return;
     if (wxFileExists(dlg.GetPath())) {

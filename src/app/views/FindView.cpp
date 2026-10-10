@@ -5,6 +5,7 @@
 #include <wx/checkbox.h>
 #include <wx/control.h>
 #include <wx/dcbuffer.h>
+#include <wx/msgdlg.h>
 #include <wx/listbox.h>
 #include <wx/menu.h>
 #include <wx/popupwin.h>
@@ -1842,6 +1843,12 @@ void FindView::BuildCard() {
         SyncAmountUi();
         changed();
     };
+    // a comparison picked by its letter (B for Between) moves on to the first amount
+    amtOp_->onTypedPick = [this](int i) {
+        if (static_cast<tf::AmountOp>(i) == tf::AmountOp::Any || !amtA_->IsShown()) return;
+        amtA_->SetFocus();
+        amtA_->SelectAll();
+    };
     amtA_->Bind(wxEVT_TEXT, [changed](wxCommandEvent& e) { changed(); e.Skip(); });
     amtB_->Bind(wxEVT_TEXT, [changed](wxCommandEvent& e) { changed(); e.Skip(); });
     amtA_->Bind(wxEVT_KILL_FOCUS, [this](wxFocusEvent& e) {
@@ -2044,7 +2051,31 @@ void FindView::Reload() {
 }
 
 void FindView::Navigate(const NavRequest& req) {
-    if (req.searchId != tf::kNoId && req.searchId != searchId_) LoadSaved(req.searchId);
+    if (req.searchId != tf::kNoId && req.searchId != searchId_) {
+        if (!ConfirmLeave()) return;  // keeps the edited search open
+        LoadSaved(req.searchId);
+    }
+}
+
+bool FindView::ConfirmLeave() {
+    if (!Edited()) return true;
+    if (ctx_.screenshotMode) return true;
+    wxMessageDialog dlg(wxGetTopLevelParent(this),
+                        wxString::Format(L"Save the changes to the saved search \x201C%s\x201D?", savedName_),
+                        "Find", wxYES_NO | wxCANCEL | wxYES_DEFAULT | wxICON_QUESTION);
+    dlg.SetExtendedMessage("Discard keeps the saved search as it was.");
+    dlg.SetYesNoCancelLabels("&Save changes", "&Discard", "Cancel");
+    int r = dlg.ShowModal();
+    if (r == wxID_CANCEL) return false;
+    if (r == wxID_YES) {
+        SaveSearch();
+    } else {
+        spec_ = savedSpec_;
+        WriteCriteria();
+        Rerun();
+        if (ctx_.setStatus) ctx_.setStatus(wxString::Format(L"Discarded the changes to \x201C%s\x201D.", savedName_));
+    }
+    return true;
 }
 
 void FindView::LoadSaved(tf::Id id) {
