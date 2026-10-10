@@ -1,16 +1,20 @@
 // Every file the app writes to a path the user chose (exports, check and print PDFs, attachment
 // Save as, temp copies) goes through writeFileSafely:
 //  - the contents go to a temporary file next to the destination (<name>.tf-partial-<random>,
-//    CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY, no security descriptor of its own), flushed to disk,
-//    then it replaces the destination in one step (see permissions below). The destination is
-//    never truncated first: a failure part way leaves it exactly as it was, and the temporary file
-//    is removed.
-//  - permissions (decideOutputAcl): an existing destination owned by the current user (owner SID
-//    equal to the token's user SID) is replaced with ReplaceFileW, which keeps its DACL,
-//    attributes and encryption. A destination owned by anyone else (it may have been planted with
-//    a permissive ACL), or one whose owner cannot be read, is replaced with
-//    MoveFileExW(MOVEFILE_REPLACE_EXISTING) and gets the folder's default inherited ACL, like a new
-//    file; the returned note says so, for the status message. A new file gets the folder default.
+//    CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY), flushed to disk, then
+//    MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH). The destination is never
+//    truncated first: a failure part way leaves it exactly as it was, and the temporary file is
+//    removed.
+//  - permissions (decideOutputAcl): the destination is opened once (not following links) and its
+//    kind, identity, owner and DACL are read through that one handle. If the owner SID equals the
+//    current token's user SID, that captured DACL (protected or not, as it was) is set on the
+//    temporary file through its handle before any data is written. Otherwise (another owner, an
+//    owner that cannot be read) or for a new file, the output keeps the folder's default inherited
+//    ACL; for another owner the returned note says so, for the status message. A swap after the
+//    capture only means someone else's file is replaced by ours carrying the user's own DACL.
+//    Attributes other than read-only (refused) are not carried over, nor is EFS encryption.
+//  - after the move the destination is opened again: it must be the very file written (volume
+//    serial and file index) with the DACL intended, or SafeWriteError says what changed.
 //  - the destination must be a plain file or nothing: a folder, a symlink or junction (checked
 //    without following it), a device path, an alternate data stream or a read-only file is
 //    refused with a reason.
@@ -38,8 +42,8 @@ using WriteProducer = std::function<bool(const WriteSink&)>;
 
 // How the output's permissions are chosen when it lands on the destination.
 enum class OutputAcl {
-    KeepDestination,  // ReplaceFileW: the existing file's DACL, attributes and encryption stay
-    FolderDefault,    // MoveFileExW(REPLACE_EXISTING): the folder's default inherited ACL
+    KeepDestination,  // the user's own file: its captured DACL is applied to the output
+    FolderDefault,    // nothing applied: the folder's default inherited ACL
 };
 struct AclDecision {
     OutputAcl acl = OutputAcl::FolderDefault;
@@ -54,6 +58,10 @@ AclDecision decideOutputAcl(bool destinationExists, const std::string& ownerSid,
 // owned by another account now has the folder's default permissions.
 std::string writeFileSafely(const std::string& utf8Path, const WriteProducer& produce, const std::vector<std::string>& protect = {});
 std::string writeFileSafely(const std::string& utf8Path, const std::string& bytes, const std::vector<std::string>& protect = {});
+
+// Tests only: called right after the move, before the result is verified (to simulate a swap or
+// a permission change at that moment). Empty in the app.
+extern std::function<void(const std::string& utf8Path)> safeWriteAfterMoveHook;
 
 // Whether two paths name the same existing file (volume serial number and file index).
 bool sameFile(const std::string& a, const std::string& b);

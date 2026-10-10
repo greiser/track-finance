@@ -5,6 +5,7 @@
 #include <sddl.h>
 
 #include <algorithm>
+#include <functional>
 #include <cctype>
 #include <cstdio>
 #include <optional>
@@ -95,20 +96,53 @@ std::string currentUserSid() {
     return s;
 }
 
-// The owner of an open file as a string SID ("" if it cannot be read).
-std::string ownerOf(const Handle& h) {
+struct Destination {
+    bool exists = false;
+    std::string ownerSid;      // "" when there is none or it cannot be read
+    std::vector<BYTE> dacl;    // its DACL, captured through the same handle (empty: none / NULL DACL)
+    bool daclProtected = false;
+};
+
+// Owner and DACL of an open file, read together through the handle that was checked.
+void securityOf(const Handle& h, Destination& out) {
     PSID owner = nullptr;
+    PACL dacl = nullptr;
     PSECURITY_DESCRIPTOR sd = nullptr;
-    if (::GetSecurityInfo(h.h, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &owner, nullptr, nullptr, nullptr, &sd) != ERROR_SUCCESS) return {};
-    std::string s = sidString(owner);
+    if (::GetSecurityInfo(h.h, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &owner, nullptr, &dacl, nullptr, &sd) !=
+        ERROR_SUCCESS)
+        return;
+    out.ownerSid = sidString(owner);
+    SECURITY_DESCRIPTOR_CONTROL control = 0;
+    DWORD revision = 0;
+    if (::GetSecurityDescriptorControl(sd, &control, &revision)) out.daclProtected = (control & SE_DACL_PROTECTED) != 0;
+    // An unprotected DACL made only of inherited ACEs is exactly the folder default: nothing to
+    // apply (applying it would only add the auto-inherited flag).
+    bool anyExplicit = out.daclProtected;
+    for (DWORD i = 0; dacl && !anyExplicit && i < dacl->AceCount; ++i) {
+        void* ace = nullptr;
+        if (::GetAce(dacl, i, &ace) && !(static_cast<ACE_HEADER*>(ace)->AceFlags & INHERITED_ACE)) anyExplicit = true;
+    }
+    if (dacl && anyExplicit) {
+        auto* p = reinterpret_cast<const BYTE*>(dacl);
+        out.dacl.assign(p, p + dacl->AclSize);
+    }
+    ::LocalFree(sd);
+}
+
+// The DACL of an open file in SDDL (protected flag included), for comparing two files.
+std::string daclText(HANDLE h) {
+    PACL dacl = nullptr;
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    if (::GetSecurityInfo(h, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, &dacl, nullptr, &sd) != ERROR_SUCCESS) return {};
+    LPWSTR w = nullptr;
+    std::string s;
+    if (::ConvertSecurityDescriptorToStringSecurityDescriptorW(sd, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, &w, nullptr)) {
+        s = narrow(w);
+        ::LocalFree(w);
+    }
     ::LocalFree(sd);
     return s;
 }
-
-struct Destination {
-    bool exists = false;
-    std::string ownerSid;  // "" when there is none or it cannot be read
-};
 
 // What the destination is: a plain file, or nothing yet. Run first and again right before the move.
 Destination checkDestination(const std::string& utf8Path, const std::wstring& dst, const std::vector<std::string>& protect) {
@@ -118,7 +152,8 @@ Destination checkDestination(const std::string& utf8Path, const std::wstring& ds
     if (dst.find(L':', dst.size() >= 2 && dst[1] == L':' ? 2 : 0) != std::wstring::npos) refuse(utf8Path, "that names a part of a file, not a file.");
     if (dst.find_first_of(L"*?\"<>|") != std::wstring::npos) refuse(utf8Path, "that is not a file name.");
     // the destination itself, never what a symlink or junction points to; READ_CONTROL for its
-    // owner when allowed (without it the owner is unknown and treated as someone else's)
+    // owner and DACL when allowed (without it the owner is unknown and treated as someone else's).
+    // Kind, identity, owner and DACL all come from this one handle.
     Destination out;
     const DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, flags = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT;
     Handle h(::CreateFileW(dst.c_str(), FILE_READ_ATTRIBUTES | READ_CONTROL, share, nullptr, OPEN_EXISTING, flags, nullptr));
@@ -140,7 +175,7 @@ Destination checkDestination(const std::string& utf8Path, const std::wstring& ds
         FileId d{info->dwVolumeSerialNumber, info->nFileIndexHigh, info->nFileIndexLow};
         for (auto& p : protect)
             if (auto q = fileId(wide(p)); q && *q == d) refuse(utf8Path, "it is the file being read or the open book. Choose another file.");
-        if (canReadOwner) out.ownerSid = ownerOf(h);
+        if (canReadOwner) securityOf(h, out);
     }
     return out;
 }
@@ -174,20 +209,38 @@ std::vector<std::string> bookFiles(const std::string& bookPath) {
     return {bookPath, bookPath + "-wal", bookPath + "-shm", bookPath + "-journal"};
 }
 
+std::function<void(const std::string&)> safeWriteAfterMoveHook;
+
 std::string writeFileSafely(const std::string& utf8Path, const WriteProducer& produce, const std::vector<std::string>& protect) {
     const std::wstring dst = wide(utf8Path);
     if (dst.empty()) throw SafeWriteError("No file name to write to.");
-    checkDestination(utf8Path, dst, protect);
-    // Permissions (decideOutputAcl): the temporary file is created with no security descriptor of
-    // its own (the folder default). Right before it lands, an existing destination owned by the
-    // current user is replaced with ReplaceFileW (its DACL, attributes and encryption are kept);
-    // anything else is replaced by a move, so the output keeps the folder default.
+    // 1-2. The destination, opened once (not following links): its kind, identity, owner and DACL.
+    // My own file: the output gets its captured DACL (protected or not, as it was). Anyone else's,
+    // an unreadable owner, or a new file: the folder default (nothing applied). A swap after this
+    // point only means someone else's file is replaced by ours carrying my own DACL. Attributes
+    // (hidden, ...) are not carried over, and neither is EFS encryption: the output is a new file.
+    const Destination before = checkDestination(utf8Path, dst, protect);
+    const AclDecision decision = decideOutputAcl(before.exists, before.ownerSid, currentUserSid());
+    const bool applyDacl = decision.acl == OutputAcl::KeepDestination && !before.dacl.empty();
+    // 3. The temporary file next to it; the DACL is set through its handle before any data is written.
     const std::wstring tmp = dst + L".tf-partial-" + randomSuffix();
     bool ok;
+    FileId written{};
+    std::string intendedDacl;
     {
-        Handle h(::CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY, nullptr));
+        Handle h(::CreateFileW(tmp.c_str(), GENERIC_WRITE | READ_CONTROL | WRITE_DAC, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY, nullptr));
         if (!h.ok()) refuse(utf8Path, "the folder cannot be written to.");
-        ok = produce([&](const char* data, size_t size) {
+        ok = true;
+        if (applyDacl) {
+            std::vector<BYTE> acl = before.dacl;  // SetSecurityInfo takes a non-const ACL
+            SECURITY_INFORMATION si = DACL_SECURITY_INFORMATION |
+                                      (before.daclProtected ? PROTECTED_DACL_SECURITY_INFORMATION : UNPROTECTED_DACL_SECURITY_INFORMATION);
+            ok = ::SetSecurityInfo(h.h, SE_FILE_OBJECT, si, nullptr, nullptr, reinterpret_cast<PACL>(acl.data()), nullptr) == ERROR_SUCCESS;
+        }
+        if (auto info = infoOf(h)) written = FileId{info->dwVolumeSerialNumber, info->nFileIndexHigh, info->nFileIndexLow};
+        else ok = false;
+        intendedDacl = daclText(h.h);
+        ok = ok && !intendedDacl.empty() && produce([&](const char* data, size_t size) {
             while (size > 0) {
                 DWORD n = static_cast<DWORD>(std::min<size_t>(size, 1u << 20)), done = 0;
                 if (!::WriteFile(h.h, data, n, &done, nullptr) || done != n) return false;
@@ -202,32 +255,34 @@ std::string writeFileSafely(const std::string& utf8Path, const WriteProducer& pr
         ::DeleteFileW(tmp.c_str());
         throw SafeWriteError("Cannot write " + utf8Path);
     }
-    // The destination may have appeared or changed while the contents were produced: it is
-    // checked again immediately before the move, and once more before a single retry.
-    // The ownership decision is made from this same final check. If ReplaceFileW fails part way
-    // and the destination is gone, the retry sees a new file and moves into place.
-    const std::string me = currentUserSid();
-    AclDecision decision;
+    // 4. The destination may have appeared or changed while the contents were produced: every
+    // check (kind, read-only, the source and the open book) runs again immediately before the move,
+    // and once more before a single retry.
     for (int attempt = 0;; ++attempt) {
-        Destination d;
         try {
-            d = checkDestination(utf8Path, dst, protect);
+            checkDestination(utf8Path, dst, protect);
         } catch (...) {
             ::DeleteFileW(tmp.c_str());
             throw;
         }
-        decision = decideOutputAcl(d.exists, d.ownerSid, me);
-        bool done = decision.acl == OutputAcl::KeepDestination
-                        ? ::ReplaceFileW(dst.c_str(), tmp.c_str(), nullptr, 0, nullptr, nullptr) != FALSE
-                        : ::MoveFileExW(tmp.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE;
-        if (done) break;
+        if (::MoveFileExW(tmp.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) break;
         if (attempt == 1) {
             ::DeleteFileW(tmp.c_str());
             throw SafeWriteError("Cannot write " + utf8Path);
         }
     }
-    // a moved file is not a temporary file any more; a replaced one already has the old attributes
-    if (decision.acl == OutputAcl::FolderDefault) ::SetFileAttributesW(dst.c_str(), FILE_ATTRIBUTE_NORMAL);
+    if (safeWriteAfterMoveHook) safeWriteAfterMoveHook(utf8Path);
+    // 5. What is at the destination now must be the file just written, with the DACL intended.
+    {
+        Handle h(::CreateFileW(dst.c_str(), FILE_READ_ATTRIBUTES | READ_CONTROL, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                               OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+        auto info = infoOf(h);
+        if (!info || !(FileId{info->dwVolumeSerialNumber, info->nFileIndexHigh, info->nFileIndexLow} == written))
+            throw SafeWriteError("Cannot write " + utf8Path + ": the file was replaced by something else while it was saved. Check it, and save again.");
+        if (daclText(h.h) != intendedDacl)
+            throw SafeWriteError("Cannot write " + utf8Path + ": its permissions were changed while it was saved. Check them, and save again.");
+    }
+    ::SetFileAttributesW(dst.c_str(), FILE_ATTRIBUTE_NORMAL);  // not a temporary file any more
     return decision.note;
 }
 

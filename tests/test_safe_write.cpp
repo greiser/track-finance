@@ -193,17 +193,16 @@ TEST_CASE("Safe write: the permissions decision, with injected owner and user SI
     CHECK(decideOutputAcl(true, "", "").acl == OutputAcl::FolderDefault);
 }
 
-TEST_CASE("Safe write: my own file keeps its permissions and attributes; a new file gets the folder's") {
+TEST_CASE("Safe write: my own file's DACL is captured and applied; a new file gets the folder's") {
     auto dir = dirFor("acl");
     auto dst = dir + "\\private.csv";
     CHECK(writeFileSafely(dst, std::string("old")).empty());
     auto folderDefault = daclOf(dst);
-    // my own file with a restricted ACL, hidden: replaced in place, both kept
+    // my own file with a restricted (protected) ACL: the output carries the same DACL
     restrictToMe(dst);
     auto mine = daclOf(dst);
     REQUIRE(mine != folderDefault);
     const auto wdst = fs::path(dst).wstring();
-    ::SetFileAttributesW(wdst.c_str(), FILE_ATTRIBUTE_HIDDEN);
     std::string tmpDacl;
     auto note = writeFileSafely(dst, [&](const WriteSink& sink) {
         for (auto& e : fs::directory_iterator(dir))
@@ -211,14 +210,32 @@ TEST_CASE("Safe write: my own file keeps its permissions and attributes; a new f
         return sink("new", 3);
     });
     CHECK(note.empty());
-    CHECK(tmpDacl == folderDefault);  // the temporary file has the folder default while it holds the data
+    CHECK(tmpDacl == mine);  // set on the temporary file before any data was written
     CHECK(slurp(dst) == "new");
     CHECK(daclOf(dst) == mine);
-    auto attrs = ::GetFileAttributesW(wdst.c_str());
-    CHECK((attrs & FILE_ATTRIBUTE_HIDDEN) != 0);
-    CHECK((attrs & FILE_ATTRIBUTE_TEMPORARY) == 0);
+    CHECK((::GetFileAttributesW(wdst.c_str()) & FILE_ATTRIBUTE_TEMPORARY) == 0);
     CHECK(partials(dir) == 0);
-    ::SetFileAttributesW(wdst.c_str(), FILE_ATTRIBUTE_NORMAL);
+    // my own file with the folder's inherited ACL: still the folder default (not made protected)
+    auto plain = dir + "\\plain.csv";
+    writeFileSafely(plain, std::string("1"));
+    writeFileSafely(plain, std::string("2"));
+    CHECK(daclOf(plain) == folderDefault);
+    CHECK(slurp(plain) == "2");
+    // my own file with an explicit ACE on top of the inherited ones (unprotected): kept, still inheriting
+    {
+        PSECURITY_DESCRIPTOR sd = nullptr;
+        REQUIRE(::ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(A;;FR;;;BU)", SDDL_REVISION_1, &sd, nullptr));
+        BOOL present = FALSE, defaulted = FALSE;
+        PACL dacl = nullptr;
+        ::GetSecurityDescriptorDacl(sd, &present, &dacl, &defaulted);
+        REQUIRE(::SetNamedSecurityInfoW(const_cast<LPWSTR>(fs::path(plain).wstring().c_str()), SE_FILE_OBJECT,
+                                        DACL_SECURITY_INFORMATION | UNPROTECTED_DACL_SECURITY_INFORMATION, nullptr, nullptr, dacl, nullptr) == ERROR_SUCCESS);
+        ::LocalFree(sd);
+    }
+    auto extra = daclOf(plain);
+    REQUIRE(extra.find("(A;;FR;;;BU)") != std::string::npos);
+    writeFileSafely(plain, std::string("3"));
+    CHECK(daclOf(plain) == extra);
     // a new file next to it: the folder default, not a temporary file
     auto fresh = dir + "\\fresh.csv";
     CHECK(writeFileSafely(fresh, std::string("x")).empty());
@@ -275,5 +292,40 @@ TEST_CASE("Safe write: links, folders, devices and streams are not destinations"
     CHECK_THROWS_AS(writeFileSafely("\\\\.\\NUL", std::string("x")), SafeWriteError);
     CHECK_THROWS_AS(writeFileSafely("\\\\?\\" + target, std::string("x")), SafeWriteError);
     CHECK(slurp(target) == "target");
+    CHECK(partials(dir) == 0);
+}
+
+TEST_CASE("Safe write: after the move the destination must be the file written, with the DACL intended") {
+    auto dir = dirFor("verify");
+    auto dst = dir + "\\out.csv";
+    writeFileSafely(dst, std::string("old"));
+    // swapped for another file right after the move
+    safeWriteAfterMoveHook = [&](const std::string& p) {
+        fs::remove(fs::path(p));
+        std::FILE* f = _wfopen(fs::path(p).wstring().c_str(), L"wb");
+        if (f) {
+            std::fputs("planted", f);
+            std::fclose(f);
+        }
+    };
+    try {
+        writeFileSafely(dst, std::string("new"));
+        FAIL("not noticed");
+    } catch (const SafeWriteError& e) {
+        CHECK(std::string(e.what()).find("replaced by something else") != std::string::npos);
+    }
+    // its permissions changed right after the move
+    safeWriteAfterMoveHook = [&](const std::string& p) { restrictToMe(p); };
+    try {
+        writeFileSafely(dst, std::string("newer"));
+        FAIL("not noticed");
+    } catch (const SafeWriteError& e) {
+        CHECK(std::string(e.what()).find("permissions were changed") != std::string::npos);
+    }
+    safeWriteAfterMoveHook = nullptr;
+    // and without interference it works
+    fs::remove(fs::path(dst));
+    CHECK(writeFileSafely(dst, std::string("fine")).empty());
+    CHECK(slurp(dst) == "fine");
     CHECK(partials(dir) == 0);
 }
