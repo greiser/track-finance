@@ -736,7 +736,11 @@ std::vector<QuoteOutcome> applyQuotes(Ledger& l, const std::vector<QuoteResult>&
                     int64_t have = find.i64(0);
                     std::string hs = find.str(1);
                     find.reset();
-                    if (hs.empty()) { ++o.keptManual; continue; }  // typed by hand: it stays
+                    if (hs.empty()) {  // typed by hand: it stays
+                        ++o.keptManual;
+                        if (b.date == r.date) o.latestKept = true;
+                        continue;
+                    }
                     if (have != b.price || hs != src) {
                         upd.bindAll(b.price, src, fetchedAt, sec->id, b.date.ymd);
                         upd.run();
@@ -749,6 +753,11 @@ std::vector<QuoteOutcome> applyQuotes(Ledger& l, const std::vector<QuoteResult>&
                     ++o.added;
                 }
             }
+        }
+        if (auto lp = latestPrice(l, sec->id)) {
+            o.bookPrice = lp->price;
+            o.bookDate = lp->date;
+            o.bookSource = lp->manual ? lp->source : "trade";
         }
         if (writes && !transportError(o.error) && o.error != QuoteError::Cancelled) {
             stat.bindAll(sec->id, o.ok() ? 1 : 0, static_cast<int>(o.error), o.message, std::string(quoteSourceKey(o.source)), o.date.ymd,

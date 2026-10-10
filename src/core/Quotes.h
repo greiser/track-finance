@@ -181,7 +181,15 @@ struct QuoteOutcome {
     int added = 0;              // new price rows (history back-fill + latest)
     int updated = 0;            // online rows corrected
     int keptManual = 0;         // dates where a price typed by hand was kept
+    bool latestKept = false;    // the quote's own date already had a price typed by hand: it stays
+    // The price the book values the security at after the update (latestPrice: typed, online or
+    // a trade, whichever is newest); the holding's value change is bookPrice against prevPrice.
+    int64_t bookPrice = 0;
+    Date bookDate;
+    std::string bookSource;     // "" typed by hand, "yahoo", ..., "trade"
     bool ok() const { return error == QuoteError::None; }
+    // The book's price for the security changed (a new or corrected online price is now in use).
+    bool changed() const { return ok() && (bookPrice != prevPrice || bookDate != prevDate || bookSource != prevSource); }
 };
 
 // Merges fetched results into the book in one transaction (call through makeSnapshot for undo):

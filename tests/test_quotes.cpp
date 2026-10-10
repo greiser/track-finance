@@ -472,6 +472,63 @@ TEST_CASE("Applying quotes: back-fill since the last price, manual prices kept, 
     CHECK(lastQuoteUpdate(l) == 0);
 }
 
+TEST_CASE("A price typed for the quote's own date is kept, and the outcome reports the kept price") {
+    Ledger l(":memory:");
+    Id acct = brokerage(l);
+    Security s;
+    s.symbol = "AAPL";
+    Id aapl = createSecurity(l, s);
+    InvTxn b;
+    b.accountId = acct;
+    b.action = InvAction::Buy;
+    b.securityId = aapl;
+    b.qty = 10 * kQtyScale;
+    b.price = px("250.00");
+    b.date = Date(20250601);
+    recordInvTxn(l, b);
+    setPrice(l, aapl, Date(20260915), px("300.00"));
+    auto jobs = quoteJobs(l, Date(20261009));
+    REQUIRE(jobs.size() == 1);
+    FakeWeb web;
+    web.yahoo["AAPL"] = "yahoo_aapl_1y.json";
+    auto r = fetchQuote(jobs[0], web.get(), QuoteEndpoints());
+    REQUIRE(r.ok());
+
+    // first run: a real update; the book's price is the online one
+    auto first = applyQuotes(l, {r}, 1791590000);
+    REQUIRE(first.size() == 1);
+    CHECK(first[0].changed());
+    CHECK_FALSE(first[0].latestKept);
+    CHECK(first[0].bookPrice == px("336.64"));
+    CHECK(first[0].bookDate == Date(20261009));
+    CHECK(first[0].bookSource == "yahoo");
+
+    // the same answer again: answered, nothing changed
+    auto again = applyQuotes(l, {r}, 1791590100);
+    CHECK(again[0].ok());
+    CHECK_FALSE(again[0].changed());
+    CHECK(again[0].bookPrice == px("336.64"));
+
+    // a price typed for 10/09, then the update again: the typed price stays and is what the outcome reports
+    setPrice(l, aapl, Date(20261009), px("330.00"));
+    auto kept = applyQuotes(l, {r}, 1791590200);
+    REQUIRE(kept.size() == 1);
+    CHECK(kept[0].ok());
+    CHECK(kept[0].latestKept);
+    CHECK(kept[0].keptManual >= 1);
+    CHECK(kept[0].price == px("336.64"));      // what the provider said
+    CHECK(kept[0].prevPrice == px("330.00"));  // the book before
+    CHECK(kept[0].bookPrice == px("330.00"));  // the book after: unchanged
+    CHECK(kept[0].bookSource.empty());
+    CHECK_FALSE(kept[0].changed());
+    CHECK(valueOf(10 * kQtyScale, kept[0].bookPrice) - valueOf(10 * kQtyScale, kept[0].prevPrice) == Money());
+    auto lp = latestPrice(l, aapl);
+    REQUIRE(lp);
+    CHECK(lp->typed());
+    CHECK(lp->price == px("330.00"));
+    CHECK(valuedBalances(l)[*findHoldingAccount(l, acct, aapl)] == valueOf(10 * kQtyScale, px("330.00")));
+}
+
 TEST_CASE("A failed update changes no price and records the error") {
     Ledger l(":memory:");
     brokerage(l);

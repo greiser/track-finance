@@ -252,7 +252,7 @@ track-finance.exe --update-prices --db <file>
 | `attach`            | the attachments card of the Walgreens 09/08/2026 payment (-30.45) over the Checking register: the receipt image previewed (fit, 68%), the Rx summary PDF (tax) listed with its rendered first page, facts (PNG image, 440 x 716, 11.9 KB, kept in this book, added, SHA-256), the book's total (279.0 KB) | |
 | `register_attach`   | Checking with paperclips on the rows that have attachments (2 on Walgreens, a red warning on Geico whose linked file has moved) and the hover preview of the Walgreens receipt | |
 | `attachments`       | every attachment in the fixture: 10 on 9 transactions, 279.0 KB stored in the book (8 files), 2 links (1 broken), by type; the newest (Verizon bill, a PDF) previewed | |
-| `quotes_update`     | Update prices online over the Brokerage holdings, after a fixed update on 09/30/2026 (in memory; no network): 5 of 6 updated (BND 73.55, MSFT 511.26, NVDA 186.05, VTI 303.42 from Yahoo Finance, VXUS 58.07 from Nasdaq, each with its day change, 4:00 PM time, "was ... manual" and the change in the holding's value), the added "Acme 401(k) Stable Value Fund" (ACMESV) failing with Unknown symbol; holdings 17,865.29 -> 18,004.32 (+139.03), net worth 64,513.29 -> 64,652.32 | |
+| `quotes_update`     | Update prices online over the Brokerage holdings, after a fixed update on 09/30/2026 (in memory; no network): 5 of 6 updated (BND 73.55, MSFT 511.26, NVDA 186.05, VTI 303.42 from Yahoo Finance, VXUS 58.07 from Nasdaq, each with its day change, 4:00 PM time, "was ... manual" and the change in the holding's value), the added "Acme 401(k) Stable Value Fund" (ACMESV) failing with Unknown symbol; holdings 17,865.29 -> 18,004.32 (+139.03), net worth 64,513.29 -> 64,652.32 | `kept`: VTI's 09/30 price was typed (302.00) before the update; its row shows 302.00 "your price, kept", holding 0.00, headline 4 of 6 |
 | `price_history`     | VTI's price history card after the same update plus (in memory) a year of daily closes: latest 303.42, +2.27 since the previous price, +43.62 (+16.79%) over a year, 52-week range 252.30 - 304.35, average cost 268.47 (+1,052.14); the 1-year chart with the two prices typed by hand and the buy / reinvest marked; the list with sources | |
 | `quote_settings`    | the Online quotes card after the same update: provider order, update on open, back-fill; every security's on/off, quote symbol, provider and last result (ACMESV: Unknown symbol, focused) | |
 | `check_print`       | Print checks from Checking with two checks marked "Print" (added in memory): 1,234.56 to ACME Plumbing (address on the check) and 87.05 to Pacific Power & Light, numbers 1052-1053, standard style, the sheet preview with the words "One thousand two hundred thirty-four and 56/100" / "Eighty-seven and 05/100" | |
@@ -749,11 +749,21 @@ skipped for the rest of the run, so being offline fails in seconds; a run that r
 status, no stamp, no undo step) and offers Try again. The holdings note shows "updated online today 4:05 PM" (or the
 progress while a hidden update runs) and the last result of each security is in the settings.
 
+**The result card.** One row per security: the price the book now uses, the market's day change, the exchange time,
+source and history added, and the change in the holding's value (always the book's price after the update against the
+one before, so it matches the holdings screen and the card's own holdings / net worth totals). When a price typed by
+hand already exists for the quote's date, the row shows that typed price ("your price, kept"), the online price only as
+"online 381.94" under the day change, 0.00 for the holding, and the headline does not count it as updated ("4 of 6
+prices updated, 1 typed price kept"); a security whose price was already current is not counted either. **Enter**
+closes the card (Esc too, Done); **Space** or a double-click opens the selected row (price history, or the quote
+settings for a failed one). The dimmed app behind the card is re-pictured when the update finishes, so the holdings
+note and status bar show the finished result, not the progress.
+
 | Sub-task | Ours | Quicken | GnuCash 5.17 |
 |---|---|---|---|
 | Update every quote | **F9** from anywhere, or the holdings' Update online button: **1** (+ Enter to close) | 3 (+1 to close the summary) | 3, and nothing happens without Finance::Quote + Perl |
 | See which failed and why | **0**: in the result list, with what to do | +1 (See a report; reasons are generic) | no feedback |
-| Fix or exclude a failing security | Enter on its row opens the settings at it: **3** (Shift+Tab, Space, Enter) | 5 | impossible (controls disabled) |
+| Fix or exclude a failing security | Space on its row (the card starts on it) opens the settings at it, then **3** to turn it off (Shift+Tab, Space, Enter) | 5 | impossible (controls disabled) |
 | A year of daily history | **0** for a new security (with every update); 2 for an existing one (H, Fill a year of history) | 6 | not available |
 | Price history chart | **1** (Enter on the holding, or Ctrl+Shift+H) | 5 | 4, a list with no chart |
 | When were prices updated | **0** (holdings note, the card, each security's last result) | 2 | not shown |

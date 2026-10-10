@@ -174,6 +174,9 @@ bool resolve(const std::string& view, const std::string& stateOverride, AppConte
         if (!found) return false;
         r.accountId = found->id;
         if (view == "price_history") quoteui::AddShotHistory(*ctx.ledger);
+        // --state kept: VTI's 09/30 price was typed by hand first (302.00); the update keeps it
+        if (view == "quotes_update" && stateOverride == "kept")
+            if (auto vti = tf::findSecurity(*ctx.ledger, "VTI")) tf::setPrice(*ctx.ledger, vti->id, tf::Date(20260930), 3020000);
         quoteui::AddShotQuotes(*ctx.ledger, ctx);
     }
     else if (view == "find" || view == "find_results") {

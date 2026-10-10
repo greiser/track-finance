@@ -194,12 +194,29 @@ struct RunState {
             if (o.securityId == sec) return &o;
         return nullptr;
     }
-    int Updated() const {
+    // answered by a provider (whatever it did to the book)
+    int Checked() const {
         int n = 0;
         for (auto& o : outcomes)
             if (o.ok()) ++n;
         return n;
     }
+    // the book now values the security at a new online price
+    int Updated() const {
+        int n = 0;
+        for (auto& o : outcomes)
+            if (o.changed() && !o.latestKept) ++n;
+        return n;
+    }
+    // the quote's date already had a price typed by hand: it was kept
+    int Kept() const {
+        int n = 0;
+        for (auto& o : outcomes)
+            if (o.ok() && o.latestKept) ++n;
+        return n;
+    }
+    // answered, and the book already had that price
+    int Current() const { return Checked() - Updated() - Kept(); }
     int Failed() const {
         int n = 0;
         for (auto& o : outcomes)
@@ -382,16 +399,18 @@ private:
         undoArmed_ = tf::quoteResultsChangeBook(apply) && err.empty();
         timer_.Stop();
         // the status bar says what happened (also when the card was hidden)
-        int ok = st_.Updated(), bad = st_.Failed();
+        int ok = st_.Updated(), checked = st_.Checked(), bad = st_.Failed();
         wxString s;
         if (!err.empty()) s = "Prices not saved: " + err;
-        else if (ok == 0 && bad > 0) {
+        else if (checked == 0 && bad > 0) {
             const tf::QuoteOutcome* first = nullptr;
             for (auto& o : st_.outcomes)
                 if (!o.ok() && o.error != tf::QuoteError::Cancelled) { first = &o; break; }
             s = "Prices not updated: " + theme::u8(first ? first->message : std::string());
         } else {
             s = wxString::Format("Prices updated %s: %d of %d", localTime(*ctx_, now).second, ok, static_cast<int>(st_.jobs.size()));
+            if (int kept = st_.Kept()) s += wxString::Format(kept == 1 ? ", %d typed price kept" : ", %d typed prices kept", kept);
+            if (int cur = st_.Current()) s += wxString::Format(", %d already current", cur);
             if (bad) {
                 wxString names;
                 int shown = 0;
@@ -407,6 +426,11 @@ private:
         if (st_.stopped) s = "Stopped. " + s;
         status(*ctx_, s);
         Notify();
+        // the dimmed app behind the card is a picture taken when it opened: retake it so the
+        // holdings note and status bar show the finished update, not "Updating... 1 of 6"
+        CallAfter([this] {
+            if (auto* mc = dynamic_cast<ModalCard*>(card)) mc->RefreshBackdrop();
+        });
     }
 
     void Notify() {
@@ -466,8 +490,9 @@ public:
         if (!s.applyError.empty()) return "Prices not saved";
         if (s.undone) return "Update undone: prices are as they were";
         int ok = s.Updated(), bad = s.Failed();
-        if (ok == 0 && bad > 0) return "Prices not updated";
+        if (s.Checked() == 0 && bad > 0) return "Prices not updated";
         if (s.stopped) return wxString::Format("Stopped: %d of %d prices updated", ok, n);
+        if (ok == 0) return bad ? wxString("No prices changed") : wxString("Every price was already up to date");
         return wxString::Format(ok == 1 && n == 1 ? "%d of %d price updated" : "%d of %d prices updated", ok, n);
     }
     wxString Detail() const {
@@ -476,7 +501,7 @@ public:
         if (s.running) return "Esc hides this card; the update keeps going and the status bar shows when it is done.";
         if (!s.applyError.empty()) return s.applyError;
         if (s.undone) return "Ctrl+Y (Edit > Redo) brings the new prices back.";
-        int ok = s.Updated(), bad = s.Failed();
+        int ok = s.Checked(), bad = s.Failed();
         if (ok == 0 && bad > 0) {
             for (auto& o : s.outcomes)
                 if (!o.ok() && o.error != tf::QuoteError::Cancelled) return theme::u8(o.message);
@@ -487,9 +512,12 @@ public:
         for (auto& o : s.outcomes)
             if (o.error == tf::QuoteError::Cancelled) ++skipped;
         if (skipped) d += (d.empty() ? wxString() : wxString(L"  \x00B7  ")) + wxString::Format("%d not checked", skipped);
+        auto add = [&d](const wxString& t) { d += (d.empty() ? wxString() : wxString(L"  \x00B7  ")) + t; };
+        if (int kept = s.Kept()) add(wxString::Format(kept == 1 ? "%d typed price kept" : "%d typed prices kept", kept));
+        if (int cur = s.Current(); cur && s.Updated()) add(wxString::Format("%d already current", cur));
         int hist = s.HistoryAdded();
         if (hist) d += (d.empty() ? wxString() : wxString(L"  \x00B7  ")) + wxString::Format(hist == 1 ? "%d daily price added" : "%d daily prices added", hist);
-        if (ok && !bad && !skipped) d += (d.empty() ? wxString() : wxString(L"  \x00B7  ")) + "every price is current";
+        if (ok && !bad && !skipped && s.Updated()) d += (d.empty() ? wxString() : wxString(L"  \x00B7  ")) + "every price is current";
         return d;
     }
     wxString Spoken() const {
@@ -509,7 +537,7 @@ private:
         if (!s_) return;
         const auto& s = *s_;
         wxRect r = GetClientRect();
-        bool allBad = !s.running && s.Updated() == 0 && s.Failed() > 0;
+        bool allBad = !s.running && s.Checked() == 0 && s.Failed() > 0;
         bool someBad = !s.running && s.Failed() > 0;
         wxColour tint = s.running ? c.accent : (allBad || !s.applyError.empty() || s.bookChanged) ? c.negative : someBad ? c.warning : c.positive;
         theme::fillRoundRect(dc, r, theme::kRadius + 2, theme::blend(tint, c.surface, 0.93), theme::blend(tint, c.surface, 0.72));
@@ -526,7 +554,7 @@ private:
         x += 44;
         // right: what it did to the holdings and net worth
         int right = r.width - 20;
-        if (!s.running && s.applied && !s.undone && s.Updated() > 0) {
+        if (!s.running && s.applied && !s.undone && s.Checked() > 0) {
             auto kpi = [&](const wxString& label, tf::Money before, tf::Money after, int rightEdge) {
                 tf::Money d = after - before;
                 dc.SetFont(theme::font(Font::SmallBold));
@@ -605,6 +633,9 @@ public:
                 case WXK_UP: Select(std::max(0, sel_ - 1)); return;
                 case WXK_HOME: Select(0); return;
                 case WXK_END: Select(Count() - 1); return;
+                case WXK_SPACE:
+                    if (sel_ >= 0 && onActivate) onActivate(sel_);
+                    return;
                 case WXK_TAB: HandleAsNavigationKey(e); return;
                 default: e.Skip();
             }
@@ -622,7 +653,7 @@ public:
         acc->rect = [this](int id) { return wxRect(0, kResHeadH + (id - 1) * kResRowH - scroll_, GetClientSize().x, kResRowH); };
         acc->focusedChild = [this] { return sel_ + 1; };
         acc->description = [](int id) {
-            return id == 0 ? wxString("Up and Down choose a security. Enter opens its price history, or its quote settings when it failed.")
+            return id == 0 ? wxString("Up and Down choose a security. Space opens its price history, or its quote settings when it failed. Enter closes the card.")
                            : wxString();
         };
         acc->action = [this](int id) { if (id > 0 && onActivate) { Select(id - 1); onActivate(id - 1); } };
@@ -666,18 +697,33 @@ public:
             return sym + (r == s_->current ? ", checking" : ", waiting");
         }
         if (!o->ok()) return sym + ", " + theme::u8(o->name) + ", " + theme::u8(tf::quoteErrorTitle(o->error)) + ": " + theme::u8(o->message);
+        if (o->latestKept) {
+            wxString t = sym + ", " + theme::u8(o->name) + ", your typed price " + priceText(o->bookPrice) + " kept for " + theme::date(o->date) +
+                         ", online " + priceText(o->price) + " from " + theme::u8(tf::quoteSourceName(o->source)) + " not used";
+            if (o->added) t += wxString::Format(", %d price%s added", o->added, o->added == 1 ? "" : "s");
+            auto it = s_->shares.find(j.securityId);
+            if (it != s_->shares.end() && it->second)
+                t += ", holding value " + signedMoney(HoldingChange(*o, it->second)) + ", " + theme::money(tf::valueOf(it->second, o->bookPrice));
+            return t;
+        }
         wxString t = sym + ", " + theme::u8(o->name) + ", " + priceText(o->price);
         if (o->prevClose) t += ", day change " + signedPrice(o->price - o->prevClose) + " (" + pctText(Ratio(o->price - o->prevClose, o->prevClose)) + ")";
         t += ", as of " + theme::date(o->date) + (o->timeLabel.empty() ? wxString() : " " + theme::u8(o->timeLabel));
         t += ", from " + theme::u8(tf::quoteSourceName(o->source));
         if (o->added) t += wxString::Format(", %d price%s added", o->added, o->added == 1 ? "" : "s");
         auto it = s_->shares.find(j.securityId);
-        if (it != s_->shares.end() && it->second && o->prevPrice)
-            t += ", holding value " + signedMoney(tf::valueOf(it->second, o->price) - tf::valueOf(it->second, o->prevPrice));
+        if (!o->changed()) t += ", already up to date";
+        if (it != s_->shares.end() && it->second)
+            t += ", holding value " + signedMoney(HoldingChange(*o, it->second)) + ", " + theme::money(tf::valueOf(it->second, o->bookPrice));
         return t;
     }
 
 private:
+    // What the update did to the holding: the price the book uses now against the one before.
+    static tf::Money HoldingChange(const tf::QuoteOutcome& o, int64_t shares) {
+        if (!o.prevPrice || !o.bookPrice) return {};
+        return tf::valueOf(shares, o.bookPrice) - tf::valueOf(shares, o.prevPrice);
+    }
     static double Ratio(int64_t a, int64_t b) { return b == 0 ? NAN : static_cast<double>(a) / static_cast<double>(b); }
     struct Cols {
         int icon, sec, price, change, asof, source, value;
@@ -820,7 +866,7 @@ private:
             dc.SetFont(theme::font(Font::Small));
             dc.SetTextForeground(c.textMuted);
             bool transport = transportError(o->error);
-            wxString hint = skipped || transport ? wxString() : wxString(L"Enter: fix in quote settings");
+            wxString hint = skipped || transport ? wxString() : wxString(L"Space: fix in quote settings");
             // a provider that could not be reached says nothing about the security: one line is enough
             wxString msg = transport ? wxString("Its price was not changed. Try again when the connection is back.") : theme::u8(o->message);
             theme::drawTextEllipsized(dc, msg, x, low, L.value - x);
@@ -830,19 +876,24 @@ private:
             }
             return;
         }
-        paintIcon(dc, L.icon, cy, 9, c.positive, L'\x2713', c.accentText);
+        // a price typed by hand for the quote's date stays: the row shows the price the book uses
+        const bool kept = !pending && o->latestKept;
+        const bool current = !pending && !kept && !o->changed();
+        paintIcon(dc, L.icon, cy, 9, kept || current ? c.textMuted : c.positive, L'\x2713', c.accentText);
         dc.SetFont(theme::font(Font::Small));
         dc.SetTextForeground(c.textMuted);
         theme::drawTextEllipsized(dc, name, L.sec, low, L.price - 130 - L.sec);
         // price, and what it was
         dc.SetFont(theme::font(Font::NumericBold));
         dc.SetTextForeground(c.text);
-        theme::drawTextRight(dc, priceText(o->price), L.price, top - 1);
+        theme::drawTextRight(dc, priceText(kept ? o->bookPrice : o->price), L.price, top - 1);
         dc.SetFont(theme::font(Font::Small));
         dc.SetTextForeground(c.textMuted);
-        if (o->prevPrice)
+        if (kept)
+            theme::drawTextRight(dc, "your price, kept", L.price, low);
+        else if (o->prevPrice)
             theme::drawTextRight(dc, "was " + priceText(o->prevPrice) + (o->prevSource.empty() ? wxString(" manual") : wxString()), L.price, low);
-        // day change
+        // day change (the market's, from the provider's quote)
         if (o->prevClose) {
             int64_t d = o->price - o->prevClose;
             wxColour col = d < 0 ? c.negative : d > 0 ? c.positive : c.textMuted;
@@ -850,7 +901,12 @@ private:
             dc.SetTextForeground(col);
             theme::drawTextRight(dc, signedPrice(d), L.change, top - 1);
             dc.SetFont(theme::font(Font::Small));
-            theme::drawTextRight(dc, pctText(Ratio(d, o->prevClose)), L.change, low);
+            if (kept) {
+                dc.SetTextForeground(c.textMuted);
+                theme::drawTextRight(dc, "online " + priceText(o->price), L.change, low);
+            } else {
+                theme::drawTextRight(dc, pctText(Ratio(d, o->prevClose)), L.change, low);
+            }
         } else {
             dc.SetFont(theme::font(Font::Numeric));
             dc.SetTextForeground(c.textFaint);
@@ -870,12 +926,17 @@ private:
         dc.SetFont(theme::font(Font::Small));
         dc.SetTextForeground(c.textMuted);
         wxString hist;
+        auto more = [&hist](const wxString& t) { hist += (hist.empty() ? wxString() : wxString(L"  \x00B7  ")) + t; };
         if (pending) hist = o->added ? wxString::Format("%d to add", o->added) : wxString("latest only");
-        else if (o->added > 1) hist = wxString::Format("+%d daily prices", o->added);
-        else if (o->added == 1) hist = "+1 price";
-        else if (o->updated) hist = wxString::Format("%d corrected", o->updated);
-        else hist = "already up to date";
-        if (o->keptManual) hist += wxString::Format(L"  \x00B7  %d manual kept", o->keptManual);
+        else {
+            if (kept) more("online price not used");
+            if (o->added > 1) more(wxString::Format("+%d daily prices", o->added));
+            else if (o->added == 1) more("+1 price");
+            else if (o->updated) more(wxString::Format("%d corrected", o->updated));
+            else if (!kept) more("already up to date");
+            int otherKept = o->keptManual - (kept ? 1 : 0);
+            if (otherKept > 0) more(wxString::Format("%d typed kept", otherKept));
+        }
         theme::drawTextEllipsized(dc, hist, L.source, low, L.value - 110 - L.source);
         // your holding
         auto it = s_->shares.find(j.securityId);
@@ -884,13 +945,14 @@ private:
             dc.SetTextForeground(c.textFaint);
             theme::drawTextRight(dc, wxString(L"saved when all are in"), L.value, mid + 2);
         } else if (it != s_->shares.end() && it->second) {
-            tf::Money dv = o->prevPrice ? tf::valueOf(it->second, o->price) - tf::valueOf(it->second, o->prevPrice) : tf::Money();
+            // what the book values the holding at now (the holdings screen shows the same)
+            tf::Money dv = HoldingChange(*o, it->second);
             dc.SetFont(theme::font(Font::Numeric));
             dc.SetTextForeground(dv.cents < 0 ? c.negative : dv.cents > 0 ? c.positive : c.textMuted);
             theme::drawTextRight(dc, signedMoney(dv), L.value, top - 1);
             dc.SetFont(theme::font(Font::Small));
             dc.SetTextForeground(c.textMuted);
-            theme::drawTextRight(dc, theme::money(tf::valueOf(it->second, o->price)) + " value", L.value, low);
+            theme::drawTextRight(dc, theme::money(tf::valueOf(it->second, o->bookPrice ? o->bookPrice : o->price)) + " value", L.value, low);
         } else {
             dc.SetFont(theme::font(Font::Small));
             dc.SetTextForeground(c.textFaint);
@@ -946,9 +1008,9 @@ public:
         FooterRight()->Add(retry_, 0, wxRIGHT, 8);
         FooterRight()->Add(undo_, 0);
         FooterRight()->Add(done_, 0, wxLEFT, 8);
+        // Enter closes the card once the update is done; Space or a double-click opens a row
         onAccept = [this] {
-            if (FindFocus() == list_ && list_->Selection() >= 0) Activate(list_->Selection());
-            else if (!State().running) Accept();
+            if (!State().running) Accept();
         };
         initialFocus = list_;
         if (!fixed_) {
