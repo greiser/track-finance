@@ -55,6 +55,11 @@ src/core/            ledger_core: UI-independent static library (no wx)
   Checks.h           check printing: "Print" queue, amount in words, next number, payee addresses, styles
                      (standard 3 per page, voucher with stubs), partial first sheet, alignment offsets, numbering
                      command (undoable)
+  Attachments.h      receipts & documents: any number per transaction, embedded in the book (table attachment_blobs,
+                     keyed by SHA-256, identical files stored once) or linked to a file path / URL (broken-link
+                     check); type labels; list of every attachment with its transaction; stats; one undoable
+                     command for any add / remove / rename / retype / replace; deleting a transaction keeps them for undo
+  Sha256.h           SHA-256 (FIPS 180-4), no dependencies
   Reports.h          the report set as table models (columns, rows with hierarchy, subtotals, totals, KPIs, chart
                      series, a drill-down behind every figure): balance sheet, income statement, cash flow,
                      transaction report, budget vs actual, portfolio, capital gains, account summary, average daily
@@ -94,6 +99,13 @@ src/app/             track-finance.exe (wxWidgets)
   views/ReportView.*     one report: header (Save / Save as), options panel, KPIs, chart, table with drill-down;
                          the drill-down card, the name card, reportui:: helpers shared with the menu and Reports home
   views/ReportDraw.*     shared report drawing: money / percent text, cards, bars, donut, line, sparklines
+  Attach.*           attachments UI: the viewer card (list with thumbnails, preview with zoom / fit / PDF pages,
+                     type, Open / Save as / Replace / Rename / Remove, add, paste, link, drop), file chooser,
+                     clipboard (copied files or an image), link card, the register's hover preview, shell thumbnails
+                     (IShellItemImageFactory) for other types, temp copies for Open
+  PdfRender.*        first page(s) of a PDF rendered by Windows (Windows.Data.Pdf through C++/WinRT; no library)
+  views/AttachmentsView.* every attachment in the book (Tools > Attachments, Ctrl+Shift+L): totals, search, type
+                     filter, sortable table with thumbnails, preview panel and actions
   ExportPrint.*      the Export card (CSV / PDF / HTML of the view, QIF / all splits / account list of the book, live
                      preview), the Print card (page-accurate preview, printer, page setup; a custom wxPrintout) and
                      the Print checks card (queue, numbers, styles, alignment, sheet preview, confirm / reprint)
@@ -223,6 +235,9 @@ track-finance.exe --bench-import <qif> --db <new.db>
 | `report_save`       | `report_custom` with the Save report card open, named "Food by month" | |
 | `export`            | the Export card over `report_pnl`: CSV selected (6 columns, 53 rows: Total income 93,966.36), the spreadsheet preview, the whole-book formats (QIF, every split, account list) and the prefilled path | |
 | `print_preview`     | the Print card over `report_pnl`: page 1 of 2 at page width (header with the book, title, period, the three KPIs, column header), printer Microsoft Print to PDF, orientation, margins, fit, repeat headers, page numbers | |
+| `attach`            | the attachments card of the Walgreens 09/08/2026 payment (-30.45) over the Checking register: the receipt image previewed (fit, 68%), the Rx summary PDF (tax) listed with its rendered first page, facts (PNG image, 440 x 716, 11.9 KB, kept in this book, added, SHA-256), the book's total (279.0 KB) | |
+| `register_attach`   | Checking with paperclips on the rows that have attachments (2 on Walgreens, a red warning on Geico whose linked file has moved) and the hover preview of the Walgreens receipt | |
+| `attachments`       | every attachment in the fixture: 10 on 9 transactions, 279.0 KB stored in the book (8 files), 2 links (1 broken), by type; the newest (Verizon bill, a PDF) previewed | |
 | `check_print`       | Print checks from Checking with two checks marked "Print" (added in memory): 1,234.56 to ACME Plumbing (address on the check) and 87.05 to Pacific Power & Light, numbers 1052-1053, standard style, the sheet preview with the words "One thousand two hundred thirty-four and 56/100" / "Eighty-seven and 05/100" | |
 
 Capture every view:
@@ -633,9 +648,51 @@ and the ones after stay queued for reprinting.
 | ... to PDF starting at 2001 | Ctrl+K, type 2001, Save as PDF, name, Save, Enter: **6** | - | - |
 | Align checks | type across / down, Print alignment page: **3** (saved) | 5 (no test page) | 11 |
 
+## Receipts & document attachments: model and interaction count
+
+A transaction holds any number of attachments: receipts, invoices, statements, warranties, tax documents or anything
+else (the type label is guessed from the file name and can be changed). By default a file is **embedded**: its bytes go
+into the book (`attachment_blobs`, keyed by SHA-256, so the book stays one file to back up and an identical file
+attached twice is stored once); the row in `attachments` keeps the transaction, shown name, original file name, type,
+mime type, size, hash, date added and position. A **link** keeps only a file path or a web address (GnuCash style);
+a file link whose target was moved or renamed shows as broken (a red mark in the register and the list), and links are
+re-checked whenever the app is re-activated. Older books gain both tables when opened; nothing else changes.
+
+Ways in: the register's paperclip column (click: the viewer, or straight to the file chooser when there is nothing
+yet; hover: a preview of the receipt and the list), the **Attach...** button over the register, Edit > **Attach File
+to Transaction** (Ctrl+Shift+A), Edit > **Paste as Attachment** (Ctrl+Shift+V: a copied file, or an image such as a
+screenshot, stored as PNG), Edit > **Link Document to Transaction**, the row's context menu, **dropping files on a
+register row** (the row lights up with "Drop to attach to ..."), the paperclip in the entry row (files chosen, dropped
+or pasted while typing a new transaction are attached when it is saved), the investment transaction form
+(**Attach...**) and the holdings transactions' context menu.
+
+The **viewer** lists the transaction's attachments with thumbnails, type, size and where each is kept, and previews the
+selected one: images decoded in the app, PDF pages rendered by Windows (Windows.Data.Pdf, page up / down), other types
+through the Windows shell thumbnail; zoom (+ / -, Ctrl+wheel), fit (0), actual size (1), drag to pan. Open (Enter)
+starts the default app (an embedded file opens as a temp copy), Save as (Ctrl+S) writes a byte-identical copy, Replace,
+Rename (F2), Remove (Delete), the type picker; Insert / Ctrl+O adds files, Ctrl+V pastes, Ctrl+L links, files can be
+dropped anywhere on the card, and Ctrl+Z / Ctrl+Y undo and redo inside it. Every change is one undoable command;
+**deleting a transaction keeps its attachments** (with their contents) so Ctrl+Z brings them back. Contents nothing
+uses any more are dropped the next time the book is opened. **Tools > Attachments** (Ctrl+Shift+L) lists every
+attachment with its date, payee, account, amount, type and size, the bytes the book stores, links and broken ones;
+search and type filter; "Transactions without a receipt" opens Find with that criterion. Find has **Attached** /
+**Not attached** chips. Import and export are unchanged (QIF / CSV carry no attachments).
+
+| Sub-task (from the main window) | Ours | Quicken | GnuCash 5.17 |
+|---|---|---|---|
+| Attach a receipt file to a transaction | open the account, click the row's paperclip (the chooser opens), pick, Open: **4** (drag the file onto the row: **2**) | 8 | 7 |
+| Attach an image from the clipboard | open the account, select the row, Ctrl+Shift+V: **3** | 6 | not possible |
+| Link a web address | open the account, right-click the row, Link..., type it, Enter: **5** | - | 6 |
+| See which transactions have documents | **0** (the paperclip column is always there, with a count) | 4 (column off by default) | 2 (double-line mode) |
+| View a receipt | open the account, hover its paperclip: **1** (preview) / click it: **2** (viewer) | 3 | 1 (external app only, after the 2 above) |
+| Open it in its app | + Enter: **3** | 4 | 1 |
+| Save a copy | open the account, paperclip, Ctrl+S, Save: **4** | 8 | not possible |
+| Remove one (undoable) | open the account, paperclip, Delete: **3** | 6 (no undo) | 7 (no undo) |
+| List every document | Ctrl+Shift+L: **1** (or Tools > Attachments: 2) | not available | 3 |
+
 ## Tests
 
-`tools\test.bat` runs these Catch2 suites (116 cases, 5022 assertions):
+`tools\test.bat` runs these Catch2 suites (157 cases, 5891 assertions):
 
 * QIF import of `data/sample.qif`
   * 511 records, 20 transfers paired, 491 transactions.
@@ -697,6 +754,13 @@ and the ones after stay queued for reprinting.
   amount changes on split and loan templates; validation, make recurring, delete with undo / redo, accounts in use and
   merged categories; forecasts and projected balances; migration of an older book; the fixture's schedules change no
   transaction or balance.
+* Attachments: SHA-256 test vectors; stored and loaded byte-identical (binary data with NULs, the blob table's hash and
+  size, a saved copy hashes the same); identical files stored once (stats: attached vs stored bytes); remove, rename,
+  retype and replace undo and redo with the same ids and contents; deleting a transaction (and a bulk delete through a
+  snapshot) keeps them for undo; file links, file:// URIs, broken links when the file is moved, web links; type and
+  mime guesses; migration of an older book (tables added, transactions and balances unchanged, Find works); the
+  fixture's receipts equal the files in data/receipts, Find "has attachment" / "none" and spec round trip, persistence
+  across reopening; unused contents dropped on reopen.
 * Investments: fixed-point shares and prices (128-bit rounding), securities (offline names, validation, rename follows the
   holding account), the reference task (buys with commission, manual price, dividend, FIFO sale: cash 5,025.05, AAPL
   basis 752.47, realized 147.52 posted to Income:Capital Gains, market value and unrealized gain, balance sheet identity),

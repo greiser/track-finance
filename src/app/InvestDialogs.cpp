@@ -18,6 +18,7 @@
 #include <stdexcept>
 #include <vector>
 
+#include "Attach.h"
 #include "Commands.h"
 #include "DateField.h"
 #include "Forms.h"
@@ -548,6 +549,24 @@ public:
             del->onClick = [this] { deleteRequested_ = true; Cancel(); };
             FooterLeft()->Add(del, 0);
         }
+        // a trade confirmation or statement: the transaction being edited opens its attachments; a
+        // new one keeps the chosen files and attaches them when it is saved
+        attach_ = new FlatButton(B, L"Attach 26", ButtonStyle::Ghost);
+        attach_->SetAccessibleName("Attach a confirmation or statement");
+        attach_->onClick = [this] {
+            if (edit_) {
+                attachui::ShowViewer(this, ctx_, edit_);
+            } else {
+                wxArrayString paths;
+                if (attachui::ChooseFiles(this, paths)) {
+                    wxString err;
+                    for (auto& r : attachui::RecordsFromPaths(ctx_, tf::kNoId, paths, &err)) pending_.push_back(std::move(r));
+                }
+            }
+            SyncAttachLabel();
+        };
+        FooterLeft()->Add(attach_, 0, wxLEFT, edit_ ? 8 : 0);
+        SyncAttachLabel();
         auto* cancel = new FlatButton(B, "Cancel", ButtonStyle::Secondary);
         primary_ = new FlatButton(B, "Buy", ButtonStyle::Primary);
         cancel->onClick = [this] { Cancel(); };
@@ -1139,6 +1158,8 @@ private:
             return;
         }
         saved_ = *savedId;
+        if (!edit && saved_ != tf::kNoId && !pending_.empty()) attachui::Commit(ctx_, saved_, std::move(pending_));
+        pending_.clear();
         const auto& t = g.t;
         switch (t.action) {
             case tf::InvAction::Buy:
@@ -1174,6 +1195,13 @@ private:
     std::vector<tf::Id> lotIds_;
     tf::Id lotWanted_ = tf::kNoId;
     tf::Id saved_ = tf::kNoId;
+    FlatButton* attach_ = nullptr;
+    std::vector<tf::AttachmentRecord> pending_;
+    void SyncAttachLabel() {
+        int n = edit_ ? static_cast<int>(tf::attachmentsFor(*ctx_.ledger, edit_).size()) : static_cast<int>(pending_.size());
+        attach_->SetLabelText(n ? wxString::Format(L"Attachments (%d)\x2026", n) : wxString(L"Attach\x2026"));
+        FooterLeft()->Layout();
+    }
     int leftW_ = 0;
     wxString verb_ = "Buy", lastLookup_, done_;
     bool priceTouched_ = false, filling_ = false, showAll_ = false, deleteRequested_ = false;

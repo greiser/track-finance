@@ -19,6 +19,7 @@
 #include <wx/panel.h>
 
 #include "AppContext.h"
+#include "Attachments.h"
 #include "Budget.h"
 #include "Theme.h"
 
@@ -27,6 +28,7 @@ class wxTextCtrl;
 class FlatButton;
 class DateField;
 class EntrySuggestPopup;
+class EntryClipButton;
 
 class RegisterEntryRow : public wxPanel {
 public:
@@ -38,6 +40,14 @@ public:
     void Demo();                          // screenshot state: "ATM" typed, QuickFill list open
     void DemoCalendar();                  // screenshot state: the date's calendar open
     void FocusPayee();
+    tf::Id EditingTxn() const { return editing_; }
+    // The row's paperclip (Ctrl+Shift+A while typing a new transaction): the transaction being
+    // edited opens its attachments; a new one collects files that are attached when it is saved.
+    void AttachClicked();
+    // Ctrl+Shift+V while typing a new transaction: the clipboard is attached when it is saved.
+    void PasteForNew();
+    int PendingCount() const { return static_cast<int>(pending_.size()); }
+    void AddPending(const wxArrayString& paths);
 
     struct PayeeStats {
         wxString name;
@@ -101,6 +111,8 @@ private:
     DateField* date_ = nullptr;
     FlatButton* save_;
     FlatButton* cancel_;
+    EntryClipButton* clip_ = nullptr;
+    std::vector<tf::AttachmentRecord> pending_;  // attached once the new transaction is saved
     EntrySuggestPopup* popup_ = nullptr;
     Mode mode_ = Mode::None;
     int focus_ = -1;

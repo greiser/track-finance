@@ -22,7 +22,7 @@ class FlatButton;
 
 // Column geometry shared by header, entry row and grid.
 struct RegisterColumns {
-    enum Col { Date, Num, Payee, Category, Memo, Out, In, Cleared, Balance, Count };
+    enum Col { Date, Num, Payee, Category, Memo, Attach, Out, In, Cleared, Balance, Count };
     int x[Count] = {};
     int w[Count] = {};
     int left = 0, right = 0;
@@ -57,6 +57,8 @@ public:
 
     tf::Id AccountId() const { return account_; }
     tf::Id SelectedAccount() const override { return account_; }
+    tf::Id SelectedTransaction() const override;
+    void RefreshExternal() override;
     const RegisterColumns& Columns() const { return cols_; }
     bool IsCreditCard() const;
     // Category display name <-> account id (e.g. "Food:Groceries", "Transfer : Savings").
@@ -66,6 +68,11 @@ public:
     tf::Date Today() const;
 
     void BeginEdit(tf::Id txnId);
+    // Attachments of a transaction: the viewer, or the file chooser when it has none.
+    void OpenAttachments(tf::Id txnId);
+    // Edit > Attach File (0, Ctrl+Shift+A) / Paste as Attachment (1, Ctrl+Shift+V): the entry row's
+    // new transaction while it has the focus, else the selected transaction.
+    void AttachCommand(int which);
     void DeleteTxn(tf::Id txnId);
     void ToggleCleared(tf::Id txnId, tf::Id splitId);
 
@@ -94,6 +101,7 @@ private:
     FlatButton* schedBtn_ = nullptr;
     FlatButton* printChecks_ = nullptr;
     FlatButton* exportBtn_ = nullptr;
+    FlatButton* attachBtn_ = nullptr;
     RegisterSearchBox* search_;
     RegisterColumnHeader* colHeader_;
     RegisterEntryRow* entry_;

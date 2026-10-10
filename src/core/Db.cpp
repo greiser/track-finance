@@ -67,6 +67,10 @@ Stmt& Stmt::bind(int idx, const std::string& v) {
     if (sqlite3_bind_text(st_, idx, v.c_str(), static_cast<int>(v.size()), SQLITE_TRANSIENT) != SQLITE_OK) fail(db_, "bind");
     return *this;
 }
+Stmt& Stmt::bindBlob(int idx, const std::string& v) {
+    if (sqlite3_bind_blob64(st_, idx, v.data(), static_cast<sqlite3_uint64>(v.size()), SQLITE_TRANSIENT) != SQLITE_OK) fail(db_, "bind");
+    return *this;
+}
 Stmt& Stmt::bindNull(int idx) {
     sqlite3_bind_null(st_, idx);
     return *this;
@@ -88,6 +92,11 @@ int64_t Stmt::i64(int col) const { return sqlite3_column_int64(st_, col); }
 std::string Stmt::str(int col) const {
     auto p = reinterpret_cast<const char*>(sqlite3_column_text(st_, col));
     return p ? std::string(p, static_cast<size_t>(sqlite3_column_bytes(st_, col))) : std::string();
+}
+std::string Stmt::blob(int col) const {
+    auto p = static_cast<const char*>(sqlite3_column_blob(st_, col));
+    int n = sqlite3_column_bytes(st_, col);
+    return p && n > 0 ? std::string(p, static_cast<size_t>(n)) : std::string();
 }
 bool Stmt::isNull(int col) const { return sqlite3_column_type(st_, col) == SQLITE_NULL; }
 

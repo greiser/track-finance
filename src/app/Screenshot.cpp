@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "AccountDialogs.h"
+#include "Attach.h"
 #include "BudgetDialogs.h"
 #include "Budgets.h"
 #include "CategoryDialogs.h"
@@ -43,6 +44,9 @@ bool resolve(const std::string& view, const std::string& stateOverride, AppConte
     else if (view == "register") { r.view = ViewId::Register; r.state = "top"; }
     else if (view == "register_entry") { r.view = ViewId::Register; r.state = "entry"; }
     else if (view == "register_calendar") { r.view = ViewId::Register; r.state = "calendar"; }
+    else if (view == "register_attach") { r.view = ViewId::Register; r.state = "attach_hover"; }
+    else if (view == "attach") { r.view = ViewId::Register; r.state = "attach"; }
+    else if (view == "attachments") { r.view = ViewId::Attachments; }
     else if (view == "register_scheduled") {
         // Checking with the next 30 days of scheduled transactions shown (in-memory copy only)
         r.view = ViewId::Register;
@@ -370,6 +374,12 @@ public:
         wxTheApp->ProcessPendingEvents();
         wxImage img = captureClient(frame_);
         if (img.IsOk() && dialog_) compositeDialog(img, frame_, dialog_);
+        // the register's attachment preview popup
+        if (wxWindow* hov = attachui::HoverCard::Shown(); img.IsOk() && hov) {
+            hov->Refresh();
+            hov->Update();
+            compositeDialog(img, frame_, hov);
+        }
         // an open date calendar is its own top-level popup, above the frame and any dialog
         if (wxWindow* cal = DateField::ShownPopup(); img.IsOk() && cal) {
             cal->Refresh();
@@ -438,6 +448,15 @@ void run(MainFrame* frame, AppContext& ctx, const std::string& view, const std::
             return exportui::ShowForShot(frame, ctx, d, wxString::FromUTF8(view));
         };
         t->StartOnce(450);
+        return;
+    }
+    if (view == "attach") {
+        t->pre = [frame, &ctx] { return attachui::ShowForShot(frame, ctx, "attach"); };
+        t->StartOnce(450);
+        return;
+    }
+    if (view == "register_attach") {
+        t->StartOnce(900);  // the hover preview opens after layout
         return;
     }
     if (view == "check_print") {

@@ -25,6 +25,7 @@
 //   status      uncleared / cleared / reconciled (the row account's split); none ticked = any.
 //   kind        transfer (two or more of your accounts, not an investment action) / split (more
 //               than two splits) / investment (an investment action or a holding); none = any.
+//   attachment  has at least one attachment / has none (a receipt is missing).
 //   matchAny    false: every active part must match (AND); true: at least one (OR). With nothing
 //               active every row matches (the all-accounts register).
 //
@@ -70,6 +71,8 @@ struct FindCriteria {
 
     bool uncleared = false, cleared = false, reconciled = false;          // none = any
     bool kindTransfer = false, kindSplit = false, kindInvestment = false;  // none = any
+    // Attachments (receipts, statements...): 0 any, 1 has at least one, 2 has none (missing receipt).
+    int attachments = 0;
 
     bool matchAny = false;
 
@@ -78,6 +81,7 @@ struct FindCriteria {
     bool dateActive() const { return datePreset != DatePreset::Any; }
     bool statusActive() const { return uncleared || cleared || reconciled; }
     bool kindActive() const { return kindTransfer || kindSplit || kindInvestment; }
+    bool attachActive() const { return attachments == 1 || attachments == 2; }
     int activeCount() const;  // number of active parts
     bool empty() const { return activeCount() == 0; }
     bool operator==(const FindCriteria&) const = default;
@@ -121,6 +125,7 @@ struct FindHit {
     Id categoryId = kNoId;  // the single other account (or single matching category), else kNoId
     int categoryCount = 0;  // distinct other accounts (or matching categories)
     bool transfer = false, split = false, investment = false;
+    int attachments = 0;    // files and links attached to the transaction
 };
 
 struct FindResult {
