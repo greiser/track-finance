@@ -82,3 +82,52 @@ TEST_CASE("Date box shortcut keys") {
     CHECK_FALSE(dateShortcut("09/30/2026", false, U'5', today).has_value());
     CHECK_FALSE(dateShortcut("09/30/2026", false, U'/', today).has_value());
 }
+
+#include <cstdlib>
+#include <ctime>
+#include <string>
+
+namespace {
+// Sets the process time zone (TZ) for the scope and restores the previous one.
+struct ScopedTz {
+    std::string old;
+    bool had = false;
+    explicit ScopedTz(const char* tz) {
+        if (const char* o = std::getenv("TZ")) { old = o; had = true; }
+        set(tz);
+    }
+    ~ScopedTz() { set(had ? old.c_str() : ""); }
+    static void set(const char* tz) {
+#ifdef _WIN32
+        _putenv_s("TZ", tz);
+        _tzset();
+#else
+        if (*tz) setenv("TZ", tz, 1); else unsetenv("TZ");
+        tzset();
+#endif
+    }
+};
+}  // namespace
+
+TEST_CASE("Date::today is the local calendar date, not the UTC one") {
+    // 2026-10-10 01:07 UTC is 9:07 PM on 10/09 in New York: still the 9th there.
+    const long long evening = 1791594420LL;  // 2026-10-10T01:07:00Z
+    {
+        ScopedTz tz("EST5EDT");
+        CHECK(Date::localDateOf(evening).ymd == 20261009);
+        CHECK(Date::localDateOf(evening + 3 * 3600).ymd == 20261010);  // 12:07 AM local: the 10th
+    }
+    {
+        ScopedTz tz("UTC0");
+        CHECK(Date::localDateOf(evening).ymd == 20261010);
+    }
+    {
+        ScopedTz tz("JST-9");  // east of UTC: 10:07 AM on the 10th
+        CHECK(Date::localDateOf(evening - 2 * 3600).ymd == 20261010);  // 23:07Z on the 9th
+    }
+    // today() is the local date of now (read twice in case midnight passes between the calls)
+    Date a = Date::localDateOf(static_cast<long long>(std::time(nullptr)));
+    Date t = Date::today();
+    Date b = Date::localDateOf(static_cast<long long>(std::time(nullptr)));
+    CHECK((t == a || t == b));
+}

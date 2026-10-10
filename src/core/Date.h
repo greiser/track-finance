@@ -14,7 +14,10 @@ struct Date {
     constexpr Date() = default;
     constexpr explicit Date(int yyyymmdd) : ymd(yyyymmdd) {}
     static Date fromYMD(int y, int m, int d) { return Date(y * 10000 + m * 100 + d); }
+    // The local calendar date now (not UTC: at 9 PM in New York it is still today, not tomorrow).
     static Date today();
+    // The local calendar date of a unix time (seconds since the epoch, as std::time returns).
+    static Date localDateOf(long long unixSeconds);
 
     constexpr int year() const { return ymd / 10000; }
     constexpr int month() const { return (ymd / 100) % 100; }

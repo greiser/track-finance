@@ -32,9 +32,11 @@ void civilFromDays(int z, int& y, int& m, int& d) {
 }
 }  // namespace
 
-Date Date::today() {
+Date Date::today() { return localDateOf(static_cast<long long>(std::time(nullptr))); }
+
+Date Date::localDateOf(long long unixSeconds) {
     // the local calendar date (not UTC: at 9 PM in New York it is still today, not tomorrow)
-    std::time_t t = std::time(nullptr);
+    std::time_t t = static_cast<std::time_t>(unixSeconds);
     std::tm lt{};
 #ifdef _WIN32
     localtime_s(&lt, &t);
