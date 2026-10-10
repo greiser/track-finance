@@ -17,6 +17,12 @@
 
 namespace tf {
 
+// The characters a QIF reader may treat as a line break: LF, CR (alone or before LF), VT, FF,
+// NUL, U+0085, U+2028 and U+2029. One definition for both directions: the exporter writes none of
+// them inside a value (qifValue), and the importer splits lines on exactly these (qifLines).
+std::vector<std::string> qifLines(const std::string& text);
+std::string qifValue(const std::string& s);  // every break character replaced by a space
+
 struct QifImportOptions {
     std::string defaultAccountName = "Imported";  // used if records appear before any !Account
     std::string defaultAccountType = "Bank";

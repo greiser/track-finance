@@ -1,4 +1,5 @@
 #include "QifExport.h"
+#include "QifImport.h"
 
 #include <map>
 #include <set>
@@ -28,12 +29,10 @@ const char* qifType(const Account& a) {
     }
 }
 
-// QIF lines cannot hold line breaks.
-std::string oneLine(std::string s) {
-    for (auto& c : s)
-        if (c == '\r' || c == '\n') c = ' ';
-    return s;
-}
+// QIF lines cannot hold line breaks: every character any reader may take for one (the same set
+// the importer splits on, QifImport.h) becomes a space. Every value follows its field letter, so
+// a line can never start with '^' or '!' from a value either.
+std::string oneLine(const std::string& s) { return qifValue(s); }
 
 // A category or account name inside an L / S field, where QIF gives '/' (class), '[' and ']'
 // (transfer) a meaning: "Food/Dining" would come back as Food, a category named "[Savings]" as a
@@ -44,6 +43,7 @@ std::string qifName(const std::string& s) {
         if (c == '/') o += "\xE2\x88\x95";  // DIVISION SLASH
         else if (c == '[') o += '(';
         else if (c == ']') o += ')';
+        else if (c == '|') o += "\xC2\xA6";  // BROKEN BAR (some readers split on '|')
         else o += c;
     }
     return oneLine(o);

@@ -4,6 +4,7 @@
 #include <cctype>
 #include <stdexcept>
 
+#include "QifImport.h"
 #include "Schedule.h"
 
 namespace tf {
@@ -107,6 +108,10 @@ std::string validateAccountName(const Ledger& l, Id parentId, const std::string&
     std::string name = trim(rawName);
     if (name.empty()) return "Enter a name for the account.";
     if (name.find(':') != std::string::npos) return "A name can't contain a colon (:).";
+    // QIF (export, and Quicken / GnuCash) gives these a meaning inside category and transfer fields
+    if (name.find_first_of("[]/|") != std::string::npos) return "A name can't contain [ ] / or |.";
+    // a line break of any kind (the QIF definition) would split the name across lines or records
+    if (qifValue(name) != name) return "A name can't contain a line break.";
     if (name.size() > 120) return "That name is too long (120 characters at most).";
     auto ln = lower(name);
     for (auto& a : l.accounts()) {

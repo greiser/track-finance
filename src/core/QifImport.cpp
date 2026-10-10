@@ -65,17 +65,62 @@ struct PendingTransfer {
     Id otherSplitId;  // split in the "to" account awaiting its mirror record
 };
 
+}  // namespace
+
+namespace {
+// Length of the line break starting at i (0: none).
+size_t breakAt(const std::string& s, size_t i) {
+    unsigned char c = static_cast<unsigned char>(s[i]);
+    if (c == '\r') return i + 1 < s.size() && s[i + 1] == '\n' ? 2 : 1;
+    if (c == '\n' || c == '\v' || c == '\f' || c == 0) return 1;
+    if (c == 0xC2 && i + 1 < s.size() && static_cast<unsigned char>(s[i + 1]) == 0x85) return 2;
+    if (c == 0xE2 && i + 2 < s.size() && static_cast<unsigned char>(s[i + 1]) == 0x80 &&
+        (static_cast<unsigned char>(s[i + 2]) == 0xA8 || static_cast<unsigned char>(s[i + 2]) == 0xA9))
+        return 3;
+    return 0;
+}
+}  // namespace
+
+std::vector<std::string> qifLines(const std::string& text) {
+    std::vector<std::string> out;
+    std::string cur;
+    for (size_t i = 0; i < text.size();) {
+        if (size_t n = breakAt(text, i)) {
+            out.push_back(std::move(cur));
+            cur.clear();
+            i += n;
+        } else {
+            cur += text[i++];
+        }
+    }
+    if (!cur.empty()) out.push_back(std::move(cur));
+    return out;
+}
+
+std::string qifValue(const std::string& s) {
+    std::string o;
+    for (size_t i = 0; i < s.size();) {
+        if (size_t n = breakAt(s, i)) {
+            o += ' ';
+            i += n;
+        } else {
+            o += s[i++];
+        }
+    }
+    return o;
+}
+
+namespace {
+
 class Importer {
 public:
     Importer(Ledger& l, const QifImportOptions& o) : L(l), opt(o) {}
 
     QifImportResult run(const std::string& text) {
         DbTxn tx(L.db());
-        std::istringstream in(text);
-        std::string line;
         QifRecord rec;
         bool inRecord = false;
-        while (std::getline(in, line)) {
+        for (std::string line : qifLines(text)) {
             line = trim(line);
             if (line.empty()) continue;
             if (line[0] == '!') {

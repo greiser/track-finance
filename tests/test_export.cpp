@@ -1,8 +1,11 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include <cctype>
 #include <filesystem>
 #include <map>
+#include <set>
 
+#include "AccountOps.h"
 #include "Checks.h"
 #include "Export.h"
 #include "Fixture.h"
@@ -479,4 +482,161 @@ TEST_CASE("Export file names: never a device name") {
     CHECK(safeFileStem("Com1") == "_Com1");
     CHECK(safeFileStem("nul.backup") == "_nul.backup");
     CHECK(safeFileStem("Console") == "Console");
+}
+
+TEST_CASE("QIF: one definition of a line break, both directions") {
+    const std::string breaks[] = {"\n", "\r", "\r\n", "\v", "\f", std::string(1, '\0'), "\xC2\x85", "\xE2\x80\xA8", "\xE2\x80\xA9"};
+    for (auto& b : breaks) {
+        INFO(int(static_cast<unsigned char>(b[0])));
+        CHECK(qifLines("a" + b + "b") == std::vector<std::string>{"a", "b"});
+        CHECK(qifValue("a" + b + "b") == "a b");
+        CHECK(qifLines(qifValue("x" + b + "^" + b + "!Type:Bank")).size() == 1);
+    }
+}
+
+TEST_CASE("QIF export: a crafted payee is exactly one record") {
+    Ledger l(":memory:");
+    Id chk = l.ensureAccount("Assets:Checking", AccountType::Asset);
+    Id cat = l.ensureAccount("Expenses:Food", AccountType::Expense);
+    Transaction t;
+    t.date = Date(20260105);
+    t.payee = std::string("x ^\r\n!Type:Bank\nD01/01/1999\nT-999.00\n^\v\f") + std::string(1, '\0') + "\xC2\x85\xE2\x80\xA8\xE2\x80\xA9" "end";
+    t.memo = "m\r^";
+    t.splits = {{0, 0, chk, Money(-1000)}, {0, 0, cat, Money(1000)}};
+    l.addTransaction(t);
+    auto q = exportQif(l);
+    Ledger back(":memory:");
+    auto path = (std::filesystem::temp_directory_path() / "tf_qif_crafted.qif").string();
+    writeFile(path, q.text);
+    auto r = importQifFile(back, path);
+    CHECK(r.transactionsCreated == 1);
+    CHECK(back.transactionCount() == 1);
+    CHECK(back.balance(back.findAccount("Assets:Checking")->id).cents == -1000);
+}
+
+TEST_CASE("QIF export: names, payees and memos with every special character round-trip") {
+    // a fixed-seed generator: names from pieces holding every character QIF gives a meaning to
+    const char* pieces[] = {"[", "]", "/", "|", "^", "!", "\n", "\r", "\v", "\f", "\xC2\x85", "\xE2\x80\xA8", "\xE2\x80\xA9", "$",
+                            "L", "S", "E", "T", "D", " ", "Caf\xC3\xA9", "a", "Zed", "0", "%", "\"", "'", "\t", "#"};
+    unsigned x = 12345;
+    auto rnd = [&](unsigned n) {
+        x = x * 1103515245u + 12345u;
+        return (x >> 16) % n;
+    };
+    auto text = [&](int len) {
+        std::string s;
+        for (int i = 0; i < len; ++i) s += pieces[rnd(sizeof pieces / sizeof *pieces)];
+        return s;
+    };
+    // what a value becomes: breaks to spaces, then trimmed as the importer trims lines
+    auto expectText = [&](const std::string& s) {
+        std::string v = qifValue(s);
+        size_t b = v.find_first_not_of(" \t"), e = v.find_last_not_of(" \t");
+        return b == std::string::npos ? std::string() : v.substr(b, e - b + 1);
+    };
+    Ledger l(":memory:");
+    Id chk = l.ensureAccount("Assets:Checking", AccountType::Asset);
+    std::vector<std::pair<std::string, std::string>> sent;  // payee, memo
+    int64_t total = 0;
+    for (int i = 0; i < 60; ++i) {
+        std::string catName = "C" + std::to_string(i) + text(4);
+        for (auto& c : catName)
+            if (c == ':' || c == '\n' || c == '\r' || c == '\t' || c == '\v' || c == '\f' || c == '\0') c = '_';
+        Id cat = l.ensureAccount("Expenses:" + catName, AccountType::Expense);
+        Transaction t;
+        t.date = Date(20260101).addDays(i);
+        t.payee = "P" + std::to_string(i) + text(6);
+        t.memo = "M" + text(5);
+        int64_t c = 100 + i;
+        total += c;
+        t.splits = {{0, 0, chk, Money(-c)}, {0, 0, cat, Money(c)}};
+        l.addTransaction(t);
+        sent.emplace_back(t.payee, t.memo);
+    }
+    auto q = exportQif(l);
+    Ledger back(":memory:");
+    auto path = (std::filesystem::temp_directory_path() / "tf_qif_property.qif").string();
+    writeFile(path, q.text);
+    auto r = importQifFile(back, path);
+    CHECK(r.transactionsCreated == 60);
+    auto* bc = back.findAccount("Assets:Checking");
+    REQUIRE(bc);
+    CHECK(back.balance(bc->id).cents == -total);
+    // nothing became a transfer: only the one register account
+    int registers = 0;
+    for (auto& a : back.accounts())
+        if (a.parentId != kNoId && (a.type == AccountType::Asset || a.type == AccountType::Liability)) ++registers;
+    CHECK(registers == 1);
+    // every category came back as its own category (none merged, none became a class split)
+    std::set<Id> cats;
+    for (auto& a : back.accounts())
+        if (a.type == AccountType::Expense && a.name.size() > 1 && a.name[0] == 'C' && std::isdigit(static_cast<unsigned char>(a.name[1])))
+            cats.insert(a.id);
+    CHECK(cats.size() == 60);
+    auto txns = back.transactions(Date(20260101), Date(20261231));
+    REQUIRE(txns.size() == 60);
+    for (size_t i = 0; i < txns.size(); ++i) {
+        INFO(i);
+        CHECK(txns[i].payee == expectText(sent[i].first));
+        CHECK(txns[i].memo == expectText(sent[i].second));
+        CHECK(txns[i].splits.size() == 2);
+    }
+}
+
+TEST_CASE("Account names: characters QIF gives a meaning are refused at creation") {
+    Ledger l(":memory:");
+    Id exp = l.findAccount("Expenses")->id;
+    for (const char* n : {"Food/Dining", "[Savings]", "a|b", "x]"}) {
+        INFO(n);
+        CHECK(validateAccountName(l, exp, n, kNoId).find("can't contain") != std::string::npos);
+    }
+    for (std::string n : {std::string("a\nb"), std::string("a\rb"), std::string("a\vb"), std::string("a\fb"), std::string("a\0b", 3),
+                          std::string("a\xC2\x85" "b"), std::string("a\xE2\x80\xA8" "b"), std::string("a\xE2\x80\xA9" "b")}) {
+        INFO(n);
+        CHECK(validateAccountName(l, exp, n, kNoId) == "A name can't contain a line break.");
+    }
+    CHECK(validateAccountName(l, exp, "Caf\xC3\xA9", kNoId).empty());
+    CHECK(validateAccountName(l, exp, "Food & Dining", kNoId).empty());
+}
+
+TEST_CASE("QIF round trip: payee x U+2028 ^ CR LF !Type:Bank is one record") {
+    Ledger l(":memory:");
+    Id chk = l.ensureAccount("Assets:Checking", AccountType::Asset);
+    Id cat = l.ensureAccount("Expenses:Food", AccountType::Expense);
+    Transaction t;
+    t.date = Date(20260105);
+    t.payee = "x\xE2\x80\xA8^\r\n!Type:Bank";
+    t.splits = {{0, 0, chk, Money(-500)}, {0, 0, cat, Money(500)}};
+    l.addTransaction(t);
+    auto q = exportQif(l);
+    // the payee forges no header line and no record end: exactly the lines of a plain payee
+    auto headers = [](const std::string& text) {
+        size_t n = 0;
+        for (auto& line : qifLines(text))
+            if (!line.empty() && (line[0] == '!' || line[0] == '^')) ++n;
+        return n;
+    };
+    Ledger plain(":memory:");
+    Id pchk = plain.ensureAccount("Assets:Checking", AccountType::Asset);
+    Id pcat = plain.ensureAccount("Expenses:Food", AccountType::Expense);
+    Transaction pt = t;
+    pt.payee = "x";
+    pt.splits = {{0, 0, pchk, Money(-500)}, {0, 0, pcat, Money(500)}};
+    plain.addTransaction(pt);
+    CHECK(headers(q.text) == headers(exportQif(plain).text));
+    CHECK(qifLines(q.text).size() == qifLines(exportQif(plain).text).size());
+    Ledger back(":memory:");
+    auto path = (std::filesystem::temp_directory_path() / "tf_qif_u2028.qif").string();
+    writeFile(path, q.text);
+    auto r = importQifFile(back, path);
+    std::filesystem::remove(path);
+    CHECK(r.transactionsCreated == 1);
+    CHECK(back.transactionCount() == 1);
+    auto txns = back.transactions(Date(20260101), Date(20261231));
+    REQUIRE(txns.size() == 1);
+    CHECK(txns[0].payee == "x ^ !Type:Bank");
+    CHECK(txns[0].splits.size() == 2);
+    auto* food = back.findAccount("Expenses:Food");
+    REQUIRE(food);
+    CHECK(back.balance(food->id).cents == 500);
 }
