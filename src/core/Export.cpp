@@ -746,9 +746,9 @@ std::string accountListCsv(const Ledger& l, const CsvOptions& o) {
     return out;
 }
 
-void writeFile(const std::string& utf8Path, const std::string& bytes, const std::vector<std::string>& protect) {
+std::string writeFile(const std::string& utf8Path, const std::string& bytes, const std::vector<std::string>& protect) {
     // a temporary file next to it, then replaced in one step; never over the open book (SafeWrite.h)
-    writeFileSafely(utf8Path, bytes, protect);
+    return writeFileSafely(utf8Path, bytes, protect);
 }
 
 }  // namespace tf

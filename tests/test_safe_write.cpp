@@ -165,24 +165,65 @@ TEST_CASE("Safe write: a read-only destination is refused with a reason, not mad
     CHECK(partials(dir) == 0);
 }
 
-TEST_CASE("Safe write: output always gets the folder's default permissions") {
+TEST_CASE("Safe write: the permissions decision, with injected owner and user SIDs") {
+    const std::string me = "S-1-5-21-1111111111-2222222222-3333333333-1001";
+    const std::string other = "S-1-5-21-1111111111-2222222222-3333333333-1002";
+    // a new file: the folder default, nothing to say
+    auto d = decideOutputAcl(false, "", me);
+    CHECK(d.acl == OutputAcl::FolderDefault);
+    CHECK(d.note.empty());
+    CHECK(decideOutputAcl(false, me, me).acl == OutputAcl::FolderDefault);  // gone meanwhile: still new
+    // the current user's own file: replaced in place, its DACL / attributes / encryption kept
+    d = decideOutputAcl(true, me, me);
+    CHECK(d.acl == OutputAcl::KeepDestination);
+    CHECK(d.note.empty());
+    CHECK(decideOutputAcl(true, "s-1-5-21-1111111111-2222222222-3333333333-1001", me).acl == OutputAcl::KeepDestination);
+    // anyone else's: the folder default, and the status message says so
+    for (const std::string& owner : {other, std::string("S-1-5-32-544"), std::string("S-1-5-18"), me + "0", me.substr(0, me.size() - 1)}) {
+        INFO(owner);
+        d = decideOutputAcl(true, owner, me);
+        CHECK(d.acl == OutputAcl::FolderDefault);
+        CHECK(d.note.find("another account") != std::string::npos);
+    }
+    // an owner that could not be read, or no user SID: never kept
+    d = decideOutputAcl(true, "", me);
+    CHECK(d.acl == OutputAcl::FolderDefault);
+    CHECK(d.note.find("could not be read") != std::string::npos);
+    CHECK(decideOutputAcl(true, me, "").acl == OutputAcl::FolderDefault);
+    CHECK(decideOutputAcl(true, "", "").acl == OutputAcl::FolderDefault);
+}
+
+TEST_CASE("Safe write: my own file keeps its permissions and attributes; a new file gets the folder's") {
     auto dir = dirFor("acl");
     auto dst = dir + "\\private.csv";
-    writeFileSafely(dst, std::string("old"));
+    CHECK(writeFileSafely(dst, std::string("old")).empty());
     auto folderDefault = daclOf(dst);
-    // a destination planted (or kept) with its own ACL: not passed on to the new contents
+    // my own file with a restricted ACL, hidden: replaced in place, both kept
     restrictToMe(dst);
-    REQUIRE(daclOf(dst) != folderDefault);
+    auto mine = daclOf(dst);
+    REQUIRE(mine != folderDefault);
+    const auto wdst = fs::path(dst).wstring();
+    ::SetFileAttributesW(wdst.c_str(), FILE_ATTRIBUTE_HIDDEN);
     std::string tmpDacl;
-    writeFileSafely(dst, [&](const WriteSink& sink) {
+    auto note = writeFileSafely(dst, [&](const WriteSink& sink) {
         for (auto& e : fs::directory_iterator(dir))
             if (e.path().filename().string().find(".tf-partial-") != std::string::npos) tmpDacl = daclOf(e.path().string());
         return sink("new", 3);
     });
-    CHECK(tmpDacl == folderDefault);  // the temporary file too, while it holds the data
+    CHECK(note.empty());
+    CHECK(tmpDacl == folderDefault);  // the temporary file has the folder default while it holds the data
     CHECK(slurp(dst) == "new");
-    CHECK(daclOf(dst) == folderDefault);
-    CHECK((::GetFileAttributesW(fs::path(dst).wstring().c_str()) & FILE_ATTRIBUTE_TEMPORARY) == 0);
+    CHECK(daclOf(dst) == mine);
+    auto attrs = ::GetFileAttributesW(wdst.c_str());
+    CHECK((attrs & FILE_ATTRIBUTE_HIDDEN) != 0);
+    CHECK((attrs & FILE_ATTRIBUTE_TEMPORARY) == 0);
+    CHECK(partials(dir) == 0);
+    ::SetFileAttributesW(wdst.c_str(), FILE_ATTRIBUTE_NORMAL);
+    // a new file next to it: the folder default, not a temporary file
+    auto fresh = dir + "\\fresh.csv";
+    CHECK(writeFileSafely(fresh, std::string("x")).empty());
+    CHECK(daclOf(fresh) == folderDefault);
+    CHECK((::GetFileAttributesW(fs::path(fresh).wstring().c_str()) & FILE_ATTRIBUTE_TEMPORARY) == 0);
     CHECK(partials(dir) == 0);
 }
 

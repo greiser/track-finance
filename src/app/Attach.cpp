@@ -924,7 +924,9 @@ void SaveAs(wxWindow* parent, AppContext& ctx, const tf::Attachment& a) {
                      wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
     if (dlg.ShowModal() != wxID_OK) return;
     const std::string out = theme::s8(dlg.GetPath());
-    bool ok = a.linked() ? tf::copyFileStreamed(linkedPath, out, tf::bookFiles(ctx.ledger->path())) : tf::saveAttachmentTo(*ctx.ledger, a, out).has_value();
+    std::string note;  // e.g. a file of another account's replaced: it has the folder's permissions now
+    bool ok = a.linked() ? tf::copyFileStreamed(linkedPath, out, tf::bookFiles(ctx.ledger->path()), &note)
+                         : tf::saveAttachmentTo(*ctx.ledger, a, out, &note).has_value();
     if (!ok) {
         status(ctx, "Could not write " + dlg.GetPath());
         wxBell();
@@ -933,8 +935,8 @@ void SaveAs(wxWindow* parent, AppContext& ctx, const tf::Attachment& a) {
     prefs::RememberFolderOf("attach_save_dir", dlg.GetPath());
     std::error_code ec;
     auto written = std::filesystem::file_size(std::filesystem::path(dlg.GetPath().ToStdWstring()), ec);
-    status(ctx, wxString::Format("Saved %s (%s, identical to the attached file).", dlg.GetPath(),
-                                 theme::u8(tf::formatSize(ec ? 0 : static_cast<int64_t>(written)))));
+    status(ctx, wxString::Format("Saved %s (%s, identical to the attached file).%s", dlg.GetPath(),
+                                 theme::u8(tf::formatSize(ec ? 0 : static_cast<int64_t>(written))), note.empty() ? wxString() : "  " + theme::u8(note)));
 }
 
 void Remove(AppContext& ctx, const tf::Attachment& a) {

@@ -1209,6 +1209,7 @@ private:
         }
     }
     void DoExport() {
+        std::string writeNote;  // SafeWrite.h: e.g. another account's file replaced
         wxString path = path_->GetValue().Strip(wxString::both);
         if (path.empty()) {
             Body()->SetError(path_, true);
@@ -1257,7 +1258,7 @@ private:
             }
             if (!dryRun) {
                 if (!wxDirExists(fn.GetPath())) wxFileName::Mkdir(fn.GetPath(), wxS_DIR_DEFAULT, wxPATH_MKDIR_FULL);
-                tf::writeFile(theme::s8(fn.GetFullPath()), bytes, tf::bookFiles(ctx_.ledger->path()));
+                writeNote = tf::writeFile(theme::s8(fn.GetFullPath()), bytes, tf::bookFiles(ctx_.ledger->path()));
             }
         } catch (const std::exception& e) {
             exists_->SetLabel(theme::u8(e.what()));
@@ -1269,7 +1270,8 @@ private:
         rememberExportDir(ctx_, fn.GetFullPath());
         prefs::SetBool("export_bom", bom_->GetValue());
         if (target_ == Target::ViewPdf) SavePageSetup(L, page_);
-        if (ctx_.setStatus) ctx_.setStatus(wxString::Format(L"Exported %s to %s", what, fn.GetFullPath()));
+        if (ctx_.setStatus)
+            ctx_.setStatus(wxString::Format(L"Exported %s to %s%s", what, fn.GetFullPath(), writeNote.empty() ? wxString() : "  " + theme::u8(writeNote)));
         Accept();
     }
 
@@ -1484,15 +1486,18 @@ private:
         wxString dir = defaultExportDir(ctx_);
         wxFileDialog dlg(this, "Save as PDF", dir, theme::u8(doc_.fileStem) + ".pdf", "PDF (*.pdf)|*.pdf", wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
         if (dlg.ShowModal() != wxID_OK) return;
+        std::string note;
         try {
-            tf::writeFile(theme::s8(dlg.GetPath()), tf::tableDocPdf(Doc(), page_, printedOn(ctx_)), tf::bookFiles(ctx_.ledger->path()));
+            note = tf::writeFile(theme::s8(dlg.GetPath()), tf::tableDocPdf(Doc(), page_, printedOn(ctx_)), tf::bookFiles(ctx_.ledger->path()));
         } catch (const std::exception& e) {
             summary_->SetLabel(theme::u8(e.what()));
             return;
         }
         Remember();
         rememberExportDir(ctx_, dlg.GetPath());
-        if (ctx_.setStatus) ctx_.setStatus(wxString::Format(L"Saved %s (%s) to %s", theme::u8(doc_.title), withCount(layout_.pageCount(), "page", "pages"), dlg.GetPath()));
+        if (ctx_.setStatus)
+            ctx_.setStatus(wxString::Format(L"Saved %s (%s) to %s%s", theme::u8(doc_.title), withCount(layout_.pageCount(), "page", "pages"), dlg.GetPath(),
+                                            note.empty() ? wxString() : "  " + theme::u8(note)));
         Accept();
     }
 
@@ -2071,12 +2076,13 @@ private:
         int first = 0;
         if (!Validate(sel, first)) return;
         wxString where;
+        std::string writeNote;  // SafeWrite.h: e.g. another account's file replaced
         if (pdf) {
             wxString name = wxString::Format(sel.size() == 1 ? "Check %d" : "Checks %d-%d", first, first + static_cast<int>(sel.size()) - 1);
             wxFileDialog dlg(this, "Save checks as PDF", defaultExportDir(ctx_), name + ".pdf", "PDF (*.pdf)|*.pdf", wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
             if (dlg.ShowModal() != wxID_OK) return;
             try {
-                tf::writeFile(theme::s8(dlg.GetPath()), tf::checksPdf(sel, first, settings_, How(false)), tf::bookFiles(ctx_.ledger->path()));
+                writeNote = tf::writeFile(theme::s8(dlg.GetPath()), tf::checksPdf(sel, first, settings_, How(false)), tf::bookFiles(ctx_.ledger->path()));
             } catch (const std::exception& e) {
                 status_->SetLabel(theme::u8(e.what()));
                 return;
@@ -2109,7 +2115,8 @@ private:
             if (n < upTo) nums.emplace_back(sel[i].txnId, std::to_string(n));
         }
         if (nums.empty()) {
-            if (ctx_.setStatus) ctx_.setStatus(L"No checks numbered: they all stay marked “Print”.");
+            if (ctx_.setStatus)
+                ctx_.setStatus(L"No checks numbered: they all stay marked “Print”." + (writeNote.empty() ? wxString() : "  " + theme::u8(writeNote)));
             Accept();
             return;
         }
@@ -2119,15 +2126,25 @@ private:
         int left = static_cast<int>(sel.size() - nums.size());
         if (ctx_.setStatus)
             ctx_.setStatus(done + L" numbered. " + (left > 0 ? wxString::Format(L"%d still marked “Print”. ", left) : wxString()) +
-                           L"Ctrl+Z puts “Print” back.");
+                           L"Ctrl+Z puts “Print” back." + (writeNote.empty() ? wxString() : "  " + theme::u8(writeNote)));
         Accept();
     }
     void PrintAlignment() {
         if (printers_.empty()) {
             wxFileDialog dlg(this, "Save alignment page as PDF", defaultExportDir(ctx_), "Check alignment.pdf", "PDF (*.pdf)|*.pdf", wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
             if (dlg.ShowModal() != wxID_OK) return;
-            tf::writeFile(theme::s8(dlg.GetPath()), tf::alignmentPdf(settings_, How(false)), tf::bookFiles(ctx_.ledger->path()));
+            std::string note;
+            try {
+                note = tf::writeFile(theme::s8(dlg.GetPath()), tf::alignmentPdf(settings_, How(false)), tf::bookFiles(ctx_.ledger->path()));
+            } catch (const std::exception& e) {
+                status_->SetLabel(theme::u8(e.what()));
+                return;
+            }
             rememberExportDir(ctx_, dlg.GetPath());
+            status_->SetForegroundColour(colors().textMuted);
+            status_->SetLabel("Saved " + wxFileName(dlg.GetPath()).GetFullName() + (note.empty() ? wxString() : "  " + theme::u8(note)));
+            status_->Wrap(460);
+            Body()->Layout();
             return;
         }
         wxString printer = printers_[static_cast<size_t>(std::max(0, printer_->Selection()))];

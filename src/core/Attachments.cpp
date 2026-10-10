@@ -723,32 +723,34 @@ std::optional<std::string> streamAttachment(const Ledger& l, const Attachment& a
     return h.hex();
 }
 
-std::optional<std::string> saveAttachmentTo(const Ledger& l, const Attachment& a, const std::string& path) {
+std::optional<std::string> saveAttachmentTo(const Ledger& l, const Attachment& a, const std::string& path, std::string* note) {
     // never over the book the contents are streamed out of (or its -wal / -shm)
     std::optional<std::string> hash;
     try {
-        writeFileSafely(path, [&](const WriteSink& sink) {
+        auto n = writeFileSafely(path, [&](const WriteSink& sink) {
             hash = streamAttachment(l, a, sink);
             return hash.has_value();
         }, bookFiles(l.path()));
+        if (note) *note = n;
     } catch (const std::exception&) {
         return std::nullopt;
     }
     return hash;
 }
 
-bool copyFileStreamed(const std::string& from, const std::string& to, std::vector<std::string> protect) {
+bool copyFileStreamed(const std::string& from, const std::string& to, std::vector<std::string> protect, std::string* note) {
     const std::string src = linkPath(from);
     std::ifstream in(u8path(src), std::ios::binary);
     if (!in) return false;
     protect.push_back(src);  // never over the file being copied (another spelling, a hard link)
     try {
-        writeFileSafely(to, [&](const WriteSink& sink) {
+        auto n = writeFileSafely(to, [&](const WriteSink& sink) {
             std::vector<char> buf(1024 * 1024);
             while (in.read(buf.data(), static_cast<std::streamsize>(buf.size())) || in.gcount() > 0)
                 if (!sink(buf.data(), static_cast<size_t>(in.gcount()))) return false;
             return !in.bad();
         }, protect);
+        if (note) *note = n;
     } catch (const std::exception&) {
         return false;
     }
