@@ -17,6 +17,7 @@ const char* kTens[] = {"", "", "twenty", "thirty", "forty", "fifty", "sixty", "s
 
 std::string below1000(int n) {
     std::string s;
+    if (n < 0 || n >= 1000) return s;  // never index outside the tables
     if (n >= 100) {
         s = std::string(kOnes[n / 100]) + " hundred";
         n %= 100;
@@ -164,15 +165,17 @@ void drawStub(Canvas& c, double top, const CheckItem& it, const std::string& num
 }  // namespace
 
 std::string amountInWords(Money m) {
-    int64_t c = m.cents < 0 ? -m.cents : m.cents;
-    int64_t dollars = c / 100;
+    // unsigned magnitude (INT64_MIN has no positive), and every scale up to the largest int64
+    uint64_t c = m.cents < 0 ? 0ULL - static_cast<uint64_t>(m.cents) : static_cast<uint64_t>(m.cents);
+    uint64_t dollars = c / 100;
     int cents = static_cast<int>(c % 100);
     std::string w;
     if (dollars == 0) {
         w = "zero";
     } else {
-        static const std::pair<int64_t, const char*> scales[] = {{1000000000000LL, "trillion"}, {1000000000LL, "billion"}, {1000000LL, "million"}, {1000LL, "thousand"}};
-        int64_t rest = dollars;
+        static const std::pair<uint64_t, const char*> scales[] = {{1000000000000000ULL, "quadrillion"}, {1000000000000ULL, "trillion"},
+                                                                  {1000000000ULL, "billion"}, {1000000ULL, "million"}, {1000ULL, "thousand"}};
+        uint64_t rest = dollars;
         for (auto& [v, name] : scales) {
             if (rest >= v) {
                 if (!w.empty()) w += " ";

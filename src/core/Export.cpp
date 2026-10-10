@@ -155,6 +155,15 @@ std::string safeFileStem(std::string s) {
     std::string collapsed;
     for (char ch : o)
         if (!(ch == ' ' && !collapsed.empty() && collapsed.back() == ' ')) collapsed += ch;
+    // a book named "CON" or "COM1" must not name the export after a device
+    std::string stem = collapsed.substr(0, collapsed.find('.'));
+    while (!stem.empty() && stem.back() == ' ') stem.pop_back();
+    for (auto& ch : stem) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    static const char* kDevices[] = {"con", "prn", "aux", "nul", "conin$", "conout$", "clock$"};
+    bool device = false;
+    for (auto* d : kDevices) device = device || stem == d;
+    if (stem.size() == 4 && (stem.rfind("com", 0) == 0 || stem.rfind("lpt", 0) == 0) && std::isdigit(static_cast<unsigned char>(stem[3]))) device = true;
+    if (device) collapsed = "_" + collapsed;
     return collapsed.empty() ? "export" : collapsed;
 }
 
@@ -535,6 +544,14 @@ std::string csvField(std::string_view s, char delimiter) {
     return o;
 }
 
+std::string csvSafeText(const std::string& s) {
+    size_t i = 0;
+    while (i < s.size() && s[i] == ' ') ++i;  // spreadsheets that trim spaces see what follows
+    if (i < s.size() && (s[i] == '=' || s[i] == '+' || s[i] == '-' || s[i] == '@' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n'))
+        return "'" + s;
+    return s;
+}
+
 std::string toCsv(const TableDoc& d, const CsvOptions& o) {
     std::string out;
     if (o.bom) out += "\xEF\xBB\xBF";
@@ -552,7 +569,8 @@ std::string toCsv(const TableDoc& d, const CsvOptions& o) {
         std::vector<std::string> h;
         for (size_t i : cols) {
             auto& c = d.columns[i];
-            h.push_back(c.band.empty() ? c.title : c.band + " " + c.title);
+            std::string t = c.band.empty() ? c.title : c.band + " " + c.title;
+            h.push_back(o.neutralizeFormulas ? csvSafeText(t) : t);
         }
         line(h);
     }
@@ -565,6 +583,8 @@ std::string toCsv(const TableDoc& d, const CsvOptions& o) {
             const DocCell* c = i < r.cells.size() ? &r.cells[i] : nullptr;
             std::string v;
             if (c) v = o.rawNumbers && !c->raw.empty() ? c->raw : c->text;
+            // text columns hold book text (payee, memo, category, names); numeric columns hold numbers
+            if (o.neutralizeFormulas && !d.columns[i].numeric && !(c && !c->raw.empty())) v = csvSafeText(v);
             if (first && !d.columns[i].numeric && o.indent && !o.rawNumbers && r.depth > 0 && !v.empty()) v = std::string(static_cast<size_t>(r.depth) * 2, ' ') + v;
             if (o.rawNumbers && c && c->raw.empty() && d.columns[i].numeric) {
                 // raw numbers: no thousands separators even where no raw value was set
@@ -689,8 +709,9 @@ std::string bookSplitsCsv(const Ledger& l, const CsvOptions& o) {
             auto* a = l.account(s.accountId);
             std::string shares;
             if (s.quantity != 0) shares = o.rawNumbers ? formatQty(s.quantity, false) : formatQty(s.quantity);
-            line({o.rawNumbers ? t.date.iso() : t.date.us(), std::to_string(t.id), t.num, t.payee, t.memo, a ? a->fullName : std::string(),
-                  a ? accountTypeName(a->type) : "", o.rawNumbers ? s.amount.toPlain() : s.amount.format(), s.memo, stateName(s.state),
+            auto txt = [&](const std::string& v) { return o.neutralizeFormulas ? csvSafeText(v) : v; };
+            line({o.rawNumbers ? t.date.iso() : t.date.us(), std::to_string(t.id), txt(t.num), txt(t.payee), txt(t.memo), txt(a ? a->fullName : std::string()),
+                  a ? accountTypeName(a->type) : "", o.rawNumbers ? s.amount.toPlain() : s.amount.format(), txt(s.memo), stateName(s.state),
                   s.state == ClearState::Reconciled && s.reconcileDate.valid() ? (o.rawNumbers ? s.reconcileDate.iso() : s.reconcileDate.us()) : std::string(),
                   shares});
         }
@@ -718,7 +739,8 @@ std::string accountListCsv(const Ledger& l, const CsvOptions& o) {
     for (auto& a : l.accounts()) {
         auto it = rolled.find(a.id);
         Money bal = displayBalance(a.type, it == rolled.end() ? Money() : it->second);
-        line({a.fullName, a.name, accountTypeName(a.type), kindName(a.kind), a.description, o.rawNumbers ? bal.toPlain() : bal.format(),
+        auto txt = [&](const std::string& v) { return o.neutralizeFormulas ? csvSafeText(v) : v; };
+        line({txt(a.fullName), txt(a.name), accountTypeName(a.type), kindName(a.kind), txt(a.description), o.rawNumbers ? bal.toPlain() : bal.format(),
               a.hidden ? "Yes" : "No", a.placeholder ? "Yes" : "No"});
     }
     return out;

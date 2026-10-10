@@ -35,6 +35,20 @@ std::string oneLine(std::string s) {
     return s;
 }
 
+// A category or account name inside an L / S field, where QIF gives '/' (class), '[' and ']'
+// (transfer) a meaning: "Food/Dining" would come back as Food, a category named "[Savings]" as a
+// transfer to the Savings account. They are written as look-alikes that carry no meaning.
+std::string qifName(const std::string& s) {
+    std::string o;
+    for (char c : s) {
+        if (c == '/') o += "\xE2\x88\x95";  // DIVISION SLASH
+        else if (c == '[') o += '(';
+        else if (c == ']') o += ')';
+        else o += c;
+    }
+    return oneLine(o);
+}
+
 std::string qifDate(Date d) {
     char buf[16];
     std::snprintf(buf, sizeof buf, "%02d/%02d/%04d", d.month(), d.day(), d.year());
@@ -73,14 +87,14 @@ QifExportResult exportQif(const Ledger& l) {
     auto catLabel = [&](const Account& a) -> std::string {
         std::string rel = relPath(a);
         std::string first = rel.substr(0, rel.find(':'));
-        if (relCount[lower(rel)] > 1 || accountTypeFromName(first)) return a.fullName;
-        return rel;
+        if (relCount[lower(rel)] > 1 || accountTypeFromName(first)) return qifName(a.fullName);
+        return qifName(rel);
     };
 
     // account list
     out += "!Option:AutoSwitch\n!Account\n";
     for (auto* a : regs) {
-        out += "N" + oneLine(relPath(*a)) + "\nT" + qifType(*a) + "\n";
+        out += "N" + qifName(relPath(*a)) + "\nT" + qifType(*a) + "\n";
         if (!a->description.empty()) out += "D" + oneLine(a->description) + "\n";
         out += "^\n";
         ++res.accounts;
@@ -91,7 +105,7 @@ QifExportResult exportQif(const Ledger& l) {
     for (auto& a : l.accounts()) {
         if (a.parentId == kNoId || (a.type != AccountType::Income && a.type != AccountType::Expense)) continue;
         std::string lbl = catLabel(a);
-        if (lbl == a.fullName) continue;  // written by full path; the importer files it by its root
+        if (lbl == qifName(a.fullName)) continue;  // written by full path; the importer files it by its root
         out += "N" + oneLine(lbl) + "\n";
         if (!a.description.empty()) out += "D" + oneLine(a.description) + "\n";
         out += a.type == AccountType::Income ? "I\n" : "E\n";
@@ -125,16 +139,16 @@ QifExportResult exportQif(const Ledger& l) {
     auto label = [&](const Account* reg, const Split& s, size_t splitsInTxn) -> std::string {
         auto* a = l.account(s.accountId);
         if (!a) return {};
-        if (isRegister(a)) return "[" + relPath(*a) + "]";
+        if (isRegister(a)) return "[" + qifName(relPath(*a)) + "]";
         if (a->type == AccountType::Equity) {
-            if (lower(a->fullName) == "equity:opening balances" && splitsInTxn >= 2) return "[" + relPath(*reg) + "]";
-            return a->fullName;
+            if (lower(a->fullName) == "equity:opening balances" && splitsInTxn >= 2) return "[" + qifName(relPath(*reg)) + "]";
+            return qifName(a->fullName);
         }
         return catLabel(*a);
     };
 
     for (auto* reg : regs) {
-        out += "!Account\nN" + oneLine(relPath(*reg)) + "\nT" + qifType(*reg) + "\n^\n";
+        out += "!Account\nN" + qifName(relPath(*reg)) + "\nT" + qifType(*reg) + "\n^\n";
         out += std::string("!Type:") + qifType(*reg) + "\n";
         auto it = byAccount.find(reg->id);
         if (it == byAccount.end()) continue;

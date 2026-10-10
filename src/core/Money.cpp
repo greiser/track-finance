@@ -52,9 +52,10 @@ std::optional<Money> Money::parse(std::string_view s) {
 }
 
 std::string Money::toPlain() const {
-    int64_t a = cents < 0 ? -cents : cents;
+    // the magnitude as unsigned: -INT64_MIN does not exist (a crafted book can hold it)
+    uint64_t a = cents < 0 ? 0ULL - static_cast<uint64_t>(cents) : static_cast<uint64_t>(cents);
     std::string out = std::to_string(a / 100);
-    int64_t f = a % 100;
+    uint64_t f = a % 100;
     out += '.';
     out += static_cast<char>('0' + f / 10);
     out += static_cast<char>('0' + f % 10);
@@ -62,7 +63,7 @@ std::string Money::toPlain() const {
 }
 
 std::string Money::format(bool withSymbol) const {
-    int64_t a = cents < 0 ? -cents : cents;
+    uint64_t a = cents < 0 ? 0ULL - static_cast<uint64_t>(cents) : static_cast<uint64_t>(cents);
     std::string whole = std::to_string(a / 100);
     std::string grouped;
     int n = static_cast<int>(whole.size());
@@ -71,7 +72,7 @@ std::string Money::format(bool withSymbol) const {
         int rem = n - i - 1;
         if (rem > 0 && rem % 3 == 0) grouped += ',';
     }
-    int64_t f = a % 100;
+    uint64_t f = a % 100;
     grouped += '.';
     grouped += static_cast<char>('0' + f / 10);
     grouped += static_cast<char>('0' + f % 10);

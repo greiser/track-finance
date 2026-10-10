@@ -17,6 +17,7 @@
 
 #include "CategoryOps.h"
 #include "Commands.h"
+#include "Export.h"
 #include "Forms.h"
 #include "Theme.h"
 #include "Widgets.h"
@@ -1239,7 +1240,9 @@ private:
             wxString form = r.line ? theme::u8(std::string(r.line->form)) : wxString("(no line)");
             wxString line = r.line ? theme::u8(std::string(r.line->line)) + " " + theme::u8(std::string(r.line->title)) : wxString();
             for (size_t k = 0; k < r.categories.size(); ++k)
-                out += form + "\t" + line + "\t" + PathLabel(L, r.categories[k]) + "\t" + wxString(theme::u8(r.amounts[k].toPlain())) + "\n";
+                // a category name is book text: quoted (tabs, line breaks) and never a formula when pasted
+                out += form + "\t" + line + "\t" + theme::u8(tf::csvField(tf::csvSafeText(theme::s8(PathLabel(L, r.categories[k]))), '\t')) + "\t" +
+                       wxString(theme::u8(r.amounts[k].toPlain())) + "\n";
             out += form + "\t" + line + "\tTotal\t" + wxString(theme::u8(r.total.toPlain())) + "\n";
         }
         if (wxTheClipboard->Open()) {

@@ -92,7 +92,13 @@ struct CsvOptions {
     bool splitRows = true;     // include Split rows
     bool header = true;
     bool indent = true;        // formatted: indent labels by depth (two spaces per level)
+    // Text from the book (payees, memos, names) that a spreadsheet would run as a formula (it
+    // starts with = + - @ tab or CR, also after spaces) gets a leading ' so it shows as text.
+    // Numbers, dates and amounts are never changed. On by default: the CSV is meant for spreadsheets.
+    bool neutralizeFormulas = true;
 };
+// The text cell as a spreadsheet must read it: a leading ' when it would start a formula.
+std::string csvSafeText(const std::string& s);
 // One field, quoted when it holds the delimiter, a quote, a line break or edge spaces; quotes doubled.
 std::string csvField(std::string_view s, char delimiter = ',');
 std::string toCsv(const TableDoc& d, const CsvOptions& o = {});
