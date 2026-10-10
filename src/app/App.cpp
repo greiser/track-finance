@@ -70,6 +70,7 @@ public:
                 ctx_.ledger = ledger_.get();
                 ctx_.cmds = cmds_.get();
                 ctx_.lastInvDate = tf::Date();
+                ++ctx_.bookSerial;
                 return true;
             } catch (const std::exception& e) {
                 wxMessageBox(theme::u8(e.what()), "Cannot open book", wxICON_ERROR);

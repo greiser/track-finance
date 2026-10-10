@@ -62,7 +62,7 @@ TEST_CASE("decideOpen: local, network, web, mail and embedded targets") {
     CHECK(d.target == "https://example.com/r.pdf");
     d = openLink("HTTP://example.com/x");
     CHECK(d.action == OpenAction::ConfirmWebUrl);
-    CHECK(d.target == "HTTP://example.com/x");
+    CHECK(d.target == "http://example.com/x");  // rebuilt, scheme lower case
     d = openLink("mailto:billing@example.com");
     CHECK(d.action == OpenAction::ConfirmMail);
     CHECK(d.target == "mailto:billing@example.com");
@@ -280,11 +280,6 @@ TEST_CASE("Links: device names, invisible characters, user-info hosts and mail a
     checkRefused("https:///path", RefuseReason::LinkKind);
     CHECK(openLink("https://example.com/r?x=a@b").action == OpenAction::ConfirmWebUrl);  // '@' after the host is fine
     CHECK(openLink("https://example.com/caf\xC3\xA9").action == OpenAction::ConfirmWebUrl);
-    // mail: the message fields only, never a file to attach
-    CHECK(openLink("mailto:billing@example.com?subject=Receipt&body=Hi").action == OpenAction::ConfirmMail);
-    checkRefused("mailto:a@example.com?attach=C:/Users/me/secret.pdf", RefuseReason::LinkKind);
-    checkRefused("mailto:a@example.com?subject=x&Attachment=%5C%5Chost%5Cshare%5Cx", RefuseReason::LinkKind);
-    checkRefused("mailto:a@example.com?x-unknown=1", RefuseReason::LinkKind);
 }
 
 TEST_CASE("Temp copy names: checked after shortening, invisible characters replaced") {
@@ -304,4 +299,55 @@ TEST_CASE("Temp copy names: checked after shortening, invisible characters repla
     CHECK(openEmbedded("invoice\xE2\x80\xAE" "fdp.exe").action == OpenAction::Refuse);
     CHECK(safeTempFileName("COM\xC2\xB2.png", "") == "_COM\xC2\xB2.png");
     CHECK(safeTempFileName("clock$.pdf", "") == "_clock$.pdf");
+}
+
+namespace {
+std::string launched(const std::string& link) {
+    auto d = openLink(link);
+    return d.action == OpenAction::ConfirmWebUrl || d.action == OpenAction::ConfirmMail ? d.target : std::string("REFUSED");
+}
+std::string shownHost(const std::string& link) { return openLink(link).host; }
+}  // namespace
+
+TEST_CASE("Web links: parsed strictly, rebuilt, and the rebuilt string is what the browser gets") {
+    // spoofed hosts: user-info in any spelling, backslashes, encoded separators, whitespace
+    for (const char* l : {"https://bank.com\@evil.com", "https://bank.com@evil.com", "https://bank.com%2F@evil.com",
+                          "https://bank.com%2f.evil.com/", "https://ba\tnk.com/", "https://bank.com\n.evil.com/", "https://bank .com/",
+                          "https://b\xD0\xB0nk.com/",  // Cyrillic a
+                          "https://127.0.0.1/", "https://0x7f.0.0.1/", "https://2130706433/", "https://[::1]/", "https://localhost/",
+                          "https://-bank.com/", "https://bank..com/", "https://bank.com:0/", "https://bank.com:65536/", "https://bank.com:/",
+                          "https://bank.com:80x/", "ftp://bank.com/", "javascript://bank.com/%0aalert(1)", "https:bank.com",
+                          "https:///bank.com"}) {
+        INFO(l);
+        CHECK(launched(l) == "REFUSED");
+    }
+    // a '#' or '@' after the host does not move the host
+    CHECK(launched("https://evil.com#@bank.com") == "https://evil.com/#@bank.com");
+    CHECK(shownHost("https://evil.com#@bank.com") == "evil.com");
+    CHECK(launched("https://evil.com/@bank.com") == "https://evil.com/@bank.com");
+    // rebuilt: host lower-cased, port normalized, path / query / fragment encoded
+    CHECK(launched("HTTPS://Example.COM:0443/a b") == "REFUSED");  // a space is never part of a link
+    CHECK(launched("https://Example.COM:0443/r.pdf?x=1&y=caf\xC3\xA9#p{2}") == "https://example.com:443/r.pdf?x=1&y=caf%C3%A9#p%7B2%7D");
+    CHECK(shownHost("https://Example.COM:0443/r.pdf") == "example.com");
+    CHECK(launched("https://example.com") == "https://example.com/");
+    CHECK(launched("http://example.com/a%20b/%zz") == "http://example.com/a%20b/%25zz");
+    CHECK(launched("https://xn--bnk-sna.com/") == "https://xn--bnk-sna.com/");  // an IDN only in punycode, shown so
+    CHECK(launched("https://example.com/a|b^c`d") == "https://example.com/a%7Cb%5Ec%60d");
+    CHECK(launched("  https://example.com/r.pdf \t") == "https://example.com/r.pdf");
+}
+
+TEST_CASE("Mail links: one plain address, rebuilt, every query and fragment dropped") {
+    CHECK(launched("mailto:billing@Example.com") == "mailto:billing@example.com");
+    CHECK(shownHost("mailto:billing@Example.com") == "billing@example.com");
+    CHECK(launched("mailto:a@example.com?attach=C:/Users/me/secret.pdf") == "mailto:a@example.com");
+    CHECK(launched("mailto:a@example.com?subject=x&attachment=%5C%5Chost%5Cshare%5Cx") == "mailto:a@example.com");
+    CHECK(launched("mailto:a@example.com?bcc=spy@evil.com&body=hi") == "mailto:a@example.com");
+    CHECK(launched("mailto:a@example.com#frag") == "mailto:a@example.com");
+    CHECK(launched("mailto:first.last+tag@mail.example.org") == "mailto:first.last+tag@mail.example.org");
+    for (const char* l : {"mailto:a@example.com,b@example.com", "mailto:a b@example.com", "mailto:\"a\"@example.com", "mailto:@example.com",
+                          "mailto:a@b@example.com", "mailto:a@127.0.0.1", "mailto:a@localhost", "mailto:a@exa_mple.com",
+                          "mailto:a@ex\xC3\xA4mple.com", "mailto:-a@example.com --x", "mailto:a@example.com\" /attach x", "mailto:"}) {
+        INFO(l);
+        CHECK(launched(l) == "REFUSED");
+    }
 }

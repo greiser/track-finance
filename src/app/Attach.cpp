@@ -168,7 +168,12 @@ wxImage decodeImage(const std::string& bytes, tf::ImageFormat declared) {
     return img;
 }
 
-std::string cacheKey(const tf::Attachment& a) { return a.linked() ? "L:" + a.link : "B:" + a.sha256; }
+// Embedded contents by their blob row in this open book (rows never change or go away while a
+// book is open), never by the book's stored hash: a crafted book can give two different files the
+// same sha256 value, and one would be previewed as the other.
+std::string cacheKey(const AppContext& ctx, const tf::Attachment& a) {
+    return a.linked() ? "L:" + a.link : "B:" + std::to_string(ctx.bookSerial) + ":" + std::to_string(a.blobId);
+}
 
 // small LRU caches (contents never change for a hash; links are re-read when the card reopens)
 struct RenderCache {
@@ -230,7 +235,7 @@ tf::Date Today(const AppContext& ctx) { return ctx.screenshotMode && ctx.today.v
 // ---------------------------------------------------------------- previews
 
 Rendered Render(AppContext& ctx, const tf::Attachment& a, int page) {
-    std::string key = cacheKey(a) + "#" + std::to_string(page);
+    std::string key = cacheKey(ctx, a) + "#" + std::to_string(page);
     if (auto* r = renders().find(key)) return *r;
     // rendering can pump messages (shell thumbnails): a repaint arriving meanwhile must not start
     // the same work again, so it sees an empty result until this one is done
@@ -258,12 +263,13 @@ Rendered Render(AppContext& ctx, const tf::Attachment& a, int page) {
         if (!b) return out;  // broken links are not cached: they may come back
         bytes = std::move(*b);
     } else {
-        // the stored size is checked before the contents are read into memory
-        if (tf::attachmentBlobSize(*ctx.ledger, a) > tf::kMaxPreviewFileBytes) {
+        // the real length is capped by the statement that reads the contents
+        auto b = tf::attachmentBytesUpTo(*ctx.ledger, a, tf::kMaxPreviewFileBytes);
+        if (!b) {
             renders().put(key, out);
             return out;
         }
-        bytes = tf::attachmentBytes(*ctx.ledger, a);
+        bytes = std::move(*b);
     }
     if (kind == tf::PreviewKind::Image) {
         // the declared type: the resolved link's or the stored name's extension (previewKind
@@ -281,7 +287,7 @@ Rendered Render(AppContext& ctx, const tf::Attachment& a, int page) {
 }
 
 wxImage Thumbnail(AppContext& ctx, const tf::Attachment& a, wxSize box) {
-    std::string key = cacheKey(a) + wxString::Format("@%dx%d", box.x, box.y).ToStdString();
+    std::string key = cacheKey(ctx, a) + wxString::Format("@%dx%d", box.x, box.y).ToStdString();
     auto it = thumbs().find(key);
     if (it != thumbs().end()) return it->second;
     Rendered r = Render(ctx, a, 0);
@@ -772,10 +778,11 @@ std::optional<ApprovedOpen> approveOpen(wxWindow* parent, const tf::OpenDecision
     } else if (d.action == tf::OpenAction::ConfirmNetworkFile) {
         what = "This link points to a network location. Open it only if you trust where this book came from.";
     } else if (d.action == tf::OpenAction::ConfirmMail) {
-        what = "Write an e-mail to this address?";
+        what = "Write an e-mail to " + theme::u8(d.host) + "?";
         warn = false;
     } else {
-        what = "Open this web address in your browser?";
+        // the site on its own line: the host the browser goes to, from the rebuilt URL below
+        what = "Open this web address in your browser?\n\nSite: " + theme::u8(d.host);
         warn = false;
     }
     if (!d.confirmType.empty() && d.action == tf::OpenAction::ConfirmNetworkFile) what += "\n\nIt is on a network location.";

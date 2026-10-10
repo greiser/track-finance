@@ -257,6 +257,92 @@ LinkTarget classifyPath(std::string p) {
 }
 }  // namespace
 
+namespace {
+// A DNS host name: ASCII letters, digits and '-', dot-separated labels of 1-63 characters (no '-'
+// at either end), at most 253 characters, at least two labels, and a top-level label that is not
+// all digits (so no IPv4 literal in any spelling: 1.2.3.4, 0x7f.1, 2130706433). An IDN must be
+// written in its punycode (xn--) form to be accepted.
+bool dnsName(const std::string& h) {
+    if (h.empty() || h.size() > 253) return false;
+    size_t labels = 0;
+    std::string last;
+    for (size_t b = 0; b <= h.size();) {
+        size_t e = h.find('.', b);
+        if (e == std::string::npos) e = h.size();
+        std::string l = h.substr(b, e - b);
+        if (l.empty() || l.size() > 63 || l.front() == '-' || l.back() == '-') return false;
+        for (char c : l)
+            if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '-') || static_cast<unsigned char>(c) >= 0x80) return false;
+        ++labels;
+        last = l;
+        b = e + 1;
+    }
+    if (labels < 2) return false;
+    bool digits = true;
+    for (char c : last) digits = digits && std::isdigit(static_cast<unsigned char>(c));
+    return !digits;
+}
+
+// Percent-encodes everything outside RFC 3986's unreserved and sub-delims sets, keeping the
+// characters that structure the part (':' '@' '/' and, after the path, '?') and valid %XX escapes.
+std::string encodeUrlPart(const std::string& s, const char* keep) {
+    static const char* hex = "0123456789ABCDEF";
+    std::string o;
+    for (size_t i = 0; i < s.size(); ++i) {
+        unsigned char c = static_cast<unsigned char>(s[i]);
+        bool unreserved = std::isalnum(c) || c == '-' || c == '.' || c == '_' || c == '~';
+        bool subDelim = c < 0x80 && std::strchr("!$&'()*+,;=", c) && c != 0;
+        bool structural = c < 0x80 && c != 0 && std::strchr(keep, c);
+        bool escape = c == '%' && i + 2 < s.size() && std::isxdigit(static_cast<unsigned char>(s[i + 1])) &&
+                      std::isxdigit(static_cast<unsigned char>(s[i + 2]));
+        if (unreserved || subDelim || structural || escape) {
+            o += static_cast<char>(c);
+        } else {
+            o += '%';
+            o += hex[c >> 4];
+            o += hex[c & 15];
+        }
+    }
+    return o;
+}
+
+// http(s): "//" host [":" port] [path] ["?" query] ["#" fragment], rebuilt. nullopt when the
+// authority holds user-info, a '%', a bracketed (IP) literal or anything but a DNS name.
+std::optional<std::pair<std::string, std::string>> canonicalWebUrl(const std::string& scheme, const std::string& rest) {
+    if (rest.size() < 3 || rest[0] != '/' || rest[1] != '/') return std::nullopt;
+    for (unsigned char c : rest)
+        if (c == '\\' || c <= 32 || c == 127 || c == '"' || c == '<' || c == '>') return std::nullopt;
+    size_t end = rest.find_first_of("/?#", 2);
+    std::string authority = rest.substr(2, end == std::string::npos ? std::string::npos : end - 2);
+    if (authority.empty() || authority.find_first_of("@%[]") != std::string::npos) return std::nullopt;
+    std::string host = authority, port;
+    if (auto c = authority.find(':'); c != std::string::npos) {
+        host = authority.substr(0, c);
+        port = authority.substr(c + 1);
+        if (port.empty() || port.size() > 5) return std::nullopt;
+        for (char d : port)
+            if (!std::isdigit(static_cast<unsigned char>(d))) return std::nullopt;
+        int n = std::stoi(port);
+        if (n < 1 || n > 65535) return std::nullopt;
+        port = std::to_string(n);
+    }
+    host = lower(host);
+    if (!dnsName(host)) return std::nullopt;
+    std::string tail = end == std::string::npos ? std::string() : rest.substr(end);
+    std::string path = tail.substr(0, tail.find_first_of("?#"));
+    size_t hash = tail.find('#');
+    size_t q = tail.find('?');
+    bool hasQuery = q != std::string::npos && q < hash;
+    bool hasFragment = hash != std::string::npos;
+    std::string query = hasQuery ? tail.substr(q + 1, hash == std::string::npos ? std::string::npos : hash - q - 1) : std::string();
+    std::string fragment = hasFragment ? tail.substr(hash + 1) : std::string();
+    std::string url = scheme + "://" + host + (port.empty() ? "" : ":" + port) + (path.empty() ? "/" : encodeUrlPart(path, ":@/"));
+    if (hasQuery) url += "?" + encodeUrlPart(query, ":@/?");
+    if (hasFragment) url += "#" + encodeUrlPart(fragment, ":@/?");
+    return std::make_pair(url, host);
+}
+}  // namespace
+
 LinkTarget resolveLink(const std::string& link) {
     LinkTarget t;
     t.place = LinkPlace::Refused;
@@ -281,36 +367,27 @@ LinkTarget resolveLink(const std::string& link) {
     t.scheme = lower(s.substr(0, colon));
     std::string rest = s.substr(colon + 1);
     if (t.scheme == "http" || t.scheme == "https") {
-        // "http:" must be followed by // and a host
-        if (rest.size() < 3 || rest[0] != '/' || rest[1] != '/' || isSlash(rest[2])) return t;
-        for (char c : rest)
-            if (c == '\\' || c == ' ' || c == '"') return t;
-        // the host the confirmation shows is the one opened: no user-info
-        // ("https://mybank.com@evil.example/"), and an ASCII host (no look-alike letters)
-        std::string authority = rest.substr(2, rest.find_first_of("/?#", 2) - 2);
-        if (authority.empty() || authority.find('@') != std::string::npos) return t;
-        for (unsigned char c : authority)
-            if (c >= 0x80) return t;
+        // Never the stored text: parsed strictly and rebuilt from checked parts, so the browser
+        // gets exactly the URL (and host) the confirmation shows.
+        auto web = canonicalWebUrl(t.scheme, rest);
+        if (!web) return t;
         t.place = LinkPlace::WebUrl;
-        t.url = s;
+        t.url = web->first;
+        t.host = web->second;
         return t;
     }
     if (t.scheme == "mailto") {
-        if (rest.empty() || rest.find('"') != std::string::npos) return t;
-        // only the fields a message starts with: never attach= / attachment= (some mail programs
-        // attach the local or network file named there)
-        if (auto q = rest.find('?'); q != std::string::npos) {
-            std::string query = lower(rest.substr(q + 1));
-            for (size_t b = 0; b <= query.size();) {
-                size_t e = query.find('&', b);
-                if (e == std::string::npos) e = query.size();
-                std::string field = query.substr(b, std::min(query.find('=', b), e) - b);
-                if (!field.empty() && field != "subject" && field != "body" && field != "cc" && field != "bcc" && field != "to") return t;
-                b = e + 1;
-            }
-        }
+        // one plain address; any query (?attach=, ?bcc=, ?body=) or fragment is dropped
+        std::string addr = rest.substr(0, rest.find_first_of("?#"));
+        auto at = addr.find('@');
+        if (at == std::string::npos || at == 0 || addr.find('@', at + 1) != std::string::npos) return t;
+        for (char c : addr.substr(0, at))
+            if (!(std::isalnum(static_cast<unsigned char>(c)) || std::strchr("._%+-", c))) return t;
+        std::string domain = lower(addr.substr(at + 1));
+        if (!dnsName(domain)) return t;
         t.place = LinkPlace::Mail;
-        t.url = s;
+        t.url = "mailto:" + addr.substr(0, at) + "@" + domain;
+        t.host = addr.substr(0, at) + "@" + domain;
         return t;
     }
     if (t.scheme != "file") return t;  // ms-msdt:, search-ms:, shell:, javascript:, ... never opened
@@ -408,10 +485,12 @@ OpenDecision decideOpen(const Attachment& a) {
         case LinkPlace::WebUrl:
             d.action = OpenAction::ConfirmWebUrl;
             d.target = t.url;
+            d.host = t.host;
             return d;
         case LinkPlace::Mail:
             d.action = OpenAction::ConfirmMail;
             d.target = t.url;
+            d.host = t.host;
             return d;
         case LinkPlace::LocalFile:
         case LinkPlace::NetworkPath:
@@ -595,6 +674,15 @@ std::string attachmentBytes(const Ledger& l, const Attachment& a) {
     return st.step() ? st.blob(0) : std::string();
 }
 
+std::optional<std::string> attachmentBytesUpTo(const Ledger& l, const Attachment& a, int64_t maxBytes) {
+    if (a.linked()) return std::nullopt;
+    // the cap is applied by the same statement that reads, on the real length
+    auto st = l.db().prepare("SELECT data FROM attachment_blobs WHERE id=? AND length(data) <= ?");
+    st.bind(1, a.blobId).bind(2, maxBytes);
+    if (!st.step()) return std::nullopt;
+    return st.blob(0);
+}
+
 int64_t attachmentBlobSize(const Ledger& l, const Attachment& a) {
     if (a.linked()) return 0;
     auto st = l.db().prepare("SELECT length(data) FROM attachment_blobs WHERE id=?");
@@ -698,7 +786,7 @@ AttachmentStats attachmentStats(const Ledger& l) {
     }
     s.transactions = static_cast<int>(txns.size());
     auto b = l.db().prepare(
-        "SELECT COALESCE(SUM(size),0) FROM attachment_blobs WHERE id IN (SELECT blob_id FROM attachments WHERE blob_id<>0)");
+        "SELECT COALESCE(SUM(length(data)),0) FROM attachment_blobs WHERE id IN (SELECT blob_id FROM attachments WHERE blob_id<>0)");
     if (b.step()) s.storedBytes = b.i64(0);
     return s;
 }
@@ -708,9 +796,18 @@ AttachmentStats attachmentStats(const Ledger& l) {
 Id storeBlob(Ledger& l, const std::string& bytes, const std::string& mime) {
     std::string hash = sha256Hex(bytes);
     {
-        auto st = l.db().prepare("SELECT id FROM attachment_blobs WHERE sha256=?");
-        st.bind(1, hash);
-        if (st.step()) return st.i64(0);
+        // the stored hash is the book's claim: a row is reused only when its bytes are these bytes
+        // (a crafted row claiming this hash over other contents would otherwise stand in for the
+        // file just attached); such a row's claim is withdrawn so the real contents can be stored
+        auto st = l.db().prepare("SELECT id, data = ? FROM attachment_blobs WHERE sha256=?");
+        st.bindBlob(1, bytes).bind(2, hash);
+        if (st.step()) {
+            Id id = st.i64(0);
+            if (st.i64(1) == 1) return id;
+            auto fix = l.db().prepare("UPDATE attachment_blobs SET sha256='mismatch:' || id WHERE id=?");
+            fix.bind(1, id);
+            fix.run();
+        }
     }
     auto ins = l.db().prepare("INSERT INTO attachment_blobs(sha256,size,mime,data) VALUES(?,?,?,?)");
     ins.bind(1, hash).bind(2, static_cast<int64_t>(bytes.size())).bind(3, mime).bindBlob(4, bytes);

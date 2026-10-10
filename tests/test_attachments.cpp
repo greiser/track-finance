@@ -491,3 +491,35 @@ TEST_CASE("Attachments: the real stored size is known before the contents are re
     CHECK(a->size == 10);
     CHECK(attachmentBlobSize(l, *a) == 5000);
 }
+
+TEST_CASE("Attachments: what the book declares is never trusted over the real contents") {
+    Ledger l(":memory:");
+    Id t = simpleTxn(l, "Shop", 20260105, 1000);
+    std::string x = "\x89PNG\r\n\x1a\n receipt X", y = "%PDF-1.4 something else entirely";
+    // a crafted blob row claims X's hash over Y's bytes
+    {
+        auto st = l.db().prepare("INSERT INTO attachment_blobs(sha256,size,mime,data) VALUES(?,?,?,?)");
+        st.bind(1, sha256Hex(x)).bind(2, int64_t(1)).bind(3, std::string("image/png")).bindBlob(4, y);
+        st.run();
+    }
+    // the user attaches X: it must be stored as X, not linked to the lying row
+    auto r = newEmbedded(t, "x.png", x, Date(20260105));
+    Id id = writeAttachment(l, r);
+    auto a = attachment(l, id);
+    REQUIRE(a);
+    CHECK(attachmentBytes(l, *a) == x);
+    CHECK(a->sha256 == sha256Hex(x));
+    // a second attach of X reuses the real row
+    auto r2 = newEmbedded(t, "x2.png", x, Date(20260105));
+    Id id2 = writeAttachment(l, r2);
+    CHECK(attachment(l, id2)->blobId == a->blobId);
+    // the preview read caps the real length in the reading statement, whatever the size column says
+    l.db().exec("UPDATE attachments SET size=1");
+    a = attachment(l, id);
+    CHECK(attachmentBytesUpTo(l, *a, 1000) == x);
+    CHECK_FALSE(attachmentBytesUpTo(l, *a, int64_t(x.size()) - 1).has_value());
+    // totals count real bytes
+    l.db().exec("UPDATE attachment_blobs SET size=999999999");
+    auto s = attachmentStats(l);
+    CHECK(s.storedBytes == int64_t(x.size()));
+}

@@ -22,6 +22,9 @@ struct NavRequest {
 struct AppContext {
     tf::Ledger* ledger = nullptr;
     tf::CommandStack* cmds = nullptr;
+    // Changes every time another book is opened. Work started for one book (a quote run, a cached
+    // preview) checks it, never the ledger's address: a new Ledger can reuse a freed one's.
+    uint64_t bookSerial = 1;
     wxString dataDir;               // repo data/ folder when found (sample files), may be empty
     bool screenshotMode = false;    // deterministic rendering: no caret blink, no animations, fixed "today"
     tf::Date today;                 // fixed to 2026-09-30 in screenshot mode

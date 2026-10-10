@@ -79,6 +79,7 @@ struct LinkTarget {
     std::string path;    // LocalFile / NetworkPath: the filesystem path (backslashes)
     std::string url;     // WebUrl / Mail: the cleaned link
     std::string scheme;  // lower case, "" for a bare path
+    std::string host;    // WebUrl: the host the URL goes to; Mail: the address (shown in the confirmation)
 };
 LinkTarget resolveLink(const std::string& link);
 
@@ -93,6 +94,7 @@ struct OpenDecision {
     RefuseReason reason = RefuseReason::None;
     std::string folderPath;  // Refuse of a file type on a local link: the file, for "Show in folder"
     std::string confirmType; // an Office document: confirm first, naming this type ("Word document")
+    std::string host;        // ConfirmWebUrl: the site; ConfirmMail: the address (shown on its own)
 };
 // Which files the app hands to the shell: an allowlist (the denylist in isRiskyFileName can never
 // be complete). Viewable: pdf, png, jpg, jpeg, gif, bmp, tif, tiff, webp, heic, txt. Office: docx,
@@ -143,6 +145,9 @@ std::string attachmentBytes(const Ledger& l, const Attachment& a);    // embedde
 // How many bytes the embedded contents really are (the stored blob, not the size column): checked
 // before the contents are read to preview them.
 int64_t attachmentBlobSize(const Ledger& l, const Attachment& a);
+// The embedded contents when they are at most maxBytes long (by the real length, in the same
+// statement that reads them); nullopt when larger or missing.
+std::optional<std::string> attachmentBytesUpTo(const Ledger& l, const Attachment& a, int64_t maxBytes);
 AttachmentRecord captureAttachment(const Ledger& l, Id id);
 std::vector<AttachmentRecord> captureAttachmentsFor(const Ledger& l, Id txnId);
 // Count per transaction (only transactions that have attachments).

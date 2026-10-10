@@ -245,7 +245,7 @@ public:
 
     void Start(AppContext& ctx, std::vector<tf::QuoteJob> jobs) {
         ctx_ = &ctx;
-        ledger_ = ctx.ledger;
+        bookSerial_ = ctx.bookSerial;
         st_ = RunState();
         st_.jobs = std::move(jobs);
         st_.running = true;
@@ -299,7 +299,7 @@ public:
     }
 
     bool CanUndo() const {
-        return st_.applied && !st_.undone && ctx_ && ctx_->ledger == ledger_ && ctx_->cmds->undoLabel() == kLabel && undoArmed_;
+        return st_.applied && !st_.undone && ctx_ && ctx_->bookSerial == bookSerial_ && ctx_->cmds->undoLabel() == kLabel && undoArmed_;
     }
     void Undo() {
         if (!CanUndo()) return;
@@ -347,7 +347,7 @@ private:
 
     void Apply() {
         if (!ctx_) return;
-        if (ctx_->ledger != ledger_) {
+        if (ctx_->bookSerial != bookSerial_) {
             // another book was opened meanwhile: these prices are not for it
             st_.running = false;
             st_.bookChanged = true;
@@ -450,7 +450,7 @@ private:
     RunState st_;
     std::shared_ptr<Shared> sh_;
     AppContext* ctx_ = nullptr;
-    tf::Ledger* ledger_ = nullptr;
+    uint64_t bookSerial_ = 0;  // the book the run is for (not the ledger's address: it can be reused)
     wxTimer timer_;
     bool pendingApply_ = false;
     bool undoArmed_ = false;
