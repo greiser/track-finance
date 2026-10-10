@@ -333,8 +333,11 @@ Flip signs sit above it. Keyboard: Tab through the fields and the column pickers
 picker (D Date, P Payee, A Amount, I Ignore...), Space opens it, Enter goes on to the review.
 
 The **review** is the OFX review: New (payee cleaned up, title case only for ALL-CAPS bank text; category learned
-from the payee's history, else the file's category column, which names an existing category or creates it; money
-in with nothing to go on is Income > Uncategorized), Matched to register (an uncleared hand-entered item with the
+from the payee's history, else the file's category column, which names an existing category or creates it; a file
+category with any money going out is an expense category, so its money-in rows are refunds into it, not a second
+income category of the same name; money in with nothing to go on is Income > Uncategorized, money out
+Uncategorized; the category column shows exactly what each row gets, a category the import will create marked
+"(new)"), Matched to register (an uncleared hand-entered item with the
 same amount within 5 days and a similar payee, or within 2 days, or the same check number: import clears it and
 stamps the row's id), Already in register (the row's id is already there, or a reconciled / bank-confirmed item
 matches it: skipped), and register items the file does not have. Each row has an include checkbox (Space), new rows
@@ -347,7 +350,9 @@ Every row gets a stable id from its date, amount, description, memo, check numbe
 before it in the file (two identical coffees on one day are two items), so re-importing a file, or an overlapping
 export of the same account, adds nothing twice. A new format's account defaults to an account named in the file
 name, else the account in view unless another format already goes there, else a bank account no format goes to
-yet. The **profile** (mapping and account) is saved when the import is committed, before the undoable import, so
+yet. A new profile is named after a recognised bank format when it fits the account ("Chase checking" into a bank
+account), else after the bank and the account ("Chase Checking" for a Chase credit-card layout imported into
+Checking), else after the file. The **profile** (mapping and account) is saved when the import is committed, before the undoable import, so
 undoing an import keeps the mapping; profiles are renamed and deleted (undoably) in File > CSV Import Profiles...
 or the mapping screen's Profiles... button. Profiles live in the book (`csv_profiles`; older books gain the table
 when opened).

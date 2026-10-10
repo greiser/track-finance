@@ -228,7 +228,7 @@ private:
         dc.DrawText("LINE", 16, 14);
         for (int i = 0; i < static_cast<int>(headers_.size()) && i < static_cast<int>(cols.x.size()); ++i) {
             bool on = i < static_cast<int>(roles.size()) && roles[i] != Role::Ignore;
-            wxString h = oneLine(headers_[i]).Upper();
+            wxString h = theme::upper(oneLine(headers_[i]));
             dc.SetFont(capsFont());
             dc.SetTextForeground(on ? c.text : c.textMuted);
             theme::drawTextEllipsized(dc, h, cols.x[i] + 6, 14, cols.w[i] - 12);
@@ -964,7 +964,7 @@ void CsvMapPanel::Relayout() {
     for (int c = 0; c < n; ++c) {
         Role role = c < static_cast<int>(map_.roles.size()) ? map_.roles[c] : Role::Ignore;
         dc.SetFont(capsFont());
-        int w = dc.GetTextExtent(oneLine(parsed_.headers[c]).Upper()).x + 2 * kCellPad + 6;
+        int w = dc.GetTextExtent(theme::upper(oneLine(parsed_.headers[c]))).x + 2 * kCellPad + 6;
         dc.SetFont(theme::font(role == Role::Ignore ? Font::Body : Font::BodyBold));
         w = std::max({w, 112, dc.GetTextExtent(roleItems()[static_cast<int>(role)]).x + 52});  // the role picker fits its label
         dc.SetFont(theme::font(role == Role::Payee ? Font::BodyBold : Font::Body));

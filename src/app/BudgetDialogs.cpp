@@ -292,7 +292,7 @@ private:
                 drawCheck(dc, 10, cy, all, any);
                 dc.SetFont(theme::font(Font::SmallBold));
                 dc.SetTextForeground(c.textMuted);
-                dc.DrawText(it.name.Upper(), 34, cy - dc.GetCharHeight() / 2);
+                dc.DrawText(theme::upper(it.name), 34, cy - dc.GetCharHeight() / 2);
                 dc.SetFont(theme::font(Font::NumericBold));
                 dc.SetTextForeground(sum.isZero() ? c.textFaint : c.textMuted);
                 theme::drawTextRight(dc, theme::money(sum), amtRight, cy - dc.GetCharHeight() / 2);
@@ -923,7 +923,7 @@ private:
         theme::drawTextRight(dc, "CATEGORIES", cols.cats, hy);
         theme::drawTextRight(dc, "A MONTH", cols.month, hy);
         theme::drawTextRight(dc, "FOR THE PERIOD", cols.period, hy);
-        theme::drawTextRight(dc, "TO BUDGET, " + MonthShort().Upper(), cols.toBudget, hy);
+        theme::drawTextRight(dc, "TO BUDGET, " + theme::upper(MonthShort()), cols.toBudget, hy);
         dc.SetPen(wxPen(c.border));
         dc.DrawLine(0, kHeadH - 1, sz.x, kHeadH - 1);
 

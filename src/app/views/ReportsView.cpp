@@ -112,7 +112,7 @@ private:
     void Title(wxGraphicsContext& gc, const wxRect& r, const wxString& title, const wxString& big, const wxString& sub) {
         auto& c = colors();
         gc.SetFont(theme::font(Font::SmallBold), c.textMuted);
-        gc.DrawText(title.Upper(), r.x, r.y);
+        gc.DrawText(theme::upper(title), r.x, r.y);
         gc.SetFont(theme::font(Font::Big), c.text);
         gc.DrawText(big, r.x, r.y + 20);
         gc.SetFont(theme::font(Font::Small), c.textMuted);

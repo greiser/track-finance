@@ -318,7 +318,7 @@ private:
         int y = 14;
         dc.SetFont(theme::font(Font::SmallBold));
         dc.SetTextForeground(c.textMuted);
-        dc.DrawText(title_.Upper(), px, y);
+        dc.DrawText(theme::upper(title_), px, y);
         y += 26;
         for (auto& l : lines_) {
             if (l.style == SumLine::Rule) {

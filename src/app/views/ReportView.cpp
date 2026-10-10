@@ -413,7 +413,7 @@ public:
         auto F = form_;
         bool asOf = tf::reportIsAsOf(spec.kind);
         auto section = [&](const wxString& title) {
-            auto* t = new wxStaticText(F, wxID_ANY, title.Upper());
+            auto* t = new wxStaticText(F, wxID_ANY, theme::upper(title));
             t->SetFont(theme::font(Font::SmallBold));
             t->SetForegroundColour(c.textMuted);
             if (!sections_.empty()) v->AddSpacer(14);
@@ -1518,7 +1518,7 @@ private:
                 bool num = numericKind(cell.kind);
                 wxColour cc = col;
                 const wxFont* cf = f;
-                if (ci == 0 && row.kind == tf::RowKind::Section) s = s.Upper();
+                if (ci == 0 && row.kind == tf::RowKind::Section) s = theme::upper(s);
                 if (num) {
                     if (cell.kind == tf::CellKind::Money && cell.money.isZero() && row.kind != tf::RowKind::Total && row.kind != tf::RowKind::Check) cc = c.textFaint;
                     if (cell.good) cc = c.positive;

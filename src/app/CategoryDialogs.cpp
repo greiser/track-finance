@@ -1212,7 +1212,7 @@ private:
             wxString form = r.line ? theme::u8(std::string(r.line->form)) : wxString("Tax related, no line assigned");
             if (form != lastForm) {
                 lastForm = form;
-                g->Add(text(form.Upper(), Font::SmallBold, c.textMuted), 0, wxTOP, 10);
+                g->Add(text(theme::upper(form), Font::SmallBold, c.textMuted), 0, wxTOP, 10);
                 g->AddSpacer(1);
             }
             wxString head = r.line ? theme::u8(tf::taxLineLabel(*r.line)).AfterFirst(',').Strip(wxString::both)

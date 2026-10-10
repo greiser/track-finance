@@ -1003,6 +1003,21 @@ int columnsOf(const std::vector<Record>& table) {
 
 }  // namespace
 
+std::string suggestProfileName(const std::string& formatName, const std::string& fileStem, const Account* target) {
+    if (formatName.empty()) return fileStem;
+    if (!target) return formatName;
+    auto endsWith = [&](const char* suf) {
+        size_t n = std::strlen(suf);
+        return formatName.size() > n && formatName.compare(formatName.size() - n, n, suf) == 0;
+    };
+    bool fmtCard = endsWith(" credit card"), fmtBank = endsWith(" checking");
+    if (!fmtCard && !fmtBank) return formatName;  // "Capital One", "Citi": no account kind in the name
+    bool card = target->kind == AccountKind::CreditCard || target->type == AccountType::Liability;
+    if (card == fmtCard) return formatName;
+    std::string bank = formatName.substr(0, formatName.size() - (fmtCard ? 12 : 9));
+    return bank + " " + target->name;
+}
+
 std::string signatureOf(const std::vector<Record>& table, bool header, char delimiter) {
     if (table.empty()) return "";
     std::string d = delimiter == '\t' ? "tab" : std::string(1, delimiter);
@@ -1473,11 +1488,19 @@ OfxPlan planCsvImport(const Ledger& ledger, Id accountId, const OfxStatement& st
         }
     }
     PayeeSuggester suggester(ledger);
+    // A file category with any money going out is a spending category: its money-in rows are
+    // refunds into that same expense category, not a second income category of the same name.
+    std::set<std::string> spendingCats;
+    for (auto& t : st.txns)
+        if (!t.category.empty() && t.amount.cents < 0) spendingCats.insert(fold(collapseSpaces(t.category)));
+    auto isIncome = [&](const std::string& text, Money amount) {
+        return amount.cents > 0 && !spendingCats.count(fold(collapseSpaces(text)));
+    };
     auto findCategory = [&](const std::string& text, Money amount) -> Id {
         if (text.empty()) return kNoId;
         std::string f = fold(text);
         Id byLeaf = kNoId, byLeafOther = kNoId;
-        AccountType want = amount.cents > 0 ? AccountType::Income : AccountType::Expense;
+        AccountType want = isIncome(text, amount) ? AccountType::Income : AccountType::Expense;
         for (auto& a : ledger.accounts()) {
             if ((a.type != AccountType::Expense && a.type != AccountType::Income) || a.placeholder || a.parentId == kNoId) continue;
             std::string full = fold(a.fullName);
@@ -1547,7 +1570,7 @@ OfxPlan planCsvImport(const Ledger& ledger, Id accountId, const OfxStatement& st
         if (it.counterAccountId == kNoId && !t.category.empty()) {
             std::string name;
             for (char ch : collapseSpaces(t.category)) name += ch == ':' ? '-' : ch;
-            it.newCategoryPath = (t.amount.cents > 0 ? "Income:" : "Expenses:") + name;
+            it.newCategoryPath = (isIncome(t.category, t.amount) ? "Income:" : "Expenses:") + name;
         }
         // money in with nothing to go on is income until the user says otherwise
         if (it.counterAccountId == kNoId && it.newCategoryPath.empty() && t.amount.cents > 0) {

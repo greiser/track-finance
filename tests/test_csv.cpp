@@ -594,3 +594,52 @@ TEST_CASE("CSV profiles: an older book gains the table when opened, figures unch
     CHECK(l.balance(l.findAccount("Assets:Checking")->id).cents == bal);
     CHECK(l.transactionCount() == tx);
 }
+
+TEST_CASE("CSV import: a refund in a spending category goes back to that expense category") {
+    Ledger l(":memory:");
+    NewAccountSpec chkS;
+    chkS.name = "Checking";
+    Id chk = createAccount(l, chkS);
+    const std::string f =
+        "Date,Description,Category,Amount\r\n"
+        "09/03/2026,TARGET T-0412,Shopping,-73.05\r\n"
+        "09/09/2026,TARGET REFUND,Shopping,35.00\r\n"
+        "09/10/2026,ACME PAYROLL,Salary,2450.00\r\n";
+    auto plan = planCsvImport(l, chk, toStatement(parse(f, detect(f).mapping)));
+    REQUIRE(plan.items.size() == 3);
+    for (auto& it : plan.items) {
+        if (it.src.name == "TARGET REFUND") CHECK(it.newCategoryPath == "Expenses:Shopping");
+        if (it.src.name == "TARGET T-0412") CHECK(it.newCategoryPath == "Expenses:Shopping");
+        if (it.src.name == "ACME PAYROLL") CHECK(it.newCategoryPath == "Income:Salary");  // only money in: income
+    }
+    applyOfxImport(l, plan);
+    CHECK(l.findAccount("Expenses:Shopping"));
+    CHECK_FALSE(l.findAccount("Income:Shopping"));
+    CHECK(l.balance(l.findAccount("Expenses:Shopping")->id) == Money(7305 - 3500));
+    // an existing expense category takes a later file's refund too
+    const std::string g =
+        "Date,Description,Category,Amount\r\n"
+        "09/20/2026,TARGET REFUND 2,Shopping,10.00\r\n"
+        "09/21/2026,KROGER,Groceries,-5.00\r\n";
+    auto plan2 = planCsvImport(l, chk, toStatement(parse(g, detect(g).mapping)));
+    for (auto& it : plan2.items)
+        if (it.src.name == "TARGET REFUND 2") CHECK(it.counterAccountId == l.findAccount("Expenses:Shopping")->id);
+}
+
+TEST_CASE("CSV profile names fit the account the rows go to") {
+    Account checking;
+    checking.name = "Checking";
+    checking.type = AccountType::Asset;
+    checking.kind = AccountKind::Bank;
+    Account card;
+    card.name = "Sapphire";
+    card.type = AccountType::Liability;
+    card.kind = AccountKind::CreditCard;
+    CHECK(suggestProfileName("Chase credit card", "a", &card) == "Chase credit card");
+    CHECK(suggestProfileName("Chase credit card", "a", &checking) == "Chase Checking");
+    CHECK(suggestProfileName("Chase checking", "a", &card) == "Chase Sapphire");
+    CHECK(suggestProfileName("Chase checking", "a", &checking) == "Chase checking");
+    CHECK(suggestProfileName("Citi", "a", &checking) == "Citi");
+    CHECK(suggestProfileName("", "september", &checking) == "september");
+    CHECK(suggestProfileName("Chase credit card", "a", nullptr) == "Chase credit card");
+}

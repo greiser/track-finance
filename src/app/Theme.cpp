@@ -1,5 +1,7 @@
 #include "Theme.h"
 
+#include <wx/msw/wrapwin.h>
+
 #include <wx/control.h>
 #include <wx/dc.h>
 #include <wx/dcgraph.h>
@@ -92,6 +94,16 @@ wxString moneySigned(tf::Money m) {
 wxString date(tf::Date d) { return d.valid() ? wxString::FromUTF8(d.us()) : wxString(); }
 
 wxString u8(const std::string& s) { return wxString::FromUTF8(s); }
+
+wxString upper(const wxString& s) {
+    if (s.empty()) return s;
+    std::wstring in = s.ToStdWstring();
+    int n = ::LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_UPPERCASE, in.c_str(), static_cast<int>(in.size()), nullptr, 0, nullptr, nullptr, 0);
+    if (n <= 0) return s.Upper();
+    std::wstring out(static_cast<size_t>(n), L' ');
+    ::LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_UPPERCASE, in.c_str(), static_cast<int>(in.size()), out.data(), n, nullptr, nullptr, 0);
+    return wxString(out);
+}
 std::string s8(const wxString& s) { return std::string(s.utf8_str()); }
 
 wxColour amountColour(tf::Money m) {

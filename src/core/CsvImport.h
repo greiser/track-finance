@@ -209,6 +209,11 @@ std::string checkProfileName(const Ledger& l, const std::string& name, Id self);
 void renameProfile(Ledger& l, Id id, const std::string& name);
 void deleteProfile(Ledger& l, Id id);
 
+// The name a new profile gets: the known format's name when it fits the account the rows go to
+// ("Chase checking" into a bank account), the bank and the account when it does not (a "Chase
+// credit card" layout imported into Checking is "Chase Checking"), else the file name.
+std::string suggestProfileName(const std::string& formatName, const std::string& fileStem, const Account* target);
+
 // Applies a stored profile to a freshly detected file: roles, date order, number style, flip and
 // the header flag come from the profile; text settings (encoding, delimiter, junk lines) stay as
 // detected, since they can differ between two exports of the same format.

@@ -45,6 +45,7 @@ public:
         tf::Money amount;
         bool include = false;
         bool toggleable = false;
+        bool catWarn = false;      // New: no category to go on (Uncategorized)
     };
     // Balance projection for the summary strip.
     struct Summary {
@@ -139,6 +140,9 @@ private:
     void BuildDone();
     bool LastReconciled(tf::Id account, tf::Date& date, tf::Money& bal) const;
     wxString CategoryLabel(tf::Id accountId) const;
+    // The category a New row gets on import, exactly: the chosen one, the one the import creates
+    // from the file's category text (marked "new"), else Uncategorized (warn set).
+    wxString PlannedCategoryLabel(const tf::OfxPlanItem& it, bool* warn) const;
 
     Stage stage_ = Stage::Empty;
     wxString path_;
@@ -164,6 +168,8 @@ private:
     tf::csv::Mapping csvMap_;
     tf::Id csvAccount_ = tf::kNoId;
     wxString csvProfileName_;    // name to save the profile under
+    wxString csvAutoName_;       // the suggested name (follows the account until the user renames it)
+    void SuggestProfileName();
     wxString csvFormat_;         // shown: the profile or known format name
     bool csvFromProfile_ = false;
     bool csvAccountChosen_ = false;  // the user picked the account (not a guess)

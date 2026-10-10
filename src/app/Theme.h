@@ -71,6 +71,9 @@ wxString money(tf::Money m, bool symbol = false);  // "1,234.56"
 wxString moneySigned(tf::Money m);                 // "+1,234.56" / "-1,234.56"
 wxString date(tf::Date d);                         // "09/30/2026"
 wxString u8(const std::string& s);                 // utf-8 -> wxString
+// Upper case for display with full Unicode case mapping ("Empfänger" -> "EMPFÄNGER");
+// wxString::Upper only maps ASCII in the C locale.
+wxString upper(const wxString& s);
 std::string s8(const wxString& s);                 // wxString -> utf-8
 wxColour amountColour(tf::Money m);                // positive/negative/text
 wxColour blend(const wxColour& a, const wxColour& b, double t);

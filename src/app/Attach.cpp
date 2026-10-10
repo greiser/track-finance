@@ -279,7 +279,7 @@ wxString ExtLabel(const tf::Attachment& a) {
     }
     if (e == "jpeg") e = "jpg";
     if (e.size() > 4) e = e.substr(0, 4);
-    return wxString(e).Upper();
+    return theme::upper(wxString(e));
 }
 
 wxString TypeLabel(const tf::Attachment& a) {

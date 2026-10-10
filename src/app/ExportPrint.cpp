@@ -785,7 +785,7 @@ private:
         for (int r = 0; r < nrows; ++r) {
             dc.SetFont(theme::font(Font::SmallBold));
             dc.SetTextForeground(c.textMuted);
-            dc.DrawText(rows_[static_cast<size_t>(r)].Upper(), 2, 2 + r * (kHead + kTileH + kRowGap) + 1);
+            dc.DrawText(theme::upper(rows_[static_cast<size_t>(r)]), 2, 2 + r * (kHead + kTileH + kRowGap) + 1);
         }
         for (size_t i = 0; i < tiles_.size(); ++i) {
             auto& t = tiles_[i];

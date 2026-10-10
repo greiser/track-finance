@@ -927,7 +927,7 @@ private:
             dc.DrawRectangle(band);
             dc.SetFont(theme::font(Font::SmallBold));
             dc.SetTextForeground(c.accent);
-            wxString nm = view_->CompareName().Upper();
+            wxString nm = theme::upper(view_->CompareName());
             int closeW = 16;
             int avail = band.width - 12 - closeW;
             wxString shown = nm;
@@ -1257,7 +1257,7 @@ private:
             cardH = n == 0 ? 72 : 40 + n * lh + withHead + 10 + 28;
             if (y + cardH <= bottom) {
                 Card(dc, wxRect(x, y, w, cardH));
-                Label(dc, mName.Upper() + " INCOME", x + pad, y + 16, c.textMuted);
+                Label(dc, theme::upper(mName) + " INCOME", x + pad, y + 16, c.textMuted);
                 dc.SetFont(theme::font(Font::Small));
                 dc.SetTextForeground(c.textFaint);
                 if (!d.withheldBy.empty()) theme::drawTextRight(dc, wxString(L"gross \x2192 take-home"), x + w - pad, y + 16);

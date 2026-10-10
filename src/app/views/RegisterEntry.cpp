@@ -141,7 +141,7 @@ int drawKeycap(wxDC& dc, const wxString& key, int x, int cy) {
     return r.width;
 }
 
-wxString upper(const wxString& s) { return s.Upper(); }
+wxString upper(const wxString& s) { return theme::upper(s); }
 }  // namespace
 
 // ---------------------------------------------------------------- suggestion panel
@@ -1305,7 +1305,7 @@ void RegisterEntryRow::UpdateAssist() {
     if (view_->AccountId() == tf::kNoId) return;
     if (!pending_.empty()) {
         wxString what = pending_.size() == 1 ? theme::u8(pending_.front().a.name) : wxString::Format("%d FILES", static_cast<int>(pending_.size()));
-        assist_.push_back({"ATTACHING " + what.Upper().Left(28), Font::SmallBold, c.accent, true, c.accentSoft});
+        assist_.push_back({"ATTACHING " + theme::upper(what).Left(28), Font::SmallBold, c.accent, true, c.accentSoft});
     }
     tf::Money amt = PreviewAmount();
     tf::Id cat = PreviewCategory();

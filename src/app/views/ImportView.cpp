@@ -485,7 +485,7 @@ private:
         theme::fillRoundRect(dc, r, 8, c.surface, c.border);
         const int cells = 4;
         int cw = r.width / cells;
-        auto label = [&](int i, const wxString& t) { Text(dc, t.Upper(), r.x + i * cw + 20, r.y + 16, capsFont(), c.textMuted); };
+        auto label = [&](int i, const wxString& t) { Text(dc, theme::upper(t), r.x + i * cw + 20, r.y + 16, capsFont(), c.textMuted); };
         auto value = [&](int i, const wxString& t, const wxColour& col) { Text(dc, t, r.x + i * cw + 20, r.y + 29, metricFont(), col); };
         auto sub = [&](int i, const wxString& t, const wxColour& col) {
             dc.SetFont(theme::font(Font::Small));
@@ -694,7 +694,7 @@ private:
                     bool hov = hoverRow_ == i;
                     theme::fillRoundRect(dc, pill, 5, hov ? c.surface : c.surfaceAlt, hov ? c.borderStrong : c.border);
                     dc.SetFont(body);
-                    dc.SetTextForeground(r.category.empty() ? c.warning : txt);
+                    dc.SetTextForeground(r.category.empty() || r.catWarn ? c.warning : txt);
                     theme::drawTextEllipsized(dc, cat, xCat, ry, cw - 30);
                     dc.SetPen(wxPen(c.textMuted, 1));
                     int chx = pill.GetRight() - 15;
@@ -800,7 +800,7 @@ private:
         int cw = r.width / n;
         for (int i = 0; i < n; ++i) {
             int x = r.x + i * cw + 24;
-            Text(dc, cells[i].label.Upper(), x, r.y + 16, capsFont(), c.textMuted);
+            Text(dc, theme::upper(cells[i].label), x, r.y + 16, capsFont(), c.textMuted);
             Text(dc, cells[i].value, x, r.y + 29, metricFont(), cells[i].valueCol);
             dc.SetFont(theme::font(Font::Small));
             dc.SetTextForeground(cells[i].subCol);
@@ -1216,6 +1216,20 @@ wxString ImportView::CategoryLabel(tf::Id accountId) const {
     return rest;
 }
 
+wxString ImportView::PlannedCategoryLabel(const tf::OfxPlanItem& it, bool* warn) const {
+    *warn = false;
+    if (it.counterAccountId != tf::kNoId) return CategoryLabel(it.counterAccountId);
+    // what applyOfxImport() files the row under
+    std::string path = !it.newCategoryPath.empty() ? it.newCategoryPath : std::string("Expenses:Uncategorized");
+    *warn = it.newCategoryPath.empty();
+    if (auto* a = ctx_.ledger->findAccount(path)) return CategoryLabel(a->id);
+    wxString full = theme::u8(path);
+    wxString rest = full.AfterFirst(':');
+    rest.Replace(":", wxString(L" \x203A "));
+    if (full.StartsWith("Income:")) rest = "Income " + wxString(L"\x203A ") + rest;
+    return rest + "  (new)";
+}
+
 void ImportView::BuildModel() {
     rows_.clear();
     sum_ = Summary{};
@@ -1303,7 +1317,7 @@ void ImportView::BuildModel() {
                 r.kind = Kind::New;
                 r.toggleable = true;
                 r.payee = theme::u8(it.payee.empty() ? tf::cleanBankPayee(it.src.name) : it.payee);
-                r.category = CategoryLabel(it.counterAccountId);
+                r.category = PlannedCategoryLabel(it, &r.catWarn);
                 r.match = it.src.checkNum.empty() ? wxString("No register match") : "No match for #" + theme::u8(it.src.checkNum);
                 if (it.include) {
                     ++sum_.newIncluded;
@@ -1578,11 +1592,20 @@ bool ImportView::LoadFile(const wxString& path) {
     return stage_ != Stage::Empty;
 }
 
+// A new format's profile name follows the account the rows go to, until the user names it.
+void ImportView::SuggestProfileName() {
+    if (csvFromProfile_ || csvProfileName_ != csvAutoName_) return;
+    wxString stem = wxFileName(path_).GetName();
+    csvAutoName_ = theme::u8(tf::csv::suggestProfileName(csvDet_.formatName, theme::s8(stem), ctx_.ledger->account(csvAccount_)));
+    csvProfileName_ = csvAutoName_;
+}
+
 void ImportView::Replan(tf::Id account) {
     if (stmts_.empty() || !plan_) return;
     if (csv_) {
         if (account != csvAccount_) csvAccountChosen_ = true;
         csvAccount_ = account;
+        SuggestProfileName();
         plan_ = std::make_unique<tf::OfxPlan>(tf::csv::planCsvImport(*ctx_.ledger, account, stmts_.front()));
     } else {
         plan_ = std::make_unique<tf::OfxPlan>(tf::planOfxImport(*ctx_.ledger, account, stmts_.front()));
@@ -1644,6 +1667,11 @@ bool ImportView::LoadCsv(const std::string& bytes) {
             csvProfileAccount_ = prof->accountId;
         }
     }
+    csvAutoName_.clear();
+    if (!csvFromProfile_) {
+        csvAutoName_ = csvProfileName_;
+        SuggestProfileName();
+    }
     if (csvAccount_ == tf::kNoId) {
         wxMessageBox("Create an account first (or import a QIF).", "Import", wxICON_INFORMATION, this);
         csv_ = false;
@@ -1691,9 +1719,11 @@ void ImportView::ReviewCsv() {
     if (acct != csvAccount_) csvAccountChosen_ = true;
     csvAccount_ = acct;
     wxString name = map_->ProfileName();
-    if (!name.empty()) {
-        if (name != csvProfileName_) csvFormat_ = name;
-        csvProfileName_ = name;
+    if (!name.empty() && name != csvProfileName_) {
+        csvFormat_ = name;
+        csvProfileName_ = name;  // typed by the user: kept
+    } else {
+        SuggestProfileName();
     }
     stmts_ = {tf::csv::toStatement(map_->Parsed())};
     plan_ = std::make_unique<tf::OfxPlan>(tf::csv::planCsvImport(*ctx_.ledger, acct, stmts_.front()));
@@ -1767,6 +1797,7 @@ void ImportView::PickCategory(int item, const wxPoint& screenPos) {
     int chosen = GetPopupMenuSelectionFromUser(menu, ScreenToClient(screenPos));
     if (chosen >= 1000 && chosen < 1000 + static_cast<int>(ids.size())) {
         it.counterAccountId = ids[chosen - 1000];
+        it.newCategoryPath.clear();  // the user's choice replaces the file's category
         it.include = true;
         UpdateChrome();
     }
