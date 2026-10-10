@@ -30,6 +30,7 @@
 #include "InvestDialogs.h"
 #include "MainFrame.h"
 #include "OfxImport.h"
+#include "QuoteDialogs.h"
 #include "Reports.h"
 #include "ScheduleDialogs.h"
 #include "Theme.h"
@@ -163,6 +164,20 @@ bool resolve(const std::string& view, const std::string& stateOverride, AppConte
             d.date = tf::Date(20261006);
             tf::recordInvTxn(L, d, true);
         }
+    }
+    else if (view == "quotes_update" || view == "price_history" || view == "quote_settings") {
+        // The Brokerage holdings behind the card, after (in memory only, no network) a fixed
+        // online update on 09/30/2026: 5 fixture securities updated, an added 401(k) fund with
+        // an unknown symbol. price_history first adds a year of VTI daily closes.
+        r.view = ViewId::Holdings;
+        auto* found = ctx.ledger->findAccount("Assets:Brokerage");
+        if (!found) return false;
+        r.accountId = found->id;
+        if (view == "price_history") quoteui::AddShotHistory(*ctx.ledger);
+        // --state kept: VTI's 09/30 price was typed by hand first (302.00); the update keeps it
+        if (view == "quotes_update" && stateOverride == "kept")
+            if (auto vti = tf::findSecurity(*ctx.ledger, "VTI")) tf::setPrice(*ctx.ledger, vti->id, tf::Date(20260930), 3020000);
+        quoteui::AddShotQuotes(*ctx.ledger, ctx);
     }
     else if (view == "find" || view == "find_results") {
         // the reference search: "insurance", 10.00 to 200.00, 2026 to date, all accounts
@@ -428,6 +443,11 @@ void run(MainFrame* frame, AppContext& ctx, const std::string& view, const std::
     }
     if (view == "holding_buy" || view == "holding_sell" || view == "holding_buy_calendar") {
         t->pre = [frame, &ctx, view] { return invui::ShowForShot(frame, ctx, view); };
+        t->StartOnce(450);
+        return;
+    }
+    if (view == "quotes_update" || view == "price_history" || view == "quote_settings") {
+        t->pre = [frame, &ctx, view] { return quoteui::ShowForShot(frame, ctx, view); };
         t->StartOnce(450);
         return;
     }

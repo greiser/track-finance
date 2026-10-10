@@ -102,6 +102,8 @@ public:
     // Shows modelessly over a dimmed app (screenshot states).
     void ShowStatic();
     void Accept() { EndCard(wxID_OK); }
+    // Retakes the dimmed picture of the app behind the card (it changed while the card was up).
+    void RefreshBackdrop();
     // Keeps WS_CAPTION (so assistive tech sees a real dialog window, and Windows 11 gives it
     // rounded corners and a shadow) but removes the non-client area, so the card draws it all.
     WXLRESULT MSWWindowProc(WXUINT msg, WXWPARAM wParam, WXLPARAM lParam) override;

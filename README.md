@@ -37,6 +37,12 @@ src/core/            ledger_core: UI-independent static library (no wx)
   Invest.h           investments: securities (offline ticker names), manual price history, holding sub-accounts
                      with share quantities, buy / sell (FIFO or a chosen lot) / dividend / reinvest / interest / fee /
                      transfer / add and remove shares / split, lots replayed from history, market value, portfolio
+  Quotes.h           online price quotes: providers (Yahoo Finance chart API, Nasdaq quote API; fallback order),
+                     symbol mapping (exchange suffixes, class shares), response parsing, per-security settings, jobs
+                     with the back-fill start, fetching through an injected HTTP function (provider health: an
+                     unreachable provider is skipped for the rest of a run), merging (manual prices kept, one row per
+                     security and date), last result per security
+  Json.h             minimal JSON reader for provider responses (numbers kept as text)
   Find.h             find across all accounts: criteria (words, amount range, date presets, accounts, categories
                      split-level, status, kind, all/any), refine stages, in-memory index, saved searches, bulk changes
   Schedule.h         scheduled & recurring transactions: recurrence rules (once, daily, weekly / every N weeks,
@@ -74,7 +80,10 @@ src/app/             track-finance.exe (wxWidgets)
   Forms.*            modal card dialogs: ModalCard (dims the app), FormPanel (boxed fields), PickerBox
   AccountDialogs.*   new / edit / close / reopen / delete account UI, shared by sidebar, File menu, Accounts view
   CategoryDialogs.*  new / edit / move / merge / hide / delete category UI, shared by Categories, Budget, Register
-  InvestDialogs.*    investment transaction form (all actions, live summary and postings), update prices, security editor
+  InvestDialogs.*    investment transaction form (all actions, live summary and postings), prices by hand, security editor
+  QuoteDialogs.*     online quotes: the background update (worker thread, progress, stop, hide) and its card, the
+                     price history card (chart, list, add / change / delete), the quote settings card, shot states
+  Http.*             blocking HTTP GET over WinHTTP for worker threads (abortable; no extra DLL)
   BudgetDialogs.*    named budgets: New budget form (live per-category preview), Budgets manager, rename, the
                      budget switcher / Budget menu items (switch, compare, new, duplicate, rename, delete, manage)
   ScheduleDialogs.*  schedule editor (what + when + next dates), loan helper, amortization table, the due panel
@@ -180,7 +189,12 @@ track-finance.exe [--db <file>]
 track-finance.exe --db <file> --shot <view> --out <png> [--size 1440x900] [--state <name>] [--data-dir <dir>]
 track-finance.exe --fixture <db> [--data-dir <dir>]
 track-finance.exe --bench-import <qif> --db <new.db>
+track-finance.exe --update-prices --db <file>
 ```
+
+* `--update-prices` runs Investments > Update Prices Online without a window and saves the book: one line per security
+  (`VTI      ok     381.94 on 2026-10-09 4:00 PM EDT from Yahoo Finance (previous close 379.56); 8 added, ...` or
+  `ZZZZQQ   error  Unknown symbol: ...`), then `updated=6 of 7`. Exit 0 when anything was updated, 1 when all failed.
 
 * `--fixture` builds the reference book from `data/sample.qif` and `data/budget_2026.csv`.
   The data dir is resolved from `--data-dir`, then the env var `TF_DATA_DIR`, then by walking up
@@ -238,6 +252,9 @@ track-finance.exe --bench-import <qif> --db <new.db>
 | `attach`            | the attachments card of the Walgreens 09/08/2026 payment (-30.45) over the Checking register: the receipt image previewed (fit, 68%), the Rx summary PDF (tax) listed with its rendered first page, facts (PNG image, 440 x 716, 11.9 KB, kept in this book, added, SHA-256), the book's total (279.0 KB) | |
 | `register_attach`   | Checking with paperclips on the rows that have attachments (2 on Walgreens, a red warning on Geico whose linked file has moved) and the hover preview of the Walgreens receipt | |
 | `attachments`       | every attachment in the fixture: 10 on 9 transactions, 279.0 KB stored in the book (8 files), 2 links (1 broken), by type; the newest (Verizon bill, a PDF) previewed | |
+| `quotes_update`     | Update prices online over the Brokerage holdings, after a fixed update on 09/30/2026 (in memory; no network): 5 of 6 updated (BND 73.55, MSFT 511.26, NVDA 186.05, VTI 303.42 from Yahoo Finance, VXUS 58.07 from Nasdaq, each with its day change, 4:00 PM time, "was ... manual" and the change in the holding's value), the added "Acme 401(k) Stable Value Fund" (ACMESV) failing with Unknown symbol; holdings 17,865.29 -> 18,004.32 (+139.03), net worth 64,513.29 -> 64,652.32 | `kept`: VTI's 09/30 price was typed (302.00) before the update; its row shows 302.00 "your price, kept", holding 0.00, headline 4 of 6 |
+| `price_history`     | VTI's price history card after the same update plus (in memory) a year of daily closes: latest 303.42, +2.27 since the previous price, +43.62 (+16.79%) over a year, 52-week range 252.30 - 304.35, average cost 268.47 (+1,052.14); the 1-year chart with the two prices typed by hand and the buy / reinvest marked; the list with sources | |
+| `quote_settings`    | the Online quotes card after the same update: provider order, update on open, back-fill; every security's on/off, quote symbol, provider and last result (ACMESV: Unknown symbol, focused) | |
 | `check_print`       | Print checks from Checking with two checks marked "Print" (added in memory): 1,234.56 to ACME Plumbing (address on the check) and 87.05 to Pacific Power & Light, numbers 1052-1053, standard style, the sheet preview with the words "One thousand two hundred thirty-four and 56/100" / "Eighty-seven and 05/100" | |
 
 Capture every view:
@@ -453,9 +470,10 @@ Assets - Liabilities) and the net worth report (an "Investment gains, unrealized
 holdings at market value. Books made before investments existed gain the new columns and tables when opened.
 
 Entry points: the account in the sidebar or Accounts opens its holdings; the Investments menu (Buy Ctrl+B, Sell
-Ctrl+Shift+B, Dividend Ctrl+Shift+D, Other Ctrl+T, Update Prices Ctrl+Shift+P); toolbar buttons; right-click on a
-holding or transaction; and keys on the tables: B, S, D, P, Enter (open the holding / edit the transaction), Delete,
-Insert. The form's action tabs switch with Left/Right. Typing an unknown symbol creates the security with the
+Ctrl+Shift+B, Dividend Ctrl+Shift+D, Other Ctrl+T, Update Prices Online F9, Enter Prices by Hand Ctrl+Shift+P, Price
+History Ctrl+Shift+H, Online Quote Settings); toolbar buttons; right-click on a holding or transaction; and keys on the
+tables: B, S, D, U (update online), P (prices by hand), H / Enter (the holding's price history; edit the transaction),
+Delete, Insert. The form's action tabs switch with Left/Right. Typing an unknown symbol creates the security with the
 transaction (name and type filled from a built-in ticker list). Selling more than is held is refused; a transaction that
 leaves cash negative says so and the button reads "Buy anyway". Every save is one undoable command (Ctrl+Z).
 
@@ -690,9 +708,74 @@ search and type filter; "Transactions without a receipt" opens Find with that cr
 | Remove one (undoable) | open the account, paperclip, Delete: **3** | 6 (no undo) | 7 (no undo) |
 | List every document | Ctrl+Shift+L: **1** (or Tools > Attachments: 2) | not available | 3 |
 
+## Online price quotes: model and interaction count
+
+**Providers.** Two free sources that need no API key and no account, tried in a configurable order with automatic
+fallback (checked October 2026; saved real responses in `tests/data/quotes`):
+
+* **Yahoo Finance chart API** `https://query1.finance.yahoo.com/v8/finance/chart/<SYM>?period1=..&period2=..&interval=1d`:
+  one request gives the latest quote (`meta.regularMarketPrice` at `regularMarketTime`, in the exchange's time zone) and the
+  daily closes for the back-fill. US stocks, ETFs, mutual funds (VFIAX) and other exchanges by suffix (VOD.L, RY.TO,
+  SAP.DE). Unknown symbols answer 404 "No data found, symbol may be delisted".
+* **Nasdaq quote API** `https://api.nasdaq.com/api/quote/<SYM>/info?assetclass=stocks|etf|mutualfunds` and
+  `.../historical?...&fromdate=&todate=`: US listings; after hours the regular session's close ("Closed at Oct 9, 2026
+  4:00 PM ET") is used, not the extended-hours trade; the asset class is tried in turn (ETF first for an ETF).
+* **Stooq** (`stooq.com/q/l/?s=aapl.us&f=sd2t2ohlcv&h&e=csv`, `/q/d/l/`) was the classic free CSV source, but it now answers
+  404, and its history download answers a JavaScript proof-of-work page, so it is not used.
+
+**HTTP.** WinHTTP, called directly on a worker thread (`Http.h`). wxWebRequest would need wxWidgets' net library
+(`wxbase331u_net_vc_x64_custom.dll`), which `build\` does not ship; its Windows backend is this same WinHTTP, which is part
+of Windows (`winhttp.dll`), so the app still ships as the exe plus the same 13 DLLs. Timeouts 10 s (connect) / 20 s
+(receive); Stop aborts the request in flight.
+
+**Testing hooks.** `TF_QUOTES_BASEURL` replaces both providers' base URL (e.g. `http://127.0.0.1:9` to simulate being
+offline, or a local mock serving `/v8/finance/chart/<SYM>` and `/api/quote/<SYM>/...`); `TF_QUOTES_YAHOO_URL` /
+`TF_QUOTES_NASDAQ_URL` replace one. Screenshots never touch the network: the shot states apply a fixed result.
+
+**Per security** (Online quote settings): on/off (bonds and "other" start off: they have no public quote), a quote symbol
+when it differs from the ticker (VOD.L, RY.TO, BRK-B; a Stooq-style `.US` is dropped; class shares are written BRK-B for
+Yahoo and BRK.B for Nasdaq automatically), and the provider (automatic = the book's order, or only one). For the book:
+provider order, **update when the book opens** (off by default; runs in the background, status bar only), and back-fill.
+
+**What an update does.** For every security with quotes on: the latest quote (date and exchange time) and, unless turned
+off, the daily closes since the security's last stored price (manual or online), at most a year back (a security
+without prices gets a year), so the price chart and the net worth report have real data. It runs off the UI thread; the
+card shows each security as it comes in. Results are written in **one transaction and one undo step** when the run ends
+(Stop keeps what finished; "not checked" for the rest). One price per security per date: an online price of the same
+date is corrected, a **price typed by hand is never replaced** (it stays marked Manual; typing a price over an online one
+makes it manual). Errors are per security and plain: Unknown symbol (with what to fix), Network unavailable ("nothing was
+changed"), Timed out, Rate limited (HTTP 429, with Retry-After), Provider error. A provider that cannot be reached is
+skipped for the rest of the run, so being offline fails in seconds; a run that reached nobody writes nothing at all (no
+status, no stamp, no undo step) and offers Try again. The holdings note shows "updated online today 4:05 PM" (or the
+progress while a hidden update runs) and the last result of each security is in the settings.
+
+**The result card.** One row per security: the price the book now uses, the market's day change, the exchange time,
+source and history added, and the change in the holding's value (always the book's price after the update against the
+one before, so it matches the holdings screen and the card's own holdings / net worth totals). When a price typed by
+hand already exists for the quote's date, the row shows that typed price ("your price, kept"), the online price only as
+"online 381.94" under the day change, 0.00 for the holding, and the headline does not count it as updated ("4 of 6
+prices updated, 1 typed price kept"); a security whose price was already current is not counted either. **Enter**
+closes the card (Esc too, Done); **Space** or a double-click opens the selected row (price history, or the quote
+settings for a failed one). The dimmed app behind the card is re-pictured when the update finishes, so the holdings
+note and status bar show the finished result, not the progress.
+
+| Sub-task | Ours | Quicken | GnuCash 5.17 |
+|---|---|---|---|
+| Update every quote | **F9** from anywhere, or the holdings' Update online button: **1** (+ Enter to close) | 3 (+1 to close the summary) | 3, and nothing happens without Finance::Quote + Perl |
+| See which failed and why | **0**: in the result list, with what to do | +1 (See a report; reasons are generic) | no feedback |
+| Fix or exclude a failing security | Space on its row (the card starts on it) opens the settings at it, then **3** to turn it off (Shift+Tab, Space, Enter) | 5 | impossible (controls disabled) |
+| A year of daily history | **0** for a new security (with every update); 2 for an existing one (H, Fill a year of history) | 6 | not available |
+| Price history chart | **1** (Enter on the holding, or Ctrl+Shift+H) | 5 | 4, a list with no chart |
+| When were prices updated | **0** (holdings note, the card, each security's last result) | 2 | not shown |
+| Quote source settings | **2** (Investments, Online Quote Settings), all securities on one card | 5 (Tools, One Step Update, Settings, ...) | 5 per security |
+
+Real check (October 9, 2026, after the close): VTI 381.94, MSFT 535.07, NVDA 229.28, BND 70.22, VXUS 84.82, AAPL 336.64
+stored as Yahoo's `regularMarketPrice` for 10/09, 8 daily closes back-filled for each fixture security (09/30 - 10/09) and
+252 for AAPL (no stored price: a year), no duplicate dates; ZZZZQQ reported as Unknown symbol while the others updated.
+
 ## Tests
 
-`tools\test.bat` runs these Catch2 suites (157 cases, 5891 assertions):
+`tools\test.bat` runs these Catch2 suites (169 cases, 7185 assertions):
 
 * QIF import of `data/sample.qif`
   * 511 records, 20 transfers paired, 491 transactions.
@@ -761,6 +844,15 @@ search and type filter; "Transactions without a receipt" opens Find with that cr
   mime guesses; migration of an older book (tables added, transactions and balances unchanged, Find works); the
   fixture's receipts equal the files in data/receipts, Find "has attachment" / "none" and spec round trip, persistence
   across reopening; unused contents dropped on reopen.
+* Online quotes: the JSON reader; parsing the saved real responses (Yahoo: AAPL a year, VTI with today's null bar,
+  VOD.L in GBp, RY.TO in CAD, the VFIAX fund, an unknown symbol, a 429 body; Nasdaq: the after-hours close, ETF and fund
+  classes, the wrong-class answer, history newest first); transport failures (refused, timed out, 429 with Retry-After,
+  5xx); symbol mapping (suffixes, class shares, indices, `.US`); fetching with fallback (unknown at Yahoo -> Nasdaq with
+  its history, rate limited -> Nasdaq and Yahoo skipped afterwards, offline fails fast with no further requests, stop);
+  the base URL override; applying (back-fill from the day after the last price, the manual price kept and still manual,
+  re-applying adds nothing, a year's fill de-duplicated, an online correction, typing over an online price, market value,
+  undo to the start); a failed and an offline update (nothing written); settings and preferences (bonds / "other" off,
+  pinned provider, latest only); migration of an older book (columns added, every price manual, net worth unchanged).
 * Investments: fixed-point shares and prices (128-bit rounding), securities (offline names, validation, rename follows the
   holding account), the reference task (buys with commission, manual price, dividend, FIFO sale: cash 5,025.05, AAPL
   basis 752.47, realized 147.52 posted to Income:Capital Gains, market value and unrealized gain, balance sheet identity),

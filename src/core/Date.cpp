@@ -2,6 +2,7 @@
 
 #include <cctype>
 #include <chrono>
+#include <ctime>
 #include <cstdio>
 #include <vector>
 
@@ -32,9 +33,15 @@ void civilFromDays(int z, int& y, int& m, int& d) {
 }  // namespace
 
 Date Date::today() {
-    auto now = std::chrono::system_clock::now();
-    auto days = std::chrono::duration_cast<std::chrono::hours>(now.time_since_epoch()).count() / 24;
-    return fromDays(static_cast<int>(days));
+    // the local calendar date (not UTC: at 9 PM in New York it is still today, not tomorrow)
+    std::time_t t = std::time(nullptr);
+    std::tm lt{};
+#ifdef _WIN32
+    localtime_s(&lt, &t);
+#else
+    localtime_r(&t, &lt);
+#endif
+    return fromYMD(lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday);
 }
 
 int Date::toDays() const { return daysFromCivil(year(), static_cast<unsigned>(month()), static_cast<unsigned>(day())); }

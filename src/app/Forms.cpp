@@ -267,7 +267,7 @@ namespace {
 // as modal (like a web modal backdrop) without creating another top-level window.
 class DimOverlay : public wxWindow {
 public:
-    explicit DimOverlay(wxWindow* top) : wxWindow() {
+    explicit DimOverlay(wxWindow* top) : wxWindow(), top_(top) {
         wxImage img = shot::captureClient(top);
         HWND h = static_cast<HWND>(top->GetHWND());
         RECT rc;
@@ -280,6 +280,31 @@ public:
         }
         Create(top, wxID_ANY, wxPoint(0, 0), wxSize(rc.right - rc.left, rc.bottom - rc.top), wxBORDER_NONE | wxCLIP_SIBLINGS);
         SetBackgroundStyle(wxBG_STYLE_PAINT);
+        SetPicture(img);
+        Bind(wxEVT_PAINT, [this](wxPaintEvent&) {
+            wxAutoBufferedPaintDC dc(this);
+            if (bmp_.IsOk()) dc.DrawBitmap(bmp_, 0, 0);
+            else { dc.SetBackground(wxBrush(wxColour(0x60, 0x64, 0x70))); dc.Clear(); }
+        });
+        Raise();
+        Update();
+    }
+    bool AcceptsFocus() const override { return false; }
+    // Retakes the picture after the app behind changed (a background job finished while the
+    // card was up), so the backdrop does not show stale text.
+    void Recapture() {
+        Hide();
+        ::RedrawWindow(static_cast<HWND>(top_->GetHWND()), nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
+        wxImage img = shot::captureClient(top_);
+        SetPicture(img);
+        Show();
+        Raise();
+        Refresh();
+        Update();
+    }
+
+private:
+    void SetPicture(wxImage& img) {
         if (img.IsOk()) {
             const wxColour tint(0x14, 0x18, 0x26);
             unsigned char* d = img.GetData();
@@ -291,17 +316,8 @@ public:
             }
             bmp_ = wxBitmap(img);
         }
-        Bind(wxEVT_PAINT, [this](wxPaintEvent&) {
-            wxAutoBufferedPaintDC dc(this);
-            if (bmp_.IsOk()) dc.DrawBitmap(bmp_, 0, 0);
-            else { dc.SetBackground(wxBrush(wxColour(0x60, 0x64, 0x70))); dc.Clear(); }
-        });
-        Raise();
-        Update();
     }
-    bool AcceptsFocus() const override { return false; }
-
-private:
+    wxWindow* top_;
     wxBitmap bmp_;
 };
 }  // namespace
@@ -471,6 +487,10 @@ void ModalCard::Finish() {
     ::DwmSetWindowAttribute(hwnd, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &pref, sizeof(pref));
     // mnemonic underlines appear when Alt is pressed, as in other Windows dialogs
     ::SendMessage(hwnd, WM_CHANGEUISTATE, MAKEWPARAM(UIS_SET, UISF_HIDEACCEL), 0);
+}
+
+void ModalCard::RefreshBackdrop() {
+    if (dim_) static_cast<DimOverlay*>(dim_)->Recapture();
 }
 
 void ModalCard::Dim(bool on) {
