@@ -6,6 +6,7 @@
 #include <aclapi.h>
 #include <sddl.h>
 
+#include <cstdlib>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -147,37 +148,6 @@ void restrictToMe(const std::string& path) {
 }
 }  // namespace
 
-TEST_CASE("Safe write: an overwritten file keeps its permissions; the temporary file is never more open") {
-    auto dir = dirFor("acl");
-    auto dst = dir + "\\private.csv";
-    writeFileSafely(dst, std::string("old"));
-    auto folderDefault = daclOf(dst);
-    restrictToMe(dst);
-    auto restricted = daclOf(dst);
-    REQUIRE(restricted != folderDefault);
-    REQUIRE(restricted.rfind("D:P", 0) == 0);
-    // while the contents are being written, the temporary file already has the destination's DACL
-    std::string tmpDacl;
-    writeFileSafely(dst, [&](const WriteSink& sink) {
-        for (auto& e : fs::directory_iterator(dir))
-            if (e.path().filename().string().find(".tf-partial-") != std::string::npos) tmpDacl = daclOf(e.path().string());
-        return sink("new", 3);
-    });
-    // the same entries (SDDL marks the replaced file auto-inherited: "D:PAI", same access)
-    auto aces = [](std::string d) { return d.substr(d.find('(')); };
-    CHECK(aces(tmpDacl) == aces(restricted));
-    CHECK(tmpDacl.rfind("D:P", 0) == 0);
-    CHECK(slurp(dst) == "new");
-    CHECK(daclOf(dst) == restricted);  // not the folder's default
-    CHECK((::GetFileAttributesW(fs::path(dst).wstring().c_str()) & FILE_ATTRIBUTE_TEMPORARY) == 0);
-    // a new file gets the folder's default, as any new file would, and is not left 'temporary'
-    auto fresh = dir + "\\fresh.csv";
-    writeFileSafely(fresh, std::string("x"));
-    CHECK(daclOf(fresh) == folderDefault);
-    CHECK((::GetFileAttributesW(fs::path(fresh).wstring().c_str()) & FILE_ATTRIBUTE_TEMPORARY) == 0);
-    CHECK(partials(dir) == 0);
-}
-
 TEST_CASE("Safe write: a read-only destination is refused with a reason, not made writable") {
     auto dir = dirFor("readonly");
     auto dst = dir + "\\locked.pdf";
@@ -192,5 +162,77 @@ TEST_CASE("Safe write: a read-only destination is refused with a reason, not mad
     CHECK((::GetFileAttributesW(fs::path(dst).wstring().c_str()) & FILE_ATTRIBUTE_READONLY) != 0);
     ::SetFileAttributesW(fs::path(dst).wstring().c_str(), FILE_ATTRIBUTE_NORMAL);
     CHECK(slurp(dst) == "keep");
+    CHECK(partials(dir) == 0);
+}
+
+TEST_CASE("Safe write: output always gets the folder's default permissions") {
+    auto dir = dirFor("acl");
+    auto dst = dir + "\\private.csv";
+    writeFileSafely(dst, std::string("old"));
+    auto folderDefault = daclOf(dst);
+    // a destination planted (or kept) with its own ACL: not passed on to the new contents
+    restrictToMe(dst);
+    REQUIRE(daclOf(dst) != folderDefault);
+    std::string tmpDacl;
+    writeFileSafely(dst, [&](const WriteSink& sink) {
+        for (auto& e : fs::directory_iterator(dir))
+            if (e.path().filename().string().find(".tf-partial-") != std::string::npos) tmpDacl = daclOf(e.path().string());
+        return sink("new", 3);
+    });
+    CHECK(tmpDacl == folderDefault);  // the temporary file too, while it holds the data
+    CHECK(slurp(dst) == "new");
+    CHECK(daclOf(dst) == folderDefault);
+    CHECK((::GetFileAttributesW(fs::path(dst).wstring().c_str()) & FILE_ATTRIBUTE_TEMPORARY) == 0);
+    CHECK(partials(dir) == 0);
+}
+
+TEST_CASE("Safe write: a destination that appears while writing is checked again") {
+    auto dir = dirFor("late");
+    auto src = dir + "\\source.pdf";
+    writeFileSafely(src, std::string("%PDF-1.4 the source"));
+    auto dst = dir + "\\copy.pdf";
+    // while the contents are produced, someone makes the destination a hard link to the source
+    CHECK_THROWS_AS(writeFileSafely(dst,
+                                    [&](const WriteSink& sink) {
+                                        ::CreateHardLinkW(fs::path(dst).wstring().c_str(), fs::path(src).wstring().c_str(), nullptr);
+                                        return sink("other", 5);
+                                    },
+                                    {src}),
+                    SafeWriteError);
+    CHECK(slurp(src) == "%PDF-1.4 the source");
+    CHECK(partials(dir) == 0);
+    // a destination made read-only meanwhile is refused too
+    auto dst2 = dir + "\\ro.pdf";
+    CHECK_THROWS_AS(writeFileSafely(dst2,
+                                    [&](const WriteSink& sink) {
+                                        writeFileBytes(dst2, "keep");
+                                        ::SetFileAttributesW(fs::path(dst2).wstring().c_str(), FILE_ATTRIBUTE_READONLY);
+                                        return sink("x", 1);
+                                    }),
+                    SafeWriteError);
+    ::SetFileAttributesW(fs::path(dst2).wstring().c_str(), FILE_ATTRIBUTE_NORMAL);
+    CHECK(slurp(dst2) == "keep");
+    CHECK(partials(dir) == 0);
+}
+
+TEST_CASE("Safe write: links, folders, devices and streams are not destinations") {
+    auto dir = dirFor("kinds");
+    auto target = dir + "\\target.csv";
+    writeFileSafely(target, std::string("target"));
+    // a junction (no privilege needed) and, where allowed, a symlink
+    fs::create_directories(dir + "\\realdir");
+    std::string mk = "mklink /J \"" + dir + "\\junction.csv\" \"" + dir + "\\realdir\" >NUL";
+    std::system(mk.c_str());
+    if (fs::exists(dir + "\\junction.csv")) CHECK_THROWS_AS(writeFileSafely(dir + "\\junction.csv", std::string("x")), SafeWriteError);
+    if (::CreateSymbolicLinkW(fs::path(dir + "\\link.csv").wstring().c_str(), fs::path(target).wstring().c_str(),
+                              SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE)) {
+        CHECK_THROWS_AS(writeFileSafely(dir + "\\link.csv", std::string("x")), SafeWriteError);
+        CHECK(slurp(target) == "target");
+    }
+    CHECK_THROWS_AS(writeFileSafely(dir + "\\realdir", std::string("x")), SafeWriteError);
+    CHECK_THROWS_AS(writeFileSafely(target + ":hidden", std::string("x")), SafeWriteError);
+    CHECK_THROWS_AS(writeFileSafely("\\\\.\\NUL", std::string("x")), SafeWriteError);
+    CHECK_THROWS_AS(writeFileSafely("\\\\?\\" + target, std::string("x")), SafeWriteError);
+    CHECK(slurp(target) == "target");
     CHECK(partials(dir) == 0);
 }
