@@ -35,6 +35,7 @@
 #include "Forms.h"
 #include "ImageDecode.h"
 #include "PdfRender.h"
+#include "Sha256.h"
 #include "Theme.h"
 #include "Widgets.h"
 
@@ -83,30 +84,34 @@ std::string lowerExt(const std::string& name) {
 // Where an embedded attachment is written to be opened by another app (or thumbnailed by the
 // shell): %TEMP%\TrackFinance\<hash>\<name>. The name keeps the extension, so Windows picks the
 // right app.
-wxString tempCopyPath(const tf::Attachment& a) {
-    // the hash and the name come from the book: only hex digits for the folder and a plain,
-    // sanitized file name (no separators, no device names; the original's extension kept when
-    // the name has none), so a crafted book cannot make the copy land anywhere else
-    std::string hash;
-    for (char ch : a.sha256.substr(0, 16))
-        if (std::isxdigit(static_cast<unsigned char>(ch))) hash += ch;
-    if (hash.empty()) hash = "x";
+wxString tempCopyPath(const tf::Attachment& a, const std::string& bytes) {
+    // the folder is named from the contents themselves (never the book's stored hash, which a
+    // crafted book can set to another attachment's), the file from a plain, sanitized name (no
+    // separators, no device names; the original's extension kept when the name has none), so a
+    // crafted book cannot make the copy land anywhere else or reuse another attachment's copy
+    std::string hash = tf::sha256Hex(bytes).substr(0, 16);
     wxString dir = wxStandardPaths::Get().GetTempDir() + "\\TrackFinance\\" + theme::u8(hash);
     return dir + "\\" + theme::u8(tf::safeTempFileName(a.name, a.origName));
 }
+wxString tempCopyName(const tf::Attachment& a) { return theme::u8(tf::safeTempFileName(a.name, a.origName)); }
 
-// Writes the attachment's contents to its temp path (once). Empty when it cannot.
+// Writes the attachment's contents to its temp path. A copy already there is reused only when it
+// holds exactly these bytes. Empty when it cannot.
 wxString materialize(AppContext& ctx, const tf::Attachment& a) {
     if (a.linked()) {
         // the decoded, checked path (never the raw link text); local drives only here
         auto t = tf::resolveLink(a.link);
         return t.place == tf::LinkPlace::LocalFile ? theme::u8(t.path) : wxString();
     }
-    wxString path = tempCopyPath(a);
-    if (wxFileExists(path) && wxFileName::GetSize(path) == wxULongLong(static_cast<unsigned long long>(a.size))) return path;
+    const std::string bytes = tf::attachmentBytes(*ctx.ledger, a);
+    wxString path = tempCopyPath(a, bytes);
+    if (wxFileExists(path)) {
+        auto there = tf::readFileBytes(theme::s8(path), static_cast<int64_t>(bytes.size()));
+        if (there && *there == bytes) return path;
+    }
     wxFileName::Mkdir(wxFileName(path).GetPath(), wxS_DIR_DEFAULT, wxPATH_MKDIR_FULL);
     ::SetFileAttributesW(path.wc_str(), FILE_ATTRIBUTE_NORMAL);  // an older read-only copy
-    if (!tf::writeFileBytes(theme::s8(path), tf::attachmentBytes(*ctx.ledger, a))) return {};
+    if (!tf::writeFileBytes(theme::s8(path), bytes)) return {};
     // Mark of the Web: the copy came from a book, which may come from anywhere. Office opens it in
     // Protected View and Windows applies its usual checks. Best effort (not on non-NTFS drives).
     {
@@ -902,7 +907,7 @@ void SaveAs(wxWindow* parent, AppContext& ctx, const tf::Attachment& a) {
     } else {
         bytes = tf::attachmentBytes(*ctx.ledger, a);
     }
-    wxString name = wxFileName(tempCopyPath(a)).GetFullName();
+    wxString name = tempCopyName(a);
     wxString ext = wxFileName(name).GetExt();
     wxString lastDir = prefs::Folder("attach_save_dir");
     wxFileDialog dlg(parent, "Save attachment as", lastDir, name,

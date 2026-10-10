@@ -155,9 +155,40 @@ bool isLocalDrivePath(const std::string& p) {
 }
 
 namespace {
+// ASCII and C1 control characters, and the invisible Unicode characters that make text read
+// differently from what it is (bidi overrides and isolates, zero-width characters, BOM, line and
+// paragraph separators): "receipt<U+202E>fdp.exe" shows as "receiptexe.pdf", and a confirmation
+// could show a different address than the one opened.
 bool hasControl(const std::string& s) {
-    for (unsigned char c : s)
+    const auto* u = reinterpret_cast<const unsigned char*>(s.data());
+    const size_t n = s.size();
+    for (size_t i = 0; i < n; ++i) {
+        unsigned char c = u[i];
         if (c < 32 || c == 127) return true;
+        if (c == 0xC2 && i + 1 < n && u[i + 1] >= 0x80 && u[i + 1] <= 0x9F) return true;  // U+0080..U+009F
+        if (c == 0xD8 && i + 1 < n && u[i + 1] == 0x9C) return true;                     // U+061C
+        if (c == 0xE2 && i + 2 < n && u[i + 1] == 0x80 &&
+            ((u[i + 2] >= 0x8B && u[i + 2] <= 0x8F) || (u[i + 2] >= 0xA8 && u[i + 2] <= 0xAE)))  // U+200B..F, U+2028..E
+            return true;
+        if (c == 0xE2 && i + 2 < n && u[i + 1] == 0x81 && u[i + 2] >= 0xA0 && u[i + 2] <= 0xAF) return true;  // U+2060..U+206F
+        if (c == 0xEF && i + 2 < n && u[i + 1] == 0xBB && u[i + 2] == 0xBF) return true;                   // U+FEFF
+    }
+    return false;
+}
+
+// A DOS device name as Windows reads one: CON, PRN, AUX, NUL, COM0-9, LPT0-9 (also with the
+// superscript digits 1-3), CONIN$, CONOUT$, CLOCK$, with any extension and trailing spaces or dots.
+bool isDeviceName(const std::string& component) {
+    std::string stem = component.substr(0, component.find('.'));
+    while (!stem.empty() && (stem.back() == ' ' || stem.back() == '.')) stem.pop_back();
+    for (auto& c : stem) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    static const std::set<std::string> fixed = {"con", "prn", "aux", "nul", "conin$", "conout$", "clock$"};
+    if (fixed.count(stem)) return true;
+    if (stem.size() >= 4 && (stem.compare(0, 3, "com") == 0 || stem.compare(0, 3, "lpt") == 0)) {
+        std::string d = stem.substr(3);
+        if (d.size() == 1 && std::isdigit(static_cast<unsigned char>(d[0]))) return true;
+        if (d == "\xC2\xB9" || d == "\xC2\xB2" || d == "\xC2\xB3") return true;
+    }
     return false;
 }
 bool isSlash(char c) { return c == '/' || c == '\\'; }
@@ -189,6 +220,13 @@ bool cleanPath(const std::string& p, bool drive) {
     size_t s = p.find_last_of("/\\");
     std::string last = s == std::string::npos ? p : p.substr(s + 1);
     if (last.empty() || last.back() == '.' || last.back() == ' ') return false;
+    // no part may be a device name ("C:/x/COM1.png" is the serial port on older Windows)
+    for (size_t b = 0; b < p.size();) {
+        size_t e = p.find_first_of("/\\", b);
+        if (e == std::string::npos) e = p.size();
+        if (e > b && isDeviceName(p.substr(b, e - b))) return false;
+        b = e + 1;
+    }
     for (size_t i = 0; i + 1 < last.size(); ++i)
         if (last[i] == '~' && std::isdigit(static_cast<unsigned char>(last[i + 1]))) return false;
     return true;
@@ -247,12 +285,30 @@ LinkTarget resolveLink(const std::string& link) {
         if (rest.size() < 3 || rest[0] != '/' || rest[1] != '/' || isSlash(rest[2])) return t;
         for (char c : rest)
             if (c == '\\' || c == ' ' || c == '"') return t;
+        // the host the confirmation shows is the one opened: no user-info
+        // ("https://mybank.com@evil.example/"), and an ASCII host (no look-alike letters)
+        std::string authority = rest.substr(2, rest.find_first_of("/?#", 2) - 2);
+        if (authority.empty() || authority.find('@') != std::string::npos) return t;
+        for (unsigned char c : authority)
+            if (c >= 0x80) return t;
         t.place = LinkPlace::WebUrl;
         t.url = s;
         return t;
     }
     if (t.scheme == "mailto") {
         if (rest.empty() || rest.find('"') != std::string::npos) return t;
+        // only the fields a message starts with: never attach= / attachment= (some mail programs
+        // attach the local or network file named there)
+        if (auto q = rest.find('?'); q != std::string::npos) {
+            std::string query = lower(rest.substr(q + 1));
+            for (size_t b = 0; b <= query.size();) {
+                size_t e = query.find('&', b);
+                if (e == std::string::npos) e = query.size();
+                std::string field = query.substr(b, std::min(query.find('=', b), e) - b);
+                if (!field.empty() && field != "subject" && field != "body" && field != "cc" && field != "bcc" && field != "to") return t;
+                b = e + 1;
+            }
+        }
         t.place = LinkPlace::Mail;
         t.url = s;
         return t;
@@ -446,16 +502,24 @@ std::string safeTempFileName(const std::string& name, const std::string& origNam
         if (u < 32 || std::strchr("<>:\"/\\|?*", ch)) o += '_';
         else o += ch;
     }
+    // shortened first (keeping the end, where the extension is), so the checks below see exactly
+    // the name that is written (a cut could otherwise start a name with "NUL." or a space)
+    if (o.size() > 120) o = o.substr(o.size() - 120);
     while (!o.empty() && (o.back() == '.' || o.back() == ' ')) o.pop_back();
     while (!o.empty() && (o.front() == '.' || o.front() == ' ')) o.erase(o.begin());
     // device names are reserved with any extension: "CON.txt", "nul.pdf", "COM1.png"
-    std::string stem = lower(o.substr(0, o.find('.')));
-    while (!stem.empty() && stem.back() == ' ') stem.pop_back();
-    static const std::set<std::string> devices = {"con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7",
-                                                  "com8", "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
-                                                  "conin$", "conout$"};
-    if (devices.count(stem)) o = "_" + o;
-    if (o.size() > 120) o = o.substr(o.size() - 120);
+    if (isDeviceName(o)) o = "_" + o;
+    // and invisible or direction-changing characters never reach a file name
+    if (hasControl(o)) {
+        std::string clean;
+        for (size_t i = 0; i < o.size(); ++i) {
+            size_t len = (static_cast<unsigned char>(o[i]) & 0xE0) == 0xC0 ? 2 : (static_cast<unsigned char>(o[i]) & 0xF0) == 0xE0 ? 3 : 1;
+            std::string ch = o.substr(i, len);
+            clean += hasControl(ch) ? std::string("_") : ch;
+            i += ch.size() - 1;
+        }
+        o = clean;
+    }
     return o.empty() ? "attachment" : o;
 }
 

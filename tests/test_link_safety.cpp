@@ -259,3 +259,49 @@ TEST_CASE("Quotes: a book cannot choose the host a quote request goes to") {
     CHECK_FALSE(quoteSourceFromKey("https://evil.example").has_value());
 }
 
+
+TEST_CASE("Links: device names, invisible characters, user-info hosts and mail attachments are refused") {
+    // a device in any part of a path (older Windows maps "COM1.png" to the serial port)
+    for (const char* l : {"C:/x/COM1.png", R"(C:\x\nul.pdf)", R"(C:\CON\a.pdf)", "C:/x/lpt\xC2\xB9.txt", R"(\host\share\aux.pdf)",
+                          "file:///C:/x/CONOUT$.txt", "C:/x/prn .pdf"})
+        checkRefused(l, RefuseReason::LinkKind);
+    CHECK(openLink("C:/x/console.pdf").action == OpenAction::OpenLocalFile);  // only the exact names
+    CHECK(openLink("C:/x/com10.pdf").action == OpenAction::OpenLocalFile);
+    // bidi overrides, zero-width characters and C1 controls: text that reads as something else
+    checkRefused("C:/x/receipt\xE2\x80\xAE" "fdp.txt", RefuseReason::LinkKind);
+    checkRefused("https://bank.example\xE2\x80\x8B.evil.example/", RefuseReason::LinkKind);
+    checkRefused("C:/x/a\xC2\x85.pdf", RefuseReason::LinkKind);
+    checkRefused("https://ex\xE2\x81\xA6" "ample.com/", RefuseReason::LinkKind);
+    CHECK(openLink("C:/Receipts/caf\xC3\xA9.pdf").action == OpenAction::OpenLocalFile);  // ordinary accents are fine
+    // the host shown is the host opened: no user-info, no look-alike (non-ASCII) host
+    checkRefused("https://mybank.com@evil.example/login", RefuseReason::LinkKind);
+    checkRefused("https://user:pw@example.com/", RefuseReason::LinkKind);
+    checkRefused("https://xn--e1a.com\xD0\xB0/", RefuseReason::LinkKind);
+    checkRefused("https:///path", RefuseReason::LinkKind);
+    CHECK(openLink("https://example.com/r?x=a@b").action == OpenAction::ConfirmWebUrl);  // '@' after the host is fine
+    CHECK(openLink("https://example.com/caf\xC3\xA9").action == OpenAction::ConfirmWebUrl);
+    // mail: the message fields only, never a file to attach
+    CHECK(openLink("mailto:billing@example.com?subject=Receipt&body=Hi").action == OpenAction::ConfirmMail);
+    checkRefused("mailto:a@example.com?attach=C:/Users/me/secret.pdf", RefuseReason::LinkKind);
+    checkRefused("mailto:a@example.com?subject=x&Attachment=%5C%5Chost%5Cshare%5Cx", RefuseReason::LinkKind);
+    checkRefused("mailto:a@example.com?x-unknown=1", RefuseReason::LinkKind);
+}
+
+TEST_CASE("Temp copy names: checked after shortening, invisible characters replaced") {
+    // the 120-character cut used to happen after the device check: the tail began "NUL."
+    std::string name = std::string(10, 'x') + "NUL." + std::string(112, 'a') + ".txt";
+    auto n = safeTempFileName(name, "");
+    CHECK(n.size() <= 121);
+    CHECK(n.rfind("NUL.", 0) != 0);
+    CHECK(n.substr(n.size() - 4) == ".txt");
+    // a cut that starts with a space or dot is trimmed
+    std::string spaced = std::string(5, 'x') + " " + std::string(115, 'b') + ".pdf";
+    auto m = safeTempFileName(spaced, "");
+    CHECK(m.front() != ' ');
+    // bidi override in the stored name: replaced, and the real extension decides
+    auto r = safeTempFileName("invoice\xE2\x80\xAE" "fdp.exe", "");
+    CHECK(r.find("\xE2\x80\xAE") == std::string::npos);
+    CHECK(openEmbedded("invoice\xE2\x80\xAE" "fdp.exe").action == OpenAction::Refuse);
+    CHECK(safeTempFileName("COM\xC2\xB2.png", "") == "_COM\xC2\xB2.png");
+    CHECK(safeTempFileName("clock$.pdf", "") == "_clock$.pdf");
+}
