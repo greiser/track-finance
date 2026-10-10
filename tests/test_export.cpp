@@ -484,13 +484,155 @@ TEST_CASE("Export file names: never a device name") {
     CHECK(safeFileStem("Console") == "Console");
 }
 
-TEST_CASE("QIF: one definition of a line break, both directions") {
-    const std::string breaks[] = {"\n", "\r", "\r\n", "\v", "\f", std::string(1, '\0'), "\xC2\x85", "\xE2\x80\xA8", "\xE2\x80\xA9"};
-    for (auto& b : breaks) {
+namespace {
+// Every character the QIF rule (QifImport.h) keeps out of a value: C0 except tab, DEL, C1
+// (as UTF-8), U+2028, U+2029, CR LF, and raw bytes that are not UTF-8 (0x85 is NEL in Latin-1).
+std::vector<std::string> qifHostileChars() {
+    std::vector<std::string> v;
+    for (int c = 0; c < 0x20; ++c)
+        if (c != '\t') v.push_back(std::string(1, static_cast<char>(c)));
+    v.push_back("\x7F");
+    for (int c = 0x80; c <= 0x9F; ++c) v.push_back(std::string("\xC2") + static_cast<char>(c));
+    v.push_back("\xE2\x80\xA8");
+    v.push_back("\xE2\x80\xA9");
+    v.push_back("\r\n");
+    v.push_back("\x85");          // a raw byte: Windows-1252 "..." , never NEL
+    v.push_back("\x9D");          // undefined in Windows-1252
+    v.push_back("\xE2\x80");      // a truncated sequence
+    return v;
+}
+// Bytes of the QIF text: only LF breaks lines; no other C0 (tab allowed), no DEL; well-formed
+// UTF-8 with no C1, U+2028 or U+2029.
+bool qifTextClean(const std::string& t) {
+    for (size_t i = 0; i < t.size(); ++i) {
+        unsigned char c = static_cast<unsigned char>(t[i]);
+        if ((c < 0x20 && c != '\n' && c != '\t') || c == 0x7F) return false;
+        if (c == 0xC2 && i + 1 < t.size() && static_cast<unsigned char>(t[i + 1]) <= 0x9F) return false;
+        if (c == 0xE2 && i + 2 < t.size() && static_cast<unsigned char>(t[i + 1]) == 0x80 &&
+            (static_cast<unsigned char>(t[i + 2]) == 0xA8 || static_cast<unsigned char>(t[i + 2]) == 0xA9))
+            return false;
+    }
+    // well-formed UTF-8 too: qifValue leaves every line as it is
+    for (size_t b = 0; b < t.size();) {
+        size_t e = t.find('\n', b);
+        if (e == std::string::npos) e = t.size();
+        std::string line = t.substr(b, e - b);
+        if (qifValue(line) != line) return false;
+        b = e + 1;
+    }
+    return true;
+}
+}  // namespace
+
+TEST_CASE("QIF text rule: lines end only at LF; every other break character is text") {
+    // CR LF and a lone CR are line ends (normalized to LF)
+    CHECK(qifLines("a\nb") == std::vector<std::string>{"a", "b"});
+    CHECK(qifLines("a\r\nb") == std::vector<std::string>{"a", "b"});
+    CHECK(qifLines("a\rb") == std::vector<std::string>{"a", "b"});
+    CHECK(qifLines("a\r\n\r\nb") == std::vector<std::string>{"a", "", "b"});
+    for (auto& c : qifHostileChars()) {
+        INFO(int(static_cast<unsigned char>(c[0])) << " " << c.size());
+        auto v = qifValue("a" + c + "b");
+        CHECK(qifLines(v).size() == 1);
+        CHECK(qifTextClean(v + "\n"));
+        CHECK(qifValue(v) == v);  // idempotent
+        if (c != "\n" && c != "\r" && c != "\r\n") {
+            // never a line end for the importer: one line, the character read as a space or text
+            CHECK(qifLines("a" + c + "b").size() == 1);
+        }
+    }
+    CHECK(qifValue("a\xC2\x85" "b") == "a b");
+    CHECK(qifValue("a\r\nb") == "a b");
+    CHECK(qifValue("a\x85" "b") == "a\xE2\x80\xA6" "b");  // Windows-1252 ellipsis
+    CHECK(qifValue("Caf\xE9") == "Caf\xC3\xA9");          // Windows-1252 e-acute
+    CHECK(qifValue("Caf\xC3\xA9 \xE2\x80\x94 \xE2\x82\xAC\t1") == "Caf\xC3\xA9 \xE2\x80\x94 \xE2\x82\xAC\t1");  // UTF-8 and tab kept
+}
+
+TEST_CASE("QIF export: every hostile character in every field kind stays inside one record") {
+    // what a clean export of the same shape looks like, with 'Z' where the character goes
+    auto build = [](Ledger& l, const std::string& c) {
+        Id chk = l.ensureAccount("Assets:Chk" + c + "x", AccountType::Asset, AccountKind::Bank);
+        Id sav = l.ensureAccount("Assets:Sav" + c + "y", AccountType::Asset, AccountKind::Bank);
+        Id food = l.ensureAccount("Expenses:Food" + c + "z", AccountType::Expense);
+        Id pay = l.ensureAccount("Income:Pay" + c + "w", AccountType::Income);
+        Id coll = l.ensureAccount("Expenses:Food", AccountType::Expense);  // collides: written by full path
+        Id coll2 = l.ensureAccount("Income:Food", AccountType::Income);
+        for (Id id : {chk, food}) {
+            Account a = *l.account(id);
+            a.description = "desc" + c + "d";
+            l.updateAccount(a);
+        }
+        Transaction t;  // L: one category, N / P / M
+        t.date = Date(20260105);
+        t.num = "1" + c + "2";
+        t.payee = "pay" + c + "ee";
+        t.memo = "me" + c + "mo";
+        t.splits = {{0, 0, chk, Money(-500)}, {0, 0, food, Money(500)}};
+        l.addTransaction(t);
+        Transaction s;  // S / E / $: splits with memos, a transfer leg (mirror record in Sav)
+        s.date = Date(20260106);
+        s.payee = "sp" + c + "lit";
+        s.splits = {{0, 0, chk, Money(-900)}, {0, 0, food, Money(300)}, {0, 0, sav, Money(400)}, {0, 0, coll, Money(100)}, {0, 0, coll2, Money(100)}};
+        s.splits[1].memo = "e" + c + "1";
+        s.splits[2].memo = "e" + c + "2";
+        l.addTransaction(s);
+        Transaction x;  // L[transfer]
+        x.date = Date(20260107);
+        x.splits = {{0, 0, chk, Money(-50)}, {0, 0, sav, Money(50)}};
+        l.addTransaction(x);
+        Transaction in;  // income
+        in.date = Date(20260108);
+        in.splits = {{0, 0, chk, Money(1000)}, {0, 0, pay, Money(-1000)}};
+        l.addTransaction(in);
+    };
+    Ledger plain(":memory:");
+    build(plain, "Z");
+    auto plainQ = exportQif(plain);
+    auto plainLines = qifLines(plainQ.text);
+    Ledger plainBack(":memory:");
+    auto plainR = importQifText(plainBack, plainQ.text);
+    REQUIRE(plainR.transactionsCreated == 4);
+    for (auto& c : qifHostileChars()) {
+        INFO(int(static_cast<unsigned char>(c[0])) << " " << c.size());
+        Ledger l(":memory:");
+        build(l, c);
+        auto q = exportQif(l);
+        CHECK(qifTextClean(q.text));
+        auto lines = qifLines(q.text);
+        REQUIRE(lines.size() == plainLines.size());
+        // same field letters, line for line: no field forged, none split or merged
+        for (size_t i = 0; i < lines.size(); ++i) {
+            INFO(lines[i]);
+            CHECK(lines[i].substr(0, 1) == plainLines[i].substr(0, 1));
+        }
+        CHECK(q.transactions == plainQ.transactions);
+        CHECK(q.mirrors == plainQ.mirrors);
+        Ledger back(":memory:");
+        auto r = importQifText(back, q.text);
+        CHECK(r.transactionsCreated == plainR.transactionsCreated);
+        CHECK(r.transfersPaired == plainR.transfersPaired);
+        CHECK(r.accountsCreated == plainR.accountsCreated);
+        CHECK(r.categoriesCreated == plainR.categoriesCreated);
+        CHECK(back.accounts().size() == plainBack.accounts().size());
+    }
+}
+
+TEST_CASE("QIF import: VT, FF, NEL, LS, PS and other controls cannot make extra records") {
+    const std::string sep[] = {"\v", "\f", "\xC2\x85", "\xE2\x80\xA8", "\xE2\x80\xA9", std::string(1, '\0'), "\x1A", "\x85", "\x1E"};
+    for (auto& b : sep) {
         INFO(int(static_cast<unsigned char>(b[0])));
-        CHECK(qifLines("a" + b + "b") == std::vector<std::string>{"a", "b"});
-        CHECK(qifValue("a" + b + "b") == "a b");
-        CHECK(qifLines(qifValue("x" + b + "^" + b + "!Type:Bank")).size() == 1);
+        std::string text = "!Type:Bank\nD01/05/2026\nT-10.00\nPshop" + b + "^" + b + "!Type:Bank" + b + "D01/06/2026" + b + "T-999.00" + b +
+                           "LExpenses:Evil\nLFood\n^" + b + "D01/07/2026" + b + "T-1.00" + b + "^\n";
+        Ledger l(":memory:");
+        auto r = importQifText(l, text);
+        CHECK(r.transactionsCreated == 1);
+        CHECK(l.transactionCount() == 1);
+        CHECK_FALSE(l.findAccount("Expenses:Evil"));
+        auto txns = l.transactions(Date(20260101), Date(20261231));
+        REQUIRE(txns.size() == 1);
+        CHECK(txns[0].splits.size() == 2);
+        CHECK(txns[0].payee.rfind("shop", 0) == 0);
+        CHECK(qifValue(txns[0].payee) == txns[0].payee);  // stored without the control character
     }
 }
 
@@ -591,9 +733,10 @@ TEST_CASE("Account names: characters QIF gives a meaning are refused at creation
         CHECK(validateAccountName(l, exp, n, kNoId).find("can't contain") != std::string::npos);
     }
     for (std::string n : {std::string("a\nb"), std::string("a\rb"), std::string("a\vb"), std::string("a\fb"), std::string("a\0b", 3),
-                          std::string("a\xC2\x85" "b"), std::string("a\xE2\x80\xA8" "b"), std::string("a\xE2\x80\xA9" "b")}) {
+                          std::string("a\xC2\x85" "b"), std::string("a\xE2\x80\xA8" "b"), std::string("a\xE2\x80\xA9" "b"), std::string("a\x1A" "b"), std::string("a\x7F" "b"),
+                          std::string("a\xC2\x9B" "b")}) {
         INFO(n);
-        CHECK(validateAccountName(l, exp, n, kNoId) == "A name can't contain a line break.");
+        CHECK(validateAccountName(l, exp, n, kNoId) == "A name can't contain a line break or control character.");
     }
     CHECK(validateAccountName(l, exp, "Caf\xC3\xA9", kNoId).empty());
     CHECK(validateAccountName(l, exp, "Food & Dining", kNoId).empty());

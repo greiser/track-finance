@@ -68,46 +68,90 @@ struct PendingTransfer {
 }  // namespace
 
 namespace {
-// Length of the line break starting at i (0: none).
-size_t breakAt(const std::string& s, size_t i) {
-    unsigned char c = static_cast<unsigned char>(s[i]);
-    if (c == '\r') return i + 1 < s.size() && s[i + 1] == '\n' ? 2 : 1;
-    if (c == '\n' || c == '\v' || c == '\f' || c == 0) return 1;
-    if (c == 0xC2 && i + 1 < s.size() && static_cast<unsigned char>(s[i + 1]) == 0x85) return 2;
-    if (c == 0xE2 && i + 2 < s.size() && static_cast<unsigned char>(s[i + 1]) == 0x80 &&
-        (static_cast<unsigned char>(s[i + 2]) == 0xA8 || static_cast<unsigned char>(s[i + 2]) == 0xA9))
-        return 3;
-    return 0;
+// Windows-1252 for the bytes 0x80-0x9F (0: undefined there); 0xA0-0xFF are Latin-1.
+const char32_t kCp1252[32] = {0x20AC, 0, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0, 0x017D, 0,
+                              0, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0, 0x017E, 0x0178};
+
+// Length of the well-formed UTF-8 sequence at i (0: not well-formed), its code point in cp.
+size_t utf8At(const std::string& s, size_t i, char32_t& cp) {
+    auto b = [&](size_t k) { return static_cast<unsigned char>(s[k]); };
+    unsigned char c = b(i);
+    if (c < 0x80) {
+        cp = c;
+        return 1;
+    }
+    size_t n;
+    unsigned char lo = 0x80, hi = 0xBF;
+    if (c >= 0xC2 && c <= 0xDF) n = 2, cp = c & 0x1F;
+    else if (c >= 0xE0 && c <= 0xEF) n = 3, cp = c & 0x0F, lo = c == 0xE0 ? 0xA0 : 0x80, hi = c == 0xED ? 0x9F : 0xBF;
+    else if (c >= 0xF0 && c <= 0xF4) n = 4, cp = c & 0x07, lo = c == 0xF0 ? 0x90 : 0x80, hi = c == 0xF4 ? 0x8F : 0xBF;
+    else return 0;
+    if (i + n > s.size()) return 0;
+    for (size_t k = 1; k < n; ++k) {
+        unsigned char x = b(i + k);
+        if (x < (k == 1 ? lo : 0x80) || x > (k == 1 ? hi : 0xBF)) return 0;
+        cp = (cp << 6) | (x & 0x3F);
+    }
+    return n;
 }
+
+void putUtf8(std::string& o, char32_t cp) {
+    if (cp < 0x80) o += static_cast<char>(cp);
+    else if (cp < 0x800) o += static_cast<char>(0xC0 | (cp >> 6)), o += static_cast<char>(0x80 | (cp & 0x3F));
+    else if (cp < 0x10000)
+        o += static_cast<char>(0xE0 | (cp >> 12)), o += static_cast<char>(0x80 | ((cp >> 6) & 0x3F)), o += static_cast<char>(0x80 | (cp & 0x3F));
+    else
+        o += static_cast<char>(0xF0 | (cp >> 18)), o += static_cast<char>(0x80 | ((cp >> 12) & 0x3F)), o += static_cast<char>(0x80 | ((cp >> 6) & 0x3F)),
+            o += static_cast<char>(0x80 | (cp & 0x3F));
+}
+
+// A character no QIF value may hold (see QifImport.h).
+bool qifBreaking(char32_t cp) { return (cp < 0x20 && cp != '\t') || (cp >= 0x7F && cp <= 0x9F) || cp == 0x2028 || cp == 0x2029; }
 }  // namespace
+
+std::string qifValue(const std::string& s) {
+    std::string o;
+    o.reserve(s.size());
+    for (size_t i = 0; i < s.size();) {
+        char32_t cp = 0;
+        size_t n = utf8At(s, i, cp);
+        const bool wellFormed = n != 0;
+        if (!wellFormed) {  // not UTF-8: a Windows-1252 byte (0x80 and up)
+            unsigned char c = static_cast<unsigned char>(s[i]);
+            cp = c < 0xA0 ? kCp1252[c - 0x80] : c;
+            if (cp == 0) cp = 0xFFFD;
+            n = 1;
+        }
+        if (qifBreaking(cp)) {
+            o += ' ';
+            if (s[i] == '\r' && i + 1 < s.size() && s[i + 1] == '\n') ++n;  // CR LF: one space
+        } else if (wellFormed) {
+            o.append(s, i, n);
+        } else {
+            putUtf8(o, cp);
+        }
+        i += n;
+    }
+    return o;
+}
 
 std::vector<std::string> qifLines(const std::string& text) {
     std::vector<std::string> out;
     std::string cur;
-    for (size_t i = 0; i < text.size();) {
-        if (size_t n = breakAt(text, i)) {
-            out.push_back(std::move(cur));
-            cur.clear();
-            i += n;
-        } else {
-            cur += text[i++];
-        }
+    auto end = [&] {
+        out.push_back(qifValue(cur));
+        cur.clear();
+    };
+    for (size_t i = 0; i < text.size(); ++i) {
+        char c = text[i];
+        if (c == '\n') end();
+        else if (c == '\r') {
+            if (i + 1 < text.size() && text[i + 1] == '\n') ++i;
+            end();
+        } else cur += c;
     }
-    if (!cur.empty()) out.push_back(std::move(cur));
+    if (!cur.empty()) end();
     return out;
-}
-
-std::string qifValue(const std::string& s) {
-    std::string o;
-    for (size_t i = 0; i < s.size();) {
-        if (size_t n = breakAt(s, i)) {
-            o += ' ';
-            i += n;
-        } else {
-            o += s[i++];
-        }
-    }
-    return o;
 }
 
 namespace {

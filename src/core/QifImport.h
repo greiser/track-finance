@@ -17,11 +17,19 @@
 
 namespace tf {
 
-// The characters a QIF reader may treat as a line break: LF, CR (alone or before LF), VT, FF,
-// NUL, U+0085, U+2028 and U+2029. One definition for both directions: the exporter writes none of
-// them inside a value (qifValue), and the importer splits lines on exactly these (qifLines).
-std::vector<std::string> qifLines(const std::string& text);
-std::string qifValue(const std::string& s);  // every break character replaced by a space
+// QIF text: one rule for both directions, so this app never sees different records than Quicken,
+// GnuCash or a spreadsheet would.
+//  - Lines end only at LF. CR LF and a lone CR are first normalized to LF (qifLines).
+//  - Inside a value, every character any reader could take for a line or record break or a
+//    terminator is a space (qifValue): every C0 control except tab (NUL, CR, LF, VT, FF, 0x1A EOF,
+//    ...), DEL, every C1 control U+0080-U+009F (NEL U+0085 among them), U+2028 and U+2029. A CR LF
+//    pair is one space. Bytes that are not well-formed UTF-8 are read as Windows-1252 (Quicken's
+//    encoding), so a raw 0x85 is "\u2026", never NEL, and the result is always well-formed UTF-8.
+// The exporter passes every value through qifValue and the whole output through qifLines; the
+// importer reads only qifLines, whose lines have been through qifValue. A value can therefore
+// never end a record, start a header or hide a control character.
+std::string qifValue(const std::string& s);
+std::vector<std::string> qifLines(const std::string& text);  // split at LF; each line through qifValue
 
 struct QifImportOptions {
     std::string defaultAccountName = "Imported";  // used if records appear before any !Account

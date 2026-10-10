@@ -29,9 +29,9 @@ const char* qifType(const Account& a) {
     }
 }
 
-// QIF lines cannot hold line breaks: every character any reader may take for one (the same set
-// the importer splits on, QifImport.h) becomes a space. Every value follows its field letter, so
-// a line can never start with '^' or '!' from a value either.
+// Every value written: no character any QIF reader could take for a line or record break or a
+// terminator (qifValue, the rule the importer reads by; QifImport.h). Every value follows its
+// field letter, so a line can never start with '^' or '!' from a value either.
 std::string oneLine(const std::string& s) { return qifValue(s); }
 
 // A category or account name inside an L / S field, where QIF gives '/' (class), '[' and ']'
@@ -192,12 +192,19 @@ QifExportResult exportQif(const Ledger& l) {
                 ++res.transactions;
             } else {
                 auto* p = l.account(primary[i]);
-                out += "L[" + oneLine(p ? relPath(*p) : std::string()) + "]\n";
+                out += "L[" + qifName(p ? relPath(*p) : std::string()) + "]\n";
                 ++res.mirrors;
             }
             out += "^\n";
         }
     }
+    // Defense in depth: the whole output once more through the importer's own rule. Every line
+    // ends at LF and holds nothing qifValue would change, so this is a no-op unless a field above
+    // was missed.
+    std::string checked;
+    checked.reserve(out.size());
+    for (auto& line : qifLines(out)) checked += line + "\n";
+    out = std::move(checked);
     return res;
 }
 

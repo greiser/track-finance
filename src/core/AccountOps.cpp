@@ -110,8 +110,9 @@ std::string validateAccountName(const Ledger& l, Id parentId, const std::string&
     if (name.find(':') != std::string::npos) return "A name can't contain a colon (:).";
     // QIF (export, and Quicken / GnuCash) gives these a meaning inside category and transfer fields
     if (name.find_first_of("[]/|") != std::string::npos) return "A name can't contain [ ] / or |.";
-    // a line break of any kind (the QIF definition) would split the name across lines or records
-    if (qifValue(name) != name) return "A name can't contain a line break.";
+    // a line break or control character of any kind (the QIF rule, QifImport.h) would split the
+    // name across lines or records in an export
+    if (qifValue(name) != name) return "A name can't contain a line break or control character.";
     if (name.size() > 120) return "That name is too long (120 characters at most).";
     auto ln = lower(name);
     for (auto& a : l.accounts()) {
