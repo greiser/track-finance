@@ -14,6 +14,7 @@
 namespace prefs {
 
 namespace {
+bool g_defaultsOnly = false;
 wxFileConfig& store() {
     static std::unique_ptr<wxFileConfig> cfg;
     if (!cfg) {
@@ -31,9 +32,12 @@ wxFileConfig& store() {
 }
 }  // namespace
 
-wxString Get(const wxString& key, const wxString& def) { return store().Read(key, def); }
+void UseDefaultsOnly() { g_defaultsOnly = true; }
+
+wxString Get(const wxString& key, const wxString& def) { return g_defaultsOnly ? def : store().Read(key, def); }
 
 void Set(const wxString& key, const wxString& value) {
+    if (g_defaultsOnly) return;
     store().Write(key, value);
     store().Flush();
 }

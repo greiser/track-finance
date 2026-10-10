@@ -13,6 +13,7 @@
 
 #include "Attach.h"
 #include "Cli.h"
+#include "Prefs.h"
 #include "MainFrame.h"
 #include "Screenshot.h"
 #include "Theme.h"
@@ -36,6 +37,7 @@ public:
         ctx_.dataDir = theme::u8(findDataDir(g_opts.dataDir));
         bool shot = !g_opts.shotView.empty();
         ctx_.screenshotMode = shot;
+        if (shot) prefs::UseDefaultsOnly();
         theme::setFocusRings(!shot);
         ctx_.today = shot ? tf::Date(20260930) : tf::Date::today();
         try {

@@ -9,6 +9,9 @@
 
 namespace prefs {
 
+// Screenshots: built-in defaults only, nothing read or written (shots must not depend on the machine).
+void UseDefaultsOnly();
+
 wxString Get(const wxString& key, const wxString& def = {});
 void Set(const wxString& key, const wxString& value);
 bool GetBool(const wxString& key, bool def);
