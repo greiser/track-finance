@@ -64,6 +64,7 @@ add_library(ledger_core STATIC
   src/core/Checks.cpp
   src/core/Sha256.cpp
   src/core/Attachments.cpp
+  src/core/ImageDecode.cpp
   src/core/Json.cpp
   src/core/Quotes.cpp
   src/core/Journal.cpp
@@ -152,6 +153,7 @@ add_executable(ledger_tests
   tests/test_views.cpp
   tests/test_link_safety.cpp
   tests/test_book_safety.cpp
+  tests/test_image_decode.cpp
 )
 target_link_libraries(ledger_tests PRIVATE ledger_core Catch2::Catch2WithMain)
 target_compile_definitions(ledger_tests PRIVATE TF_DATA_DIR="${CMAKE_SOURCE_DIR}/data" TF_TEST_DATA_DIR="${CMAKE_SOURCE_DIR}/tests/data")

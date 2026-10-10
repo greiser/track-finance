@@ -131,24 +131,9 @@ std::string baseName(const std::string& path);
 // is larger than maxBytes (checked before anything is read).
 std::optional<std::string> readFileBytes(const std::string& path, int64_t maxBytes = 0);
 
-// Image bytes from a book are untrusted: before any decoder sees them, the format is told by its
-// signature (never by trying every decoder) and the pixels a decoder would allocate are read from
-// the headers alone: every frame of a GIF or animated WebP counts. nullopt: not a format the app
-// previews, or headers that do not parse.
-enum class ImageFormat { Png, Jpeg, Gif, Bmp, Tiff, WebP };
-struct ImageProbe {
-    ImageFormat format = ImageFormat::Png;
-    int64_t width = 0, height = 0;  // the (first) image
-    int64_t pixels = 0;             // what decoding allocates, all frames together
-};
-std::optional<ImageProbe> probeImage(const std::string& bytes);
-// A preview decodes at most this many pixels (a 100-megapixel photo; a few KB of PNG can claim
-// gigabytes), and never a side longer than kMaxPreviewSide.
-constexpr int64_t kMaxPreviewPixels = 100'000'000;
-constexpr int64_t kMaxPreviewSide = 32768;
 // Largest file read to preview it (a linked file; an embedded one is already in memory).
+// (Decoding image previews: ImageDecode.h.)
 constexpr int64_t kMaxPreviewFileBytes = 200LL * 1024 * 1024;
-bool previewDecodeAllowed(const ImageProbe& p);
 bool writeFileBytes(const std::string& path, const std::string& bytes);
 
 // ---- reading ----

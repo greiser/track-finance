@@ -33,6 +33,7 @@
 #include <optional>
 
 #include "Forms.h"
+#include "ImageDecode.h"
 #include "PdfRender.h"
 #include "Theme.h"
 #include "Widgets.h"
@@ -137,26 +138,28 @@ void CleanTempCopies() {
 
 namespace {
 
-// Untrusted bytes (a book's attachment, a linked file): only the decoder the signature names,
-// never every handler wx has (TGA, PCX, IFF, ICO/ANI, XPM, ...), and only when the headers say
-// the pixels fit (a 1 MB PNG can claim 20000 x 20000 and gigabytes of memory).
-wxImage decodeImage(const std::string& bytes) {
-    if (bytes.empty()) return {};
-    auto probe = tf::probeImage(bytes);
-    if (!probe || !tf::previewDecodeAllowed(*probe)) return {};
-    wxBitmapType type = wxBITMAP_TYPE_INVALID;
-    switch (probe->format) {
-        case tf::ImageFormat::Png: type = wxBITMAP_TYPE_PNG; break;
-        case tf::ImageFormat::Jpeg: type = wxBITMAP_TYPE_JPEG; break;
-        case tf::ImageFormat::Gif: type = wxBITMAP_TYPE_GIF; break;
-        case tf::ImageFormat::Bmp: type = wxBITMAP_TYPE_BMP; break;
-        case tf::ImageFormat::Tiff: type = wxBITMAP_TYPE_TIFF; break;
-        case tf::ImageFormat::WebP: type = wxBITMAP_TYPE_WEBP; break;
+// Untrusted bytes (a book's attachment, a linked file, a PDF page render): decoded by the WIC
+// codec the content's signature names, only when that is the declared type, with the decoder's
+// own size and frame count checked first and frame 0 scaled while decoding (tf::decodePreviewImage).
+// wx's image handlers never see these bytes.
+wxImage decodeImage(const std::string& bytes, tf::ImageFormat declared) {
+    auto d = tf::decodePreviewImage(bytes, declared);
+    if (!d) return {};
+    wxImage img(d->width, d->height, false);
+    if (!img.IsOk()) return {};
+    img.SetAlpha();
+    unsigned char* rgb = img.GetData();
+    unsigned char* alpha = img.GetAlpha();
+    const size_t n = static_cast<size_t>(d->width) * d->height;
+    bool opaque = true;
+    for (size_t i = 0; i < n; ++i) {
+        rgb[i * 3] = d->rgba[i * 4];
+        rgb[i * 3 + 1] = d->rgba[i * 4 + 1];
+        rgb[i * 3 + 2] = d->rgba[i * 4 + 2];
+        alpha[i] = d->rgba[i * 4 + 3];
+        opaque = opaque && alpha[i] == 255;
     }
-    wxLogNull quiet;
-    wxMemoryInputStream in(bytes.data(), bytes.size());
-    wxImage img;
-    if (!img.LoadFile(in, type)) return {};
+    if (opaque) img.ClearAlpha();
     return img;
 }
 
@@ -252,11 +255,16 @@ Rendered Render(AppContext& ctx, const tf::Attachment& a, int page) {
     } else {
         bytes = tf::attachmentBytes(*ctx.ledger, a);
     }
-    if (kind == tf::PreviewKind::Image) out.img = decodeImage(bytes);
+    if (kind == tf::PreviewKind::Image) {
+        // the declared type: the resolved link's or the stored name's extension (previewKind
+        // already required a raster one)
+        auto declared = tf::imageFormatOfName(a.linked() ? tf::resolveLink(a.link).path : tf::safeTempFileName(a.name, a.origName));
+        if (declared) out.img = decodeImage(bytes, *declared);
+    }
     if (kind == tf::PreviewKind::Pdf && bytes.compare(0, 4, "%PDF") == 0) {
         auto p = pdfrender::render(bytes, 1400, page);
         out.pages = p.pageCount;
-        if (!p.png.empty()) out.img = decodeImage(p.png);
+        if (!p.png.empty()) out.img = decodeImage(p.png, tf::ImageFormat::Png);
     }
     renders().put(key, out);
     return out;

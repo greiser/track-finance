@@ -34,6 +34,12 @@ Page renderNow(const std::string& bytes, int widthPx, int index) {
     in.Seek(0);
     PdfDocument doc = PdfDocument::LoadFromStreamAsync(in).get();
     g_stage = "pages";
+    // the page count comes from the file too: a preview never pages through more than this
+    constexpr uint32_t kMaxPages = 10000;
+    if (doc.PageCount() > kMaxPages) {
+        out.error = "too many pages";
+        return out;
+    }
     out.pageCount = static_cast<int>(doc.PageCount());
     if (out.pageCount == 0) return out;
     if (index < 0 || index >= out.pageCount) index = 0;
