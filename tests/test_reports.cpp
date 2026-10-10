@@ -120,14 +120,26 @@ TEST_CASE("Income statement compare, columns by month and show-zero") {
     CHECK(te->cells[4].money == Money(q3 - q2));
     CHECK(std::abs(te->cells[5].pct - 100.0 * (q3 - q2) / q2) < 1e-9);
 
-    // last year: nothing to compare with -> "new"
+    // last year: nothing to compare with -> no compare columns, one line saying why
     s.compare = CompareMode::PreviousYear;
     auto ly = buildReport(l, s, kToday);
+    REQUIRE(ly.columns.size() == 3);  // category, Q3, % of income
     auto* lte = findRow(ly, "Total expenses");
     REQUIRE(lte);
-    CHECK(lte->cells[3].money.isZero());
-    CHECK(lte->cells[5].na);
-    CHECK(!ly.notes.empty());
+    CHECK(lte->cells[1].money == Money(q3));
+    REQUIRE(ly.notes.size() == 1);
+    CHECK(ly.notes[0].find("left out") != std::string::npos);
+    CHECK(ly.subtitle.rfind("Nothing to compare", 0) == 0);
+    CHECK(ly.kpis[0].sub.find("new") == std::string::npos);
+
+    // a balance sheet compared with a date before the book starts: no compare column either
+    auto bs = custom(ReportKind::BalanceSheet, 20260930, 20260930);
+    bs.compare = CompareMode::CustomDate;
+    bs.compareDate = Date(20200101);
+    auto bt = buildReport(l, bs, kToday);
+    CHECK(bt.balanced);
+    CHECK(bt.subtitle.rfind("Nothing to compare", 0) == 0);
+    for (auto& c : bt.columns) CHECK(c.title != "Change");
 
     // one column per month: the months add up to the total column
     auto m = custom(ReportKind::IncomeStatement, 20260101, 20260930);

@@ -639,6 +639,19 @@ void buildIncomeStatement(Builder& b) {
         spans.push_back({b.from, b.to, shortPeriod(b.from, b.to)});
     }
     auto cmp = multi ? std::nullopt : comparePeriod(b.s, b.from, b.to);
+    if (cmp) {
+        // a comparison period with no income or expense at all would only fill the columns with
+        // 0.00 and "new": say so in one line instead and leave the columns out
+        bool empty = true;
+        for (auto& [id, m] : b.l.activity(cmp->first, cmp->second))
+            if (auto* a = b.l.account(id); a && (a->type == AccountType::Income || a->type == AccountType::Expense) && !m.isZero()) empty = false;
+        if (empty) {
+            std::string p = shortPeriod(cmp->first, cmp->second);
+            b.t.subtitle = "Nothing to compare: no income or expenses in " + p;
+            b.t.notes.push_back("The comparison columns are left out: there are no income or expense transactions in " + p + ".");
+            cmp.reset();
+        }
+    }
     b.col("Category", CellKind::Text, 24, true);
     std::vector<TreeCol> cols;
     for (auto& sp : spans) {
@@ -751,12 +764,6 @@ void buildIncomeStatement(Builder& b) {
     if (!inc[mainIdx].isZero())
         std::snprintf(rate, sizeof rate, "%.1f%% of income saved", 100.0 * static_cast<double>(net[mainIdx].cents) / static_cast<double>(inc[mainIdx].cents));
     b.kpi("Net income", net[mainIdx], rate, net[mainIdx].cents >= 0 ? 1 : -1, nr.cells[mainCol].drill);
-    if (cmp) {
-        bool empty = true;
-        for (auto& [id, m] : cols[cmpIdx].own)
-            if (auto* a = b.l.account(id); a && (a->type == AccountType::Income || a->type == AccountType::Expense) && !m.isZero()) empty = false;
-        if (empty) b.t.notes.push_back("There are no income or expense transactions in " + shortPeriod(cmp->first, cmp->second) + ", so every change is new.");
-    }
 }
 
 // ---------------------------------------------------------------- balance sheet
@@ -764,6 +771,17 @@ void buildIncomeStatement(Builder& b) {
 void buildBalanceSheet(Builder& b) {
     Date asOf = b.to;
     auto cmp = comparePeriod(b.s, b.from, b.to);
+    if (cmp) {
+        // nothing in the book yet on the compare date: one line instead of a column of zeros
+        bool empty = true;
+        for (auto& [id, m] : valuedBalances(b.l, cmp->second))
+            if (!m.isZero()) empty = false;
+        if (empty) {
+            b.t.subtitle = "Nothing to compare: no balances on " + mdy(cmp->second);
+            b.t.notes.push_back("The comparison column is left out: no account had a balance on " + mdy(cmp->second) + ".");
+            cmp.reset();
+        }
+    }
     std::vector<Date> dates{asOf};
     if (cmp) dates.push_back(cmp->second);
     b.col("Account", CellKind::Text, 26, true);

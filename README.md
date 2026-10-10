@@ -256,7 +256,7 @@ track-finance.exe --update-prices --db <file>
 | `schedule_due`      | The due panel: 3 overdue (Amazon Prime 3 days late, the car loan 286.66 principal + 100.00 interest, the dental cleaning with its estimated amount being changed to 135.00), rent due tomorrow, the 09/30 paycheck entered automatically, and the balances after them | |
 | `register_scheduled`| Checking with the next 30 days of scheduled transactions as faded rows above the register (overdue in red), each with its projected balance | |
 | `reports_home`      | Reports home: net income, spending, net worth and September's budget tiles; 16 reports in 5 groups with live figures and mini charts; three saved reports (added in memory: "Food by month", "Q3 vs Q2 income statement", "Checking cash flow"), the first selected with Open / Rename / Duplicate / Delete | `select=<name>` |
-| `report_pnl`        | Income statement Jan 1 - Sep 30, 2026 compared with Jan - Sep 2025: income 93,966.36, expenses 69,365.13, net income 24,601.23 (26.2% saved), % of income, $ and % change, the options panel | |
+| `report_pnl`        | Income statement Jan 1 - Sep 30, 2026 compared with Jan - Sep 2025, which has no data, so the compare columns are left out with a one-line note: income 93,966.36, expenses 69,365.13, net income 24,601.23 (26.2% saved), % of income, the options panel | |
 | `report_custom`     | Transaction report with the options filled in: Dining Out + Groceries, year to date, grouped by month with subtotals; total 8,480.07 in 146 transactions, a bar per month (Jan 961.81 ... Sep 1,179.40) | |
 | `report_<kind>`     | any standard report with its standard options, e.g. `report_balance_sheet`, `report_cash_flow`, `report_budget_vs_actual`, `report_portfolio`, `report_capital_gains`, `report_account_summary`, `report_average_balance`, `report_trial_balance`, `report_general_journal`, `report_income_expense_chart`, `report_expense_donut`, `report_net_worth_chart`, `report_transactions`, `report_income_statement` | |
 | `report_drill`      | `report_pnl` with the Groceries figure's 80 transactions open (they add up to 6,067.97) | |
@@ -384,7 +384,8 @@ export / print can reuse them:
 * **Options** (left panel, applied as you change them): period presets (this / last month, this / last quarter, year to
   date, this / last year, last 12 months, all dates) or custom dates; an as-of date for the balance sheet, portfolio and
   trial balance; compare (previous period / same period last year; for the balance sheet the month before, a year
-  earlier or any date) with $ and % change; one column per month or quarter; account levels; rows with zero; accounts,
+  earlier or any date) with $ and % change (when the compared period has no income or expenses, or the compared
+  date no balances, the columns are left out and one line says so); one column per month or quarter; account levels; rows with zero; accounts,
   categories (a parent includes its children; type to find, Enter ticks), payees, amount range, text, cleared status;
   group by category / account / payee / month / week with subtotals; sort; running total; splits; which budget.
 * **Figures**: tabular, right-aligned, true minus signs; gains and under-budget green, losses and overspending red;
@@ -407,7 +408,7 @@ export / print can reuse them:
 |---|---|---|---|
 | Profit & loss for the year to date | sidebar Reports, Income statement: **2 clicks** (or Reports > Income Statement) | 3 | no P&L (custom report: 9) |
 | ... for Jan - Sep 2026 | + type the two dates: **2 clicks + 2 fields** | + Options dialog | - |
-| Transaction report for Dining Out + Groceries by month | Reports, Transaction report, tick 2 categories, Group by > Month: **6 clicks** (or type "din" Enter, "groc" Enter) | 18 | 9 |
+| Transaction report for Dining Out + Groceries by month | Reports, Transaction report, click the category filter, type "din" Enter, "groc" Enter, Group by > Month: **9** (ticking the two boxes instead also needs the list scrolled: both are below the fold) | 18 | 9 |
 | Save it as "Food by month" | Ctrl+S (or Save report...), type the name, Enter: **1 click + 1 field + Enter** | 3-4 | 2 clicks + name |
 | Open it again | Reports home, double-click it (or Reports menu > Food by month): **2** | 2 | 1 (dashboard card) |
 | Rename / delete it, undo | select, F2 + name + Enter / Delete; Ctrl+Z | 2-3, no undo | 2-3, no undo |
