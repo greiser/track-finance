@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <set>
+#include <stdexcept>
 
 #include "Pdf.h"
 
@@ -196,6 +197,12 @@ std::string amountInWords(Money m) {
 
 std::string checkFigures(Money m) { return "**" + m.abs().format(); }
 
+std::string checkAmountProblem(Money amount) {
+    if (amount.cents <= 0) return "A check must be for more than $0.00.";
+    if (amount.cents > kMaxCheckCents) return "A check can be for $" + Money(kMaxCheckCents).format() + " at most.";
+    return {};
+}
+
 bool isToPrint(const std::string& num) {
     std::string t = trimmed(num);
     if (t.size() != 5) return false;
@@ -372,6 +379,8 @@ void drawAlignmentPage(Canvas& c, const CheckSettings& s, const CheckDraw& how) 
 }
 
 std::string checksPdf(const std::vector<CheckItem>& items, int firstNumber, const CheckSettings& s, const CheckDraw& how) {
+    for (auto& it : items)
+        if (auto why = checkAmountProblem(it.amount); !why.empty()) throw std::invalid_argument("Check to " + it.payee + ": " + why);
     PdfDocument pdf("Checks", how.bookName);
     auto pages = checkPages(static_cast<int>(items.size()), s);
     CheckDraw paper = how;

@@ -55,6 +55,9 @@ uint32_t nextCp(std::string_view s, size_t& i) {
 }
 
 unsigned char winAnsi(uint32_t cp) {
+    // control characters (tab, CR, LF, backspace, ...) print as a space: on a printer DC they could
+    // move the pen and overprint a check; the PDF writer does the same (Pdf.cpp literal)
+    if (cp < 0x20 || cp == 0x7F) return ' ';
     if (cp < 0x80) return static_cast<unsigned char>(cp);
     if (cp >= 0xA0 && cp <= 0xFF) return static_cast<unsigned char>(cp);
     switch (cp) {

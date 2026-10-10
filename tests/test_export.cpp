@@ -783,3 +783,97 @@ TEST_CASE("QIF round trip: payee x U+2028 ^ CR LF !Type:Bank is one record") {
     REQUIRE(food);
     CHECK(back.balance(food->id).cents == 500);
 }
+
+TEST_CASE("CSV: formula text neutralized after spaces and tabs, in the clipboard copy too; numbers, dates and IDs untouched") {
+    CHECK(csvSafeText("\nx") == "'\nx");
+    CHECK(csvSafeText(" \t=1") == "' \t=1");
+    CHECK(csvSafeText("   -x") == "'   -x");
+    CHECK(csvSafeText("a=1") == "a=1");
+    CHECK(csvSafeText("-") == "'-");
+    Ledger l(":memory:");
+    Id chk = l.ensureAccount("Assets:Checking", AccountType::Asset);
+    Id cat = l.ensureAccount("Expenses:Food", AccountType::Expense);
+    Transaction t;
+    t.date = Date(20260105);
+    t.num = "+1";
+    t.payee = "=HYPERLINK(\"x\")";
+    t.memo = "  @m";
+    t.splits = {{0, 0, chk, Money(-1234)}, {0, 0, cat, Money(1234)}};
+    l.addTransaction(t);
+    // the clipboard copy: the same document as tab-separated text, no BOM
+    CsvOptions clip;
+    clip.delimiter = '\t';
+    clip.bom = false;
+    for (bool rawNumbers : {false, true}) {
+        INFO(rawNumbers);
+        clip.rawNumbers = rawNumbers;
+        auto tsv = toCsv(docFromRegister(l, chk), clip);
+        CHECK(tsv.find("\t\"'=HYPERLINK(\"\"x\"\")\"") != std::string::npos);
+        CHECK(tsv.find("'+1") != std::string::npos);
+        CHECK(tsv.find("'  @m") != std::string::npos);
+        CHECK(tsv.find("-12.34") != std::string::npos);
+        CHECK(tsv.find("'-12.34") == std::string::npos);
+        CHECK(tsv.find(rawNumbers ? "2026-01-05" : "01/05/2026") != std::string::npos);
+        CHECK(tsv.find("'2026") == std::string::npos);
+        CHECK(tsv.find("'01/05") == std::string::npos);
+    }
+    // every split: the transaction ID column is a number, never prefixed
+    auto csv = bookSplitsCsv(l, CsvOptions{});
+    CHECK(csv.find(",'+1,") != std::string::npos);
+    CHECK(csv.find("," + std::to_string(l.transactions().front().id) + ",") != std::string::npos);
+    CHECK(csv.find(",-12.34,") != std::string::npos);
+}
+
+TEST_CASE("Tax summary copy: a category label is one quoted, neutralized cell") {
+    // what CategoryDialogs' Copy does with each label
+    auto cell = [](const std::string& label) { return csvField(csvSafeText(label), '\t'); };
+    CHECK(cell("Expenses:Food") == "Expenses:Food");
+    CHECK(cell("=1+1") == "'=1+1");
+    CHECK(cell("-cmd\tforged") == "\"'-cmd\tforged\"");
+    CHECK(cell("a\nForm\tLine") == "\"a\nForm\tLine\"");
+    CHECK(cell("@x\r\n=y") == "\"'@x\r\n=y\"");
+}
+
+TEST_CASE("Checks: amounts over the maximum are refused before printing") {
+    CHECK(checkAmountProblem(Money(1)).empty());
+    CHECK(checkAmountProblem(Money(kMaxCheckCents)).empty());
+    CHECK_FALSE(checkAmountProblem(Money(kMaxCheckCents + 1)).empty());
+    CHECK_FALSE(checkAmountProblem(Money(INT64_MAX)).empty());
+    CHECK_FALSE(checkAmountProblem(Money(INT64_MIN)).empty());
+    CHECK_FALSE(checkAmountProblem(Money(0)).empty());
+    CHECK(amountInWords(Money(kMaxCheckCents)) == "One billion and 00/100");
+    CheckItem it;
+    it.payee = "Big";
+    it.amount = Money(kMaxCheckCents + 1);
+    CHECK_THROWS(checksPdf({it}, 1001, CheckSettings{}, CheckDraw{}));
+    it.amount = Money(12345);
+    CHECK(checksPdf({it}, 1001, CheckSettings{}, CheckDraw{}).rfind("%PDF", 0) == 0);
+    // abs never overflows
+    CHECK(Money(INT64_MIN).abs().cents == INT64_MAX);
+    CHECK(Money(-5).abs().cents == 5);
+    CHECK(checkFigures(Money(INT64_MIN)).find('-') == std::string::npos);
+}
+
+TEST_CASE("Printing: control characters print as spaces, as in the PDF") {
+    CHECK(toWinAnsi("a\tb\rc\nd\x08" "e\x1B" "f\x7F" "g") == "a b c d e f g");
+    CHECK(toWinAnsi(std::string("x\0y", 3)) == "x y");
+    CHECK(toWinAnsi("Caf\xC3\xA9 \xE2\x80\x94 1") == "Caf\xE9 \x97 1");
+    CHECK(toWinAnsi("\xC2\x85") == "?");  // NEL: not a WinAnsi character
+    for (unsigned char b : toWinAnsi("pay\r\x0B\x0C\x1A to"))
+        CHECK((b >= 0x20 && b != 0x7F));
+    // widths count them as spaces too: the layout and the drawing agree
+    CHECK(textWidth("a\tb", Face::Regular, 10) == textWidth("a b", Face::Regular, 10));
+}
+
+TEST_CASE("Export file names: every reserved device name, with any extension") {
+    for (const char* n : {"CON", "prn", "Aux", "NUL", "com1", "COM9", "lpt1", "LPT9", "con.csv", "nul.tar.gz", "Com1 .pdf", "conin$", "CONOUT$.txt",
+                          "com\xC2\xB9", "LPT\xC2\xB3.csv"}) {
+        INFO(n);
+        auto stem = safeFileStem(n);
+        CHECK(stem.front() == '_');
+    }
+    for (const char* n : {"Console", "com10", "lpt", "nullable", "com1 transactions", "auxiliary.csv"}) {
+        INFO(n);
+        CHECK(safeFileStem(n).front() != '_');
+    }
+}

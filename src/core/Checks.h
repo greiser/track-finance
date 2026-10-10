@@ -20,6 +20,12 @@ std::string amountInWords(Money m);
 // "**1,234.56"
 std::string checkFigures(Money m);
 
+// The largest check the app prints: $1,000,000,000.00. A larger amount is a typo or a crafted
+// book; it is refused before anything is printed (the dialog's Validate, and checksPdf).
+constexpr int64_t kMaxCheckCents = 100000000000LL;
+// Why a check cannot be printed for this amount ("" when it can): zero, negative or over the maximum.
+std::string checkAmountProblem(Money amount);
+
 // A number that marks a transaction to be printed ("Print", any case, surrounding spaces ignored).
 bool isToPrint(const std::string& num);
 constexpr const char* kToPrint = "Print";

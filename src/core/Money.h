@@ -21,7 +21,8 @@ struct Money {
 
     constexpr bool isZero() const { return cents == 0; }
     constexpr bool isNegative() const { return cents < 0; }
-    constexpr Money abs() const { return Money(cents < 0 ? -cents : cents); }
+    // INT64_MIN has no positive: saturates to INT64_MAX instead of overflowing (a crafted book can hold it)
+    constexpr Money abs() const { return Money(cents >= 0 ? cents : cents == INT64_MIN ? INT64_MAX : -cents); }
 
     constexpr Money operator-() const { return Money(-cents); }
     constexpr Money operator+(Money o) const { return Money(cents + o.cents); }

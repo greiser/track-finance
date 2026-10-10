@@ -163,6 +163,10 @@ std::string safeFileStem(std::string s) {
     bool device = false;
     for (auto* d : kDevices) device = device || stem == d;
     if (stem.size() == 4 && (stem.rfind("com", 0) == 0 || stem.rfind("lpt", 0) == 0) && std::isdigit(static_cast<unsigned char>(stem[3]))) device = true;
+    // Windows also reserves COM / LPT followed by a superscript 1, 2 or 3
+    if (stem.size() == 5 && (stem.rfind("com", 0) == 0 || stem.rfind("lpt", 0) == 0) &&
+        (stem.substr(3) == "\xC2\xB9" || stem.substr(3) == "\xC2\xB2" || stem.substr(3) == "\xC2\xB3"))
+        device = true;
     if (device) collapsed = "_" + collapsed;
     return collapsed.empty() ? "export" : collapsed;
 }

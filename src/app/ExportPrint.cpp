@@ -2055,6 +2055,15 @@ private:
             status_->SetLabel("Tick at least one check.");
             return false;
         }
+        for (auto& it : sel)
+            if (auto why = tf::checkAmountProblem(it.amount); !why.empty()) {
+                // never print words or figures for an impossible amount (a typo or a crafted book)
+                status_->SetLabel(theme::u8("Check to " + (it.payee.empty() ? std::string("(no payee)") : it.payee) + " for " + it.amount.format() + ": " + why +
+                                            " Untick it, or fix the amount in the register."));
+                status_->Wrap(460);
+                Body()->Layout();
+                return false;
+            }
         if (first == 0) {
             status_->SetLabel("Enter the number printed on the first check.");
             Body()->SetError(first_, true);
