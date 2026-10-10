@@ -87,7 +87,7 @@ void refusedOrBounded(const std::string& bytes, ImageFormat declared, bool mustR
     if (d) {
         CHECK(d->width <= 4096);
         CHECK(d->height <= 4096);
-        CHECK(d->srcWidth * d->srcHeight <= 100'000'000);
+        CHECK(d->srcWidth * d->srcHeight <= 64'000'000);
         CHECK(d->rgba.size() == size_t(d->width) * d->height * 4);
     }
     CHECK(peakCommit() - before < 256u * 1024 * 1024);
@@ -177,7 +177,7 @@ TEST_CASE("Image decode: JPEG frame headers that disagree stay bounded") {
     std::string huge = jpg;
     huge.replace(sof + 5, 4, std::string("\x75\x30\x75\x30", 4));
     std::string fakeSof = std::string("\xFF\xC0\x00\x11\x08\x00\x10\x00\x10\x03", 10);
-    std::string app = std::string("\xFF\xE1", 2) + std::string{char(0xEA), char(0x62)} + fakeSof + std::string(60000 - fakeSof.size(), 'A');
+    std::string app = std::string("\xFF\xE1\xEA\x62", 4) + fakeSof + std::string(60000 - fakeSof.size(), 'A');
     std::string afterApp = huge.substr(0, 2) + app + huge.substr(2);
     refusedOrBounded(afterApp, ImageFormat::Jpeg, true);
     // two frame headers: the second claims 30000 x 30000
@@ -259,4 +259,38 @@ TEST_CASE("Image decode: the sample receipts still decode") {
         ++n;
     }
     CHECK(n > 0);
+}
+
+TEST_CASE("Image decode: every bound is applied before work that scales with the file") {
+    // a caller cannot raise the limits: an absurd preview size is clamped, so the buffer stays small
+    auto wide = encode(GUID_ContainerFormatPng, 9000, 10);
+    ImageLimits big;
+    big.maxOutSide = 1 << 30;
+    big.maxPixels = INT64_MAX;
+    big.maxSide = INT64_MAX;
+    big.maxFrames = UINT32_MAX;
+    big.maxBytes = SIZE_MAX;
+    auto d = decodePreviewImage(wide, ImageFormat::Png, big);
+    REQUIRE(d);
+    CHECK(d->width == 8192);
+    CHECK(d->rgba.size() == size_t(8192) * d->height * 4);
+    // the decoder's own size counts against the (clamped) pixel cap
+    std::string why;
+    CHECK_FALSE(decodePreviewImage(withPngSize(encode(GUID_ContainerFormatPng, 16, 16), 20000, 20000), ImageFormat::Png, big, &why));
+    CHECK(why == "too large");
+    // the byte count is checked before any stream is made over the bytes
+    ImageLimits few;
+    few.maxBytes = 100;
+    CHECK_FALSE(decodePreviewImage(encode(GUID_ContainerFormatPng, 64, 64), ImageFormat::Png, few, &why));
+    CHECK(why == "size");
+    // lowering works
+    ImageLimits tiny;
+    tiny.maxPixels = 100;
+    CHECK_FALSE(decodePreviewImage(encode(GUID_ContainerFormatPng, 11, 10), ImageFormat::Png, tiny, &why));
+    tiny.maxOutSide = 3;
+    tiny.maxPixels = 1000;
+    d = decodePreviewImage(encode(GUID_ContainerFormatPng, 30, 15), ImageFormat::Png, tiny);
+    REQUIRE(d);
+    CHECK(d->width == 3);
+    CHECK(d->rgba.size() == size_t(3) * d->height * 4);
 }

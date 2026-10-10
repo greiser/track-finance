@@ -77,7 +77,18 @@ std::optional<DecodedImage> decodePreviewImage(const std::string& bytes, ImageFo
         fail(why, s);
         return std::nullopt;
     };
-    if (bytes.empty() || bytes.size() > lim.maxBytes || bytes.size() > 0xFFFFFFFFu) return bad("size");
+    // Every bound is fixed here, before anything that scales with the file: the limits themselves
+    // are clamped (a caller cannot ask for a larger preview than kMaxOutSide), the byte count is
+    // checked before a stream is made over the bytes (no copy is made), the decoder's own frame
+    // count and frame size are checked before any pixel work, and the only buffer allocated is
+    // the preview, sized from the clamped output size with overflow-checked 64-bit math.
+    constexpr int64_t kMaxOutSide = 8192;
+    const int64_t maxOut = std::clamp<int64_t>(lim.maxOutSide, 1, kMaxOutSide);
+    const int64_t maxSide = std::clamp<int64_t>(lim.maxSide, 1, 65535);
+    const int64_t maxPixels = std::clamp<int64_t>(lim.maxPixels, 1, ImageLimits{}.maxPixels);
+    const uint32_t maxFrames = std::clamp<uint32_t>(lim.maxFrames, 1, ImageLimits{}.maxFrames);
+    const size_t maxBytes = std::min<size_t>(lim.maxBytes, ImageLimits{}.maxBytes);
+    if (bytes.empty() || bytes.size() > maxBytes) return bad("size");
     auto actual = imageFormatOf(bytes);
     if (!actual) return bad("not an image format that is previewed");
     if (*actual != declared) return bad("the contents are not the type the name declares");
@@ -106,19 +117,22 @@ std::optional<DecodedImage> decodePreviewImage(const std::string& bytes, ImageFo
     if (FAILED(dec->GetContainerFormat(&got)) || got != *container) return bad("decoder mismatch");
     UINT frames = 0;
     if (FAILED(dec->GetFrameCount(&frames)) || frames == 0) return bad("no image");
-    if (frames > lim.maxFrames) return bad("too many frames");
+    if (frames > maxFrames) return bad("too many frames");
     Com<IWICBitmapFrameDecode> frame;
     if (FAILED(dec->GetFrame(0, frame.put()))) return bad("frame");
     UINT w = 0, h = 0;
     if (FAILED(frame->GetSize(&w, &h)) || w == 0 || h == 0) return bad("size");
     // the decoder's own idea of the size, checked before any pixel is decoded
-    if (w > lim.maxSide || h > lim.maxSide || static_cast<int64_t>(w) * h > lim.maxPixels) return bad("too large");
+    if (w > maxSide || h > maxSide || static_cast<int64_t>(w) * h > maxPixels) return bad("too large");
     out.srcWidth = w;
     out.srcHeight = h;
     out.frames = frames;
-    double s = std::min(1.0, static_cast<double>(lim.maxOutSide) / std::max(w, h));
-    UINT ow = std::max<UINT>(1, static_cast<UINT>(std::lround(w * s)));
-    UINT oh = std::max<UINT>(1, static_cast<UINT>(std::lround(h * s)));
+    // the output size: from the clamped preview size, never larger than maxOut a side
+    double s = std::min(1.0, static_cast<double>(maxOut) / std::max(w, h));
+    UINT ow = static_cast<UINT>(std::clamp<int64_t>(std::llround(w * s), 1, maxOut));
+    UINT oh = static_cast<UINT>(std::clamp<int64_t>(std::llround(h * s), 1, maxOut));
+    const uint64_t stride = uint64_t(ow) * 4, total = stride * oh;  // <= 8192 * 4 * 8192: no overflow
+    if (total > uint64_t(kMaxOutSide) * kMaxOutSide * 4 || total > 0xFFFFFFFFu) return bad("too large");
     IWICBitmapSource* src = frame.p;
     Com<IWICBitmapScaler> scaler;
     if (ow != w || oh != h) {
@@ -132,8 +146,8 @@ std::optional<DecodedImage> decodePreviewImage(const std::string& bytes, ImageFo
         return bad("convert");
     out.width = static_cast<int>(ow);
     out.height = static_cast<int>(oh);
-    out.rgba.resize(static_cast<size_t>(ow) * oh * 4);
-    if (FAILED(conv->CopyPixels(nullptr, ow * 4, static_cast<UINT>(out.rgba.size()), out.rgba.data()))) return bad("decode");
+    out.rgba.resize(static_cast<size_t>(total));
+    if (FAILED(conv->CopyPixels(nullptr, static_cast<UINT>(stride), static_cast<UINT>(total), out.rgba.data()))) return bad("decode");
     return out;
 }
 

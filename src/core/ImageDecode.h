@@ -22,7 +22,8 @@ std::optional<ImageFormat> imageFormatOf(const std::string& bytes);
 std::optional<ImageFormat> imageFormatOfName(const std::string& name);
 
 struct ImageLimits {
-    int64_t maxPixels = 100'000'000;  // frame 0 as stored (a 100-megapixel photo)
+    // Callers may only lower these (larger values are clamped to the defaults; the preview to 8192).
+    int64_t maxPixels = 64'000'000;   // frame 0 as stored (a 64-megapixel photo; ~256 MB inside WIC)
     int64_t maxSide = 32768;
     uint32_t maxFrames = 4096;        // GIF / TIFF / WebP images in the file
     int maxOutSide = 4096;            // the decoded preview: never larger than this a side

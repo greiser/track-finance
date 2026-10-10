@@ -140,6 +140,9 @@ bool writeFileBytes(const std::string& path, const std::string& bytes);
 std::vector<Attachment> attachmentsFor(const Ledger& l, Id txnId);  // in position order
 std::optional<Attachment> attachment(const Ledger& l, Id id);
 std::string attachmentBytes(const Ledger& l, const Attachment& a);    // embedded contents ("" for a link)
+// How many bytes the embedded contents really are (the stored blob, not the size column): checked
+// before the contents are read to preview them.
+int64_t attachmentBlobSize(const Ledger& l, const Attachment& a);
 AttachmentRecord captureAttachment(const Ledger& l, Id id);
 std::vector<AttachmentRecord> captureAttachmentsFor(const Ledger& l, Id txnId);
 // Count per transaction (only transactions that have attachments).

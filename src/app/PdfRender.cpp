@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <stdexcept>
 #include <thread>
 
 #include <winrt/base.h>
@@ -63,6 +64,7 @@ Page renderNow(const std::string& bytes, int widthPx, int index) {
     opts.DestinationHeight(static_cast<uint32_t>(std::max(1.0, h + 0.5)));
     page.RenderToStreamAsync(png, opts).get();
     g_stage = "read";
+    if (png.Size() > 256u * 1024 * 1024) throw std::runtime_error("render too large");
     auto n = static_cast<uint32_t>(png.Size());
     png.Seek(0);
     DataReader r(png);
@@ -76,6 +78,13 @@ Page renderNow(const std::string& bytes, int widthPx, int index) {
 Page render(const std::string& bytes, int widthPx, int index) {
     Page result;
     if (bytes.size() < 5 || bytes.compare(0, 4, "%PDF") != 0) return result;
+    // bounds before any work: the file's size (it is copied into a WinRT stream) and the
+    // requested width (the height follows from the page box and is capped in renderNow)
+    if (bytes.size() > 200u * 1024 * 1024) {
+        result.error = "too large";
+        return result;
+    }
+    widthPx = std::clamp(widthPx, 1, 8192);
     std::thread t([&] {
         try {
             winrt::init_apartment(winrt::apartment_type::multi_threaded);

@@ -258,6 +258,11 @@ Rendered Render(AppContext& ctx, const tf::Attachment& a, int page) {
         if (!b) return out;  // broken links are not cached: they may come back
         bytes = std::move(*b);
     } else {
+        // the stored size is checked before the contents are read into memory
+        if (tf::attachmentBlobSize(*ctx.ledger, a) > tf::kMaxPreviewFileBytes) {
+            renders().put(key, out);
+            return out;
+        }
         bytes = tf::attachmentBytes(*ctx.ledger, a);
     }
     if (kind == tf::PreviewKind::Image) {

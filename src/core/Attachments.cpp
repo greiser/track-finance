@@ -595,6 +595,13 @@ std::string attachmentBytes(const Ledger& l, const Attachment& a) {
     return st.step() ? st.blob(0) : std::string();
 }
 
+int64_t attachmentBlobSize(const Ledger& l, const Attachment& a) {
+    if (a.linked()) return 0;
+    auto st = l.db().prepare("SELECT length(data) FROM attachment_blobs WHERE id=?");
+    st.bind(1, a.blobId);
+    return st.step() ? st.i64(0) : 0;
+}
+
 AttachmentRecord captureAttachment(const Ledger& l, Id id) {
     AttachmentRecord r;
     if (auto a = attachment(l, id)) {

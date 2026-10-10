@@ -478,3 +478,16 @@ TEST_CASE("Risky file names and safe temp names") {
     CHECK(safeTempFileName("", "") == "attachment");
     CHECK(safeTempFileName("...", "") == "attachment");
 }
+
+TEST_CASE("Attachments: the real stored size is known before the contents are read") {
+    Ledger l(":memory:");
+    Id t = simpleTxn(l, "Shop", 20260105, 1000);
+    auto r = newEmbedded(t, "big.png", std::string(5000, 'x'), Date(20260105));
+    Id id = writeAttachment(l, r);
+    // a crafted book's size column says 10 bytes; the blob is what counts
+    l.db().exec("UPDATE attachments SET size=10");
+    auto a = attachment(l, id);
+    REQUIRE(a);
+    CHECK(a->size == 10);
+    CHECK(attachmentBlobSize(l, *a) == 5000);
+}
