@@ -465,6 +465,31 @@ void ModalCard::Refit() {
     Layout();
 }
 
+void ModalCard::GrowToFit() {
+    if (!GetSizer()) return;
+    panel_->Layout();
+    wxSize best = GetSizer()->GetMinSize();
+    wxSize cur = GetSize();
+    if (best.y <= cur.y && best.x <= cur.x) return;
+    wxSize ns(std::max(best.x, cur.x), std::max(best.y, cur.y));
+    SetMinSize(wxDefaultSize);
+    SetMaxSize(wxDefaultSize);
+    SetSize(ns);
+    if (IsShown() && GetParent()) {
+        // keep the card inside the main window's client area
+        HWND h = static_cast<HWND>(GetParent()->GetHWND());
+        RECT rc;
+        ::GetClientRect(h, &rc);
+        POINT o{0, 0};
+        ::ClientToScreen(h, &o);
+        int top = static_cast<int>(o.y) + 8, bottom = static_cast<int>(o.y) + (rc.bottom - rc.top) - 8;
+        wxPoint p = GetPosition();
+        if (p.y + ns.y > bottom) SetPosition(wxPoint(p.x, std::max(top, bottom - ns.y)));
+    }
+    Layout();
+    Refresh();
+}
+
 void ModalCard::Finish() {
     Refit();
     wxWindow* top = GetParent();

@@ -1,5 +1,7 @@
 #include "MainFrame.h"
 
+#include <wx/msw/wrapwin.h>
+#include <wx/eventfilter.h>
 #include <wx/filedlg.h>
 #include <wx/filefn.h>
 #include <wx/log.h>
@@ -463,13 +465,13 @@ void MainFrame::BuildMenu() {
         if (!ctx_.cmds->canUndo()) return;
         wxString lbl = theme::u8(ctx_.cmds->undoLabel());
         ctx_.cmds->undo();
-        SetStatusText(wxString::Format(L"Undid “%s”.  Ctrl+Y redoes it.", lbl), 0);
+        SetStatusText(wxString::Format(L"Undid â€œ%sâ€.  Ctrl+Y redoes it.", lbl), 0);
     }, wxID_UNDO);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) {
         if (!ctx_.cmds->canRedo()) return;
         wxString lbl = theme::u8(ctx_.cmds->redoLabel());
         ctx_.cmds->redo();
-        SetStatusText(wxString::Format(L"Redid “%s”.  Ctrl+Z undoes it.", lbl), 0);
+        SetStatusText(wxString::Format(L"Redid â€œ%sâ€.  Ctrl+Z undoes it.", lbl), 0);
     }, wxID_REDO);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) {
         e.Enable(ctx_.cmds->canUndo());
@@ -793,8 +795,30 @@ void MainFrame::UpdateTitle() {
 }
 
 void MainFrame::RunSchedulesOnOpen() {
-    CallAfter([this] {
-        schedui::RunOnOpen(this, ctx_);
+    // Keys or clicks that arrive before the deferred call runs mean the user is already busy: the
+    // due panel then stays closed (the status bar and the Bills & income badge say what is due)
+    // instead of grabbing the keyboard mid-typing.
+    struct InputWatch : wxEventFilter {
+        bool seen = false;
+        int FilterEvent(wxEvent& e) override {
+            auto t = e.GetEventType();
+            if (t == wxEVT_KEY_DOWN || t == wxEVT_CHAR_HOOK || t == wxEVT_LEFT_DOWN || t == wxEVT_RIGHT_DOWN || t == wxEVT_MOUSEWHEEL) seen = true;
+            return Event_Skip;
+        }
+    };
+    auto watch = std::make_shared<InputWatch>();
+    wxEvtHandler::AddFilter(watch.get());
+    CallAfter([this, watch] {
+        // asked right before the panel would open, after the auto entries ran: input already
+        // dispatched, or still waiting in the queue (typed while the book was being read)
+        auto busy = [this, watch] {
+            MSG m;
+            bool queued = ::PeekMessage(&m, nullptr, WM_KEYFIRST, WM_KEYLAST, PM_NOREMOVE) ||
+                          ::PeekMessage(&m, nullptr, WM_LBUTTONDOWN, WM_MBUTTONDBLCLK, PM_NOREMOVE);
+            return watch->seen || queued || ::GetForegroundWindow() != static_cast<HWND>(GetHWND());
+        };
+        schedui::RunOnOpen(this, ctx_, busy);
+        wxEvtHandler::RemoveFilter(watch.get());
         // prices online in the background when the book asks for it (off by default)
         quoteui::UpdateOnOpen(this, ctx_);
     });

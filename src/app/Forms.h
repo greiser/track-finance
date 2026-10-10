@@ -97,6 +97,9 @@ public:
     void Finish();
     // Resizes to the content after rows were shown or hidden.
     void Refit();
+    // Grows (never shrinks) to fit content that got taller or wider while the card is open, and
+    // keeps it inside the main window, so the footer buttons are never squeezed.
+    void GrowToFit();
     // Modal with the app dimmed behind it. Returns wxID_OK / wxID_CANCEL.
     int RunModal();
     // Shows modelessly over a dimmed app (screenshot states).

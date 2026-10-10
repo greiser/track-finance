@@ -516,3 +516,35 @@ TEST_CASE("Older books gain the schedule tables; the fixture's schedules change 
         }
     CHECK(L.meta("register_show_scheduled") == "0");
 }
+
+TEST_CASE("Make recurring: the source transaction stands for the occurrence on its date") {
+    // a gym payment on Thu 10/08/2026, made monthly on the 8th starting that day
+    Recurrence r = monthly(20261008, 8);
+    auto o = occurrenceForTxnDate(r, Date(20261008));
+    REQUIRE(o.has_value());
+    CHECK(o->nominal.ymd == 20261008);
+    CHECK(o->index == 0);
+    // a start date moved back a month: the transaction is the second occurrence, not the first
+    r = monthly(20260908, 8);
+    o = occurrenceForTxnDate(r, Date(20261008));
+    REQUIRE(o.has_value());
+    CHECK(o->index == 1);
+    // a rule with no date on the transaction's day: nothing is linked
+    CHECK_FALSE(occurrenceForTxnDate(monthly(20261008, 9), Date(20261008)).has_value());
+    CHECK_FALSE(occurrenceForTxnDate(r, Date()).has_value());
+    // the adjusted date counts too: the 10th (a Saturday) moved to Fri 10/09
+    Recurrence w = monthly(20261010, 10);
+    w.adjust = WeekendAdjust::Before;
+    o = occurrenceForTxnDate(w, Date(20261009));
+    REQUIRE(o.has_value());
+    CHECK(o->nominal.ymd == 20261010);
+}
+
+TEST_CASE("The due panel opens by itself at most once a day, and not while the user is busy") {
+    const Date today(20261009);
+    CHECK(dueOpensByItself(Date(), today, true, false));                // never shown
+    CHECK(dueOpensByItself(Date(20261008), today, true, false));        // shown yesterday
+    CHECK_FALSE(dueOpensByItself(Date(20261009), today, true, false));  // already today
+    CHECK_FALSE(dueOpensByItself(Date(), today, false, false));         // nothing due
+    CHECK_FALSE(dueOpensByItself(Date(), today, true, true));           // user typing / app in background
+}

@@ -604,7 +604,10 @@ default); **Enter automatically** schedules are entered when the book is opened 
 keyed by their nominal date, so changing the weekend rule never loses track of what was entered.
 
 **Due handling.** When a book is opened, everything Auto schedules have due is entered (one undoable step), then the **due
-panel** ("Since you last opened this book"; Tools > Review Due Bills, Ctrl+Shift+R, or "Review due" on Bills & income) lists
+panel** ("Since you last opened this book") opens by itself on the book's first opening of the day, unless you already
+typed or clicked while the book was loading or the app is in the background; otherwise the status bar says what is due
+and what was entered, and the red count on Bills & income stays. Any time, Tools > Review Due Bills, Ctrl+Shift+R, or
+"Review due" on Bills & income opens it. The panel lists
 every overdue, due-today and coming-up occurrence with an editable date and amount and **Enter**, **Skip** and **Postpone**
 (to the date in the box, or a week later), plus **Enter all**; what was entered automatically is listed as entered. Each
 action is one undoable command (Ctrl+Z in the panel puts the row back). A changed amount goes to the only category, a loan's
@@ -633,7 +636,7 @@ schedule uses them (a category asks for a replacement), and deleting a schedule 
 | Rent 1,500.00 monthly on the 1st from 09/01, entered automatically | Ctrl+7, Insert, payee, amount, category (new "Rent" created), start date (the day follows it), Enter automatically, Enter: **8** | 11 clicks + 5 fields | 3 + 14 | 14 |
 | Paycheck 2,000.00 twice a month, 15th and last day | Insert, payee "Paycheck" (Deposit is inferred), amount, category, Twice a month, start date (15th and last day follow it), Enter: **7** | 13 clicks + 5 fields | 16 | 10 + frequency |
 | Car loan 20,000.00 at 6%, 60 payments | Loan..., amount, rate, first date, Enter (term 60, Checking, the loan account and "Loan Interest" prefilled): **5** | not supported | 20 (32 creating accounts) | wizard |
-| Enter everything that is due | the panel opens with the book: **Enter all = 1** | 2 per item | 1 (+3 from the menu) | 3 per item |
+| Enter everything that is due | the panel opens with the day's first opening: **Enter all = 1** (later: Ctrl+Shift+R, Enter all = 2) | 2 per item | 1 (+3 from the menu) | 3 per item |
 | Skip one / change an amount while entering | **1** / type it, Enter: **2** | 2 / - | 3 / - | 3 / 5 |
 | Make a register transaction recurring | right-click, Make recurring..., Enter: **3** | - | Schedule button + dialog | - |
 | Delete a schedule (and undo it) | Delete: **1** (Ctrl+Z restores it) | - | - | 4 |

@@ -209,8 +209,10 @@ bool SkipNext(AppContext& ctx, tf::Id id);
 // The due panel. onOpen: shown by app start-up (says what was entered automatically).
 void ShowDue(wxWindow* parent, AppContext& ctx, bool onOpen = false);
 // App start-up / book opened: enter what Auto schedules have due (one undoable step), then show
-// the due panel when anything is due or was just entered.
-void RunOnOpen(wxWindow* frame, AppContext& ctx);
+// the due panel when anything is due or was just entered, at most once a day per book and not
+// when the user is already busy (typed or clicked since the book opened, or the app is in the
+// background); otherwise the status bar says what is due (the sidebar badge stays).
+void RunOnOpen(wxWindow* frame, AppContext& ctx, const std::function<bool()>& userBusy = {});
 
 // Screenshot states: schedule_edit (the paycheck in the editor), schedule_due (the due panel).
 wxWindow* ShowForShot(wxWindow* frame, AppContext& ctx, const std::string& which);

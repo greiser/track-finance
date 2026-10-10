@@ -72,6 +72,9 @@ std::vector<Occurrence> occurrencesBetween(const Recurrence& r, Date from, Date 
 // The first n occurrences.
 std::vector<Occurrence> firstOccurrences(const Recurrence& r, int n);
 std::optional<Occurrence> occurrenceByNominal(const Recurrence& r, Date nominal);
+// Make recurring: the occurrence an existing transaction dated `txnDate` stands for, i.e. the one
+// whose rule date or adjusted date is that day. None when the rule has no occurrence on that day.
+std::optional<Occurrence> occurrenceForTxnDate(const Recurrence& r, Date txnDate);
 // Total number of occurrences, or -1 when the rule never ends.
 int occurrenceCount(const Recurrence& r);
 // "1st", "22nd", "last day"
@@ -241,6 +244,11 @@ struct DueEntry {
 // Remind schedules, from remindDays ahead), plus auto-entered occurrences not yet seen.
 std::vector<DueEntry> dueEntries(const Ledger& l, Date today);
 int dueCount(const Ledger& l, Date today);  // pending (not entered) entries only
+// Book opened: whether the due panel opens by itself. It does at most once a day per book
+// (lastShown: the day it last opened by itself, from the book's meta), only when something is due
+// or was entered automatically, and never while the user is already typing or clicking, or the app
+// is in the background (userBusy). Otherwise the Bills & income badge and the status bar say it.
+bool dueOpensByItself(Date lastShown, Date today, bool anythingDue, bool userBusy);
 
 // Pending and future occurrences dated on or before `to` (overdue ones included), across every
 // active schedule; per account effects for projections.

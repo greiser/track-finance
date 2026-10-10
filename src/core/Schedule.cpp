@@ -186,6 +186,24 @@ std::optional<Occurrence> occurrenceByNominal(const Recurrence& r, Date nominal)
     return found;
 }
 
+std::optional<Occurrence> occurrenceForTxnDate(const Recurrence& r, Date txnDate) {
+    std::optional<Occurrence> found;
+    if (!txnDate.valid()) return found;
+    const Date stop = txnDate.addDays(7);  // a weekend / holiday adjustment moves a date a few days at most
+    forEachOccurrence(r, [&](const Occurrence& o) {
+        if (o.nominal == txnDate || o.date == txnDate) {
+            found = o;
+            return false;
+        }
+        return o.nominal <= stop;
+    });
+    return found;
+}
+
+bool dueOpensByItself(Date lastShown, Date today, bool anythingDue, bool userBusy) {
+    return anythingDue && !userBusy && !(lastShown.valid() && lastShown == today);
+}
+
 int occurrenceCount(const Recurrence& r) {
     if (r.freq == Freq::Once) return r.start.valid() ? 1 : 0;
     if (r.endMode == EndMode::Never) return -1;

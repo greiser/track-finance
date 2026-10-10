@@ -127,6 +127,7 @@ struct PreviewRow {
     tf::Money amount;
     wxString note;  // loan: "286.66 principal + 100.00 interest"
     bool past = false;
+    bool linked = false;  // Make recurring: the transaction the schedule is made from
 };
 
 class NextDatesPanel : public wxWindow {
@@ -139,7 +140,8 @@ public:
         acc->name = [this](int id) {
             if (id == 0) return title_;
             auto& r = rows_[id - 1];
-            return theme::date(r.date) + ", " + (estimated_ ? wxString("about ") : wxString()) + theme::moneySigned(r.amount) + (r.note.empty() ? wxString() : ", " + r.note);
+            return theme::date(r.date) + ", " + (estimated_ ? wxString("about ") : wxString()) + theme::moneySigned(r.amount) + (r.note.empty() ? wxString() : ", " + r.note) +
+                   (r.linked ? wxString(", this transaction (already entered)") : r.past ? wxString(", before today: due now") : wxString());
         };
         acc->role = [](int id) { return id == 0 ? wxROLE_SYSTEM_LIST : wxROLE_SYSTEM_LISTITEM; };
         SetAccessible(acc);
@@ -185,7 +187,8 @@ private:
             int x = 50 + dc.GetTextExtent(theme::date(r.date)).x + 8;
             dc.SetFont(theme::font(Font::Small));
             dc.SetTextForeground(c.textMuted);
-            if (r.past) dc.DrawText("before today: due now", x, ty + 2);
+            if (r.linked) dc.DrawText("this transaction (already entered)", x, ty + 2);
+            else if (r.past) dc.DrawText("before today: due now", x, ty + 2);
             else if (r.date != r.nominal) dc.DrawText("moved from " + weekdayShort(r.nominal) + " " + theme::date(r.nominal).Left(5), x, ty + 2);
             dc.SetFont(theme::font(Font::Numeric));
             dc.SetTextForeground(r.amount.cents > 0 ? c.positive : c.text);
@@ -238,6 +241,9 @@ public:
         auto& c = colors();
         FormPanel* B = Body();
         today_ = Today(ctx_);
+        if (linkTxn_) {
+            if (auto t = L.transaction(linkTxn_)) linkDate_ = t->date;
+        }
         if (!isNew_) {
             auto info = tf::scheduleInfo(L, init, today_);
             SetHeading("Edit schedule", ScheduleName(init) + kDot + theme::u8(tf::describeRule(init.rec)) + kDot +
@@ -730,6 +736,7 @@ private:
         daysL_->SetLabel(remind ? "days ahead" : "days early");
         Body()->Layout();
         Body()->Refresh();
+        GrowToFit();  // a taller preview / note must not squeeze the footer buttons
     }
 
     // Reads the When section. Fills err on a problem.
@@ -820,8 +827,17 @@ private:
             tf::OccRecords recs = isNew_ ? tf::OccRecords() : tf::occRecords(L, orig_.id);
             tf::Money a = amt ? tf::Money(sign * amt->cents) : tf::Money();
             std::vector<tf::Date> pastDates;
+            // Make recurring: the source transaction stands for its occurrence (linked on save), so
+            // that date is shown as already entered, never as due
+            std::optional<tf::Occurrence> linked = linkTxn_ ? tf::occurrenceForTxnDate(r, linkDate_) : std::nullopt;
             tf::forEachOccurrence(r, [&](const tf::Occurrence& o) {
                 if (recs.count(o.nominal.ymd) && recs[o.nominal.ymd].state != tf::OccState::Postponed) return true;
+                if (linked && o.nominal == linked->nominal) {
+                    PreviewRow pr{o.date, o.nominal, a, {}, false};
+                    pr.linked = true;
+                    rows.push_back(pr);
+                    return rows.size() < 7;
+                }
                 if (o.date < today_) {
                     ++past;
                     pastDates.push_back(o.date);
@@ -838,6 +854,7 @@ private:
                 for (size_t i = pastDates.size() >= 2 ? pastDates.size() - 2 : 0; i < pastDates.size(); ++i)
                     lastPast.push_back({pastDates[i], pastDates[i], a, {}, true});
                 rows.insert(rows.begin(), lastPast.begin(), lastPast.end());
+                std::stable_sort(rows.begin(), rows.end(), [](const PreviewRow& x, const PreviewRow& y) { return x.date < y.date; });
             }
             if (rows.size() > 7) rows.resize(7);
             if (past > 0)
@@ -971,9 +988,7 @@ private:
                 if (link) {
                     auto t = l.transaction(link);
                     if (t) {
-                        auto first = tf::firstOccurrences(s.rec, 1);
-                        if (!first.empty() && (first[0].nominal == t->date || first[0].date == t->date))
-                            tf::linkOccurrence(l, made, first[0].nominal, link);
+                        if (auto o = tf::occurrenceForTxnDate(s.rec, t->date)) tf::linkOccurrence(l, made, o->nominal, link);
                     }
                 }
             } else {
@@ -993,7 +1008,7 @@ private:
     tf::Schedule orig_;
     bool isNew_;
     tf::Id linkTxn_;
-    tf::Date today_;
+    tf::Date today_, linkDate_;
     tf::Id savedId_ = tf::kNoId;
     int follow_ = 0;  // 1 delete, 2 pause/resume
     bool loading_ = false, dayTouched_ = false, shownError_ = false, daysTouched_ = false, typeTouched_ = false;
@@ -2172,7 +2187,7 @@ void ShowDue(wxWindow* parent, AppContext& ctx, bool onOpen) {
     if (!summary.empty()) status(ctx, summary);
 }
 
-void RunOnOpen(wxWindow* frame, AppContext& ctx) {
+void RunOnOpen(wxWindow* frame, AppContext& ctx, const std::function<bool()>& userBusy) {
     if (ctx.screenshotMode) return;
     auto& L = *ctx.ledger;
     tf::Date today = Today(ctx);
@@ -2182,8 +2197,40 @@ void RunOnOpen(wxWindow* frame, AppContext& ctx) {
             autoDue = true;
     int n = 0;
     if (autoDue) run(ctx, "Enter Scheduled Transactions", [&n, today](tf::Ledger& l) { n = tf::runAutoEntries(l, today); });
-    if (!tf::dueEntries(L, today).empty()) ShowDue(frame, ctx, true);
-    else if (n) status(ctx, wxString::Format("Entered %d scheduled transaction%s automatically.  Ctrl+Z undoes.", n, n == 1 ? "" : "s"));
+    auto entries = tf::dueEntries(L, today);
+    static const char* kShownKey = "due_panel_shown";
+    tf::Date lastShown(std::atoi(L.meta(kShownKey, "0").c_str()));
+    if (tf::dueOpensByItself(lastShown, today, !entries.empty(), false)) {
+        wxString summary;
+        bool shown = false;
+        {
+            DuePanel dlg(frame, ctx, true);
+            // asked as late as possible (building the panel takes a moment): keys typed meanwhile
+            // must not land in the panel
+            if (!tf::dueOpensByItself(lastShown, today, true, userBusy && userBusy())) {
+                // fall through to the status bar
+            } else {
+                L.setMeta(kShownKey, std::to_string(today.ymd));
+                shown = true;
+                dlg.RunModal();
+                summary = dlg.Summary();
+            }
+        }
+        if (shown) {
+            tf::markAutoEntriesSeen(L);
+            if (ctx.cmds->onChange) ctx.cmds->onChange();
+            if (!summary.empty()) status(ctx, summary);
+            return;
+        }
+    }
+    int waiting = tf::dueCount(L, today);
+    wxString msg;
+    if (n) msg = wxString::Format("Entered %d scheduled transaction%s automatically (Ctrl+Z undoes).", n, n == 1 ? "" : "s");
+    if (waiting)
+        msg += (msg.empty() ? wxString() : wxString("  ")) +
+               wxString::Format("%d bill%s or deposit%s due: Ctrl+Shift+R reviews %s.", waiting, waiting == 1 ? "" : "s",
+                                waiting == 1 ? "" : "s", waiting == 1 ? "it" : "them");
+    if (!msg.empty()) status(ctx, msg);
 }
 
 wxWindow* ShowForShot(wxWindow* frame, AppContext& ctx, const std::string& which) {
