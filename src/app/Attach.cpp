@@ -84,13 +84,12 @@ std::string lowerExt(const std::string& name) {
 // Where an embedded attachment is written to be opened by another app (or thumbnailed by the
 // shell): %TEMP%\TrackFinance\<hash>\<name>. The name keeps the extension, so Windows picks the
 // right app.
-wxString tempCopyPath(const tf::Attachment& a, const std::string& bytes) {
+wxString tempCopyPath(const tf::Attachment& a, const std::string& contentHash) {
     // the folder is named from the contents themselves (never the book's stored hash, which a
     // crafted book can set to another attachment's), the file from a plain, sanitized name (no
     // separators, no device names; the original's extension kept when the name has none), so a
     // crafted book cannot make the copy land anywhere else or reuse another attachment's copy
-    std::string hash = tf::sha256Hex(bytes).substr(0, 16);
-    wxString dir = wxStandardPaths::Get().GetTempDir() + "\\TrackFinance\\" + theme::u8(hash);
+    wxString dir = wxStandardPaths::Get().GetTempDir() + "\\TrackFinance\\" + theme::u8(contentHash.substr(0, 16));
     return dir + "\\" + theme::u8(tf::safeTempFileName(a.name, a.origName));
 }
 wxString tempCopyName(const tf::Attachment& a) { return theme::u8(tf::safeTempFileName(a.name, a.origName)); }
@@ -103,15 +102,14 @@ wxString materialize(AppContext& ctx, const tf::Attachment& a) {
         auto t = tf::resolveLink(a.link);
         return t.place == tf::LinkPlace::LocalFile ? theme::u8(t.path) : wxString();
     }
-    const std::string bytes = tf::attachmentBytes(*ctx.ledger, a);
-    wxString path = tempCopyPath(a, bytes);
-    if (wxFileExists(path)) {
-        auto there = tf::readFileBytes(theme::s8(path), static_cast<int64_t>(bytes.size()));
-        if (there && *there == bytes) return path;
-    }
+    // streamed in pieces (never the whole contents in memory): once to hash, once to write
+    auto hash = tf::streamAttachment(*ctx.ledger, a, [](const char*, size_t) { return true; });
+    if (!hash) return {};
+    wxString path = tempCopyPath(a, *hash);
+    if (wxFileExists(path) && tf::fileSha256(theme::s8(path)) == hash) return path;
     wxFileName::Mkdir(wxFileName(path).GetPath(), wxS_DIR_DEFAULT, wxPATH_MKDIR_FULL);
     ::SetFileAttributesW(path.wc_str(), FILE_ATTRIBUTE_NORMAL);  // an older read-only copy
-    if (!tf::writeFileBytes(theme::s8(path), bytes)) return {};
+    if (tf::saveAttachmentTo(*ctx.ledger, a, theme::s8(path)) != hash) return {};
     // Mark of the Web: the copy came from a book, which may come from anywhere. Office opens it in
     // Protected View and Windows applies its usual checks. Best effort (not on non-NTFS drives).
     {
@@ -893,7 +891,7 @@ void SaveAs(wxWindow* parent, AppContext& ctx, const tf::Attachment& a) {
         status(ctx, "A web link has no file to save; Open shows it in the browser.");
         return;
     }
-    std::string bytes;
+    std::string linkedPath;  // a linked file: copied, streamed; embedded contents: streamed from the book
     if (a.linked()) {
         // the resolved path only; a network location is read only after the user confirms it
         const auto t = tf::resolveLink(a.link);
@@ -909,15 +907,13 @@ void SaveAs(wxWindow* parent, AppContext& ctx, const tf::Attachment& a) {
             dlg.SetYesNoLabels("&Read it", "Cancel");
             if (dlg.ShowModal() != wxID_YES) return;
         }
-        auto b = tf::readFileBytes(t.path);
-        if (!b) {
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(std::filesystem::path(theme::u8(t.path).ToStdWstring()), ec)) {
             status(ctx, "The linked file is missing: " + theme::u8(a.link));
             wxBell();
             return;
         }
-        bytes = std::move(*b);
-    } else {
-        bytes = tf::attachmentBytes(*ctx.ledger, a);
+        linkedPath = t.path;
     }
     wxString name = tempCopyName(a);
     wxString ext = wxFileName(name).GetExt();
@@ -926,13 +922,18 @@ void SaveAs(wxWindow* parent, AppContext& ctx, const tf::Attachment& a) {
                      ext.empty() ? wxString("All files (*.*)|*.*") : ext.Upper() + " files (*." + ext + ")|*." + ext + "|All files (*.*)|*.*",
                      wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
     if (dlg.ShowModal() != wxID_OK) return;
-    if (!tf::writeFileBytes(theme::s8(dlg.GetPath()), bytes)) {
+    const std::string out = theme::s8(dlg.GetPath());
+    bool ok = a.linked() ? tf::copyFileStreamed(linkedPath, out) : tf::saveAttachmentTo(*ctx.ledger, a, out).has_value();
+    if (!ok) {
         status(ctx, "Could not write " + dlg.GetPath());
         wxBell();
         return;
     }
     prefs::RememberFolderOf("attach_save_dir", dlg.GetPath());
-    status(ctx, wxString::Format("Saved %s (%s, identical to the attached file).", dlg.GetPath(), theme::u8(tf::formatSize(static_cast<int64_t>(bytes.size())))));
+    std::error_code ec;
+    auto written = std::filesystem::file_size(std::filesystem::path(dlg.GetPath().ToStdWstring()), ec);
+    status(ctx, wxString::Format("Saved %s (%s, identical to the attached file).", dlg.GetPath(),
+                                 theme::u8(tf::formatSize(ec ? 0 : static_cast<int64_t>(written)))));
 }
 
 void Remove(AppContext& ctx, const tf::Attachment& a) {

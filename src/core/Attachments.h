@@ -17,6 +17,7 @@
 // find them again; contents no attachment uses any more are dropped the next time the book is
 // opened (pruneUnusedBlobs).
 #pragma once
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -148,6 +149,16 @@ int64_t attachmentBlobSize(const Ledger& l, const Attachment& a);
 // The embedded contents when they are at most maxBytes long (by the real length, in the same
 // statement that reads them); nullopt when larger or missing.
 std::optional<std::string> attachmentBytesUpTo(const Ledger& l, const Attachment& a, int64_t maxBytes);
+// Streams the embedded contents in 1 MB pieces (never whole in memory) to sink; returns the
+// SHA-256 of exactly what was streamed, or nullopt (missing, unreadable, or sink returned false).
+std::optional<std::string> streamAttachment(const Ledger& l, const Attachment& a,
+                                            const std::function<bool(const char*, size_t)>& sink);
+// Writes the embedded contents to path, streamed; the SHA-256 of what was written, or nullopt.
+std::optional<std::string> saveAttachmentTo(const Ledger& l, const Attachment& a, const std::string& path);
+// Copies a file to path, streamed (a linked attachment's Save as). False on any error.
+bool copyFileStreamed(const std::string& from, const std::string& to);
+// SHA-256 of a file, streamed; nullopt when it cannot be read.
+std::optional<std::string> fileSha256(const std::string& path);
 AttachmentRecord captureAttachment(const Ledger& l, Id id);
 std::vector<AttachmentRecord> captureAttachmentsFor(const Ledger& l, Id txnId);
 // Count per transaction (only transactions that have attachments).

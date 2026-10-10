@@ -523,3 +523,57 @@ TEST_CASE("Attachments: what the book declares is never trusted over the real co
     auto s = attachmentStats(l);
     CHECK(s.storedBytes == int64_t(x.size()));
 }
+
+TEST_CASE("Attachments: contents are streamed in pieces to files, hashed as they go") {
+    Ledger l(":memory:");
+    Id t = simpleTxn(l, "Shop", 20260105, 1000);
+    std::string big = binaryBytes(3 * 1024 * 1024 + 17, 5);
+    auto r = newEmbedded(t, "scan.pdf", big, Date(20260105));
+    Id id = writeAttachment(l, r);
+    auto a = attachment(l, id);
+    REQUIRE(a);
+    size_t pieces = 0, largest = 0, total = 0;
+    auto h = streamAttachment(l, *a, [&](const char*, size_t n) {
+        ++pieces;
+        largest = std::max(largest, n);
+        total += n;
+        return true;
+    });
+    REQUIRE(h);
+    CHECK(*h == sha256Hex(big));
+    CHECK(pieces == 4);
+    CHECK(largest == 1024 * 1024);
+    CHECK(total == big.size());
+    // a sink that stops: nothing is claimed
+    CHECK_FALSE(streamAttachment(l, *a, [](const char*, size_t) { return false; }));
+    auto out = tempPath("streamed.pdf");
+    CHECK(saveAttachmentTo(l, *a, out) == sha256Hex(big));
+    CHECK(readFileBytes(out) == big);
+    CHECK(fileSha256(out) == sha256Hex(big));
+    auto copy = tempPath("streamed_copy.pdf");
+    CHECK(copyFileStreamed(out, copy));
+    CHECK(fileSha256(copy) == sha256Hex(big));
+    // the book's columns do not matter: the real blob is streamed
+    l.db().exec("UPDATE attachments SET size=1, sha256='00'");
+    a = attachment(l, id);
+    CHECK(streamAttachment(l, *a, [](const char*, size_t) { return true; }) == sha256Hex(big));
+    // a link has no embedded contents
+    Attachment link;
+    link.link = "C:/x.pdf";
+    CHECK_FALSE(streamAttachment(l, link, [](const char*, size_t) { return true; }));
+}
+
+TEST_CASE("Attachments: dedupe compares bytes only for a row of the same real length") {
+    Ledger l(":memory:");
+    Id t = simpleTxn(l, "Shop", 20260105, 1000);
+    std::string x = "contents of the new receipt";
+    // a crafted row: X's hash, other bytes of another length
+    {
+        auto st = l.db().prepare("INSERT INTO attachment_blobs(sha256,size,mime,data) VALUES(?,?,?,?)");
+        st.bind(1, sha256Hex(x)).bind(2, int64_t(x.size())).bind(3, std::string("text/plain")).bindBlob(4, std::string(100000, 'z'));
+        st.run();
+    }
+    auto r = newEmbedded(t, "x.txt", x, Date(20260105));
+    Id id = writeAttachment(l, r);
+    CHECK(attachmentBytes(l, *attachment(l, id)) == x);
+}

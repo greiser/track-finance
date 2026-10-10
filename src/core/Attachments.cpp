@@ -11,6 +11,8 @@
 #include <sstream>
 #include <vector>
 
+#include <sqlite3.h>
+
 #include "Sha256.h"
 
 namespace tf {
@@ -330,6 +332,24 @@ std::optional<std::pair<std::string, std::string>> canonicalWebUrl(const std::st
     if (!dnsName(host)) return std::nullopt;
     std::string tail = end == std::string::npos ? std::string() : rest.substr(end);
     std::string path = tail.substr(0, tail.find_first_of("?#"));
+    // An escape kept in the rebuilt URL must not mean something else to the browser than what
+    // the dialog shows: no escaped controls (%00, %0A, %0D, %7F), separators or dots (%2F, %5C,
+    // %2E: "/%2e%2e/" is a dot segment to the browser) or double escapes (%25).
+    for (size_t i = 0; i < tail.size(); ++i) {
+        if (tail[i] != '%' || i + 2 >= tail.size() || !std::isxdigit(static_cast<unsigned char>(tail[i + 1])) ||
+            !std::isxdigit(static_cast<unsigned char>(tail[i + 2])))
+            continue;
+        int v = std::stoi(tail.substr(i + 1, 2), nullptr, 16);
+        if (v < 0x20 || v == 0x7F || v == '/' || v == '\\' || v == '.' || v == '%') return std::nullopt;
+    }
+    // and no dot segments: the browser resolves them, so the path shown would not be the one fetched
+    for (size_t b = 0; b <= path.size();) {
+        size_t e = path.find('/', b);
+        if (e == std::string::npos) e = path.size();
+        std::string seg = path.substr(b, e - b);
+        if (seg == "." || seg == "..") return std::nullopt;
+        b = e + 1;
+    }
     size_t hash = tail.find('#');
     size_t q = tail.find('?');
     bool hasQuery = q != std::string::npos && q < hash;
@@ -381,8 +401,12 @@ LinkTarget resolveLink(const std::string& link) {
         std::string addr = rest.substr(0, rest.find_first_of("?#"));
         auto at = addr.find('@');
         if (at == std::string::npos || at == 0 || addr.find('@', at + 1) != std::string::npos) return t;
-        for (char c : addr.substr(0, at))
-            if (!(std::isalnum(static_cast<unsigned char>(c)) || std::strchr("._%+-", c))) return t;
+        // no '%': mail programs percent-decode the address (RFC 6068), so "x%3Fattach%3D..." would
+        // bring a query back; no leading, trailing or doubled dot
+        std::string local = addr.substr(0, at);
+        for (char c : local)
+            if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '_' || c == '+' || c == '-')) return t;
+        if (local.front() == '.' || local.back() == '.' || local.find("..") != std::string::npos) return t;
         std::string domain = lower(addr.substr(at + 1));
         if (!dnsName(domain)) return t;
         t.place = LinkPlace::Mail;
@@ -674,6 +698,66 @@ std::string attachmentBytes(const Ledger& l, const Attachment& a) {
     return st.step() ? st.blob(0) : std::string();
 }
 
+std::optional<std::string> streamAttachment(const Ledger& l, const Attachment& a,
+                                            const std::function<bool(const char*, size_t)>& sink) {
+    if (a.linked()) return std::nullopt;
+    sqlite3_blob* blob = nullptr;
+    if (sqlite3_blob_open(l.db().handle(), "main", "attachment_blobs", "data", a.blobId, 0, &blob) != SQLITE_OK) {
+        sqlite3_blob_close(blob);
+        return std::nullopt;
+    }
+    const int n = sqlite3_blob_bytes(blob);  // the real length; reads below stay inside it
+    Sha256 h;
+    std::vector<char> buf(1024 * 1024);
+    bool ok = true;
+    for (int off = 0; ok && off < n;) {
+        int k = std::min(n - off, static_cast<int>(buf.size()));
+        ok = sqlite3_blob_read(blob, buf.data(), k, off) == SQLITE_OK && sink(buf.data(), static_cast<size_t>(k));
+        if (ok) h.update(buf.data(), static_cast<size_t>(k));
+        off += k;
+    }
+    sqlite3_blob_close(blob);
+    if (!ok) return std::nullopt;
+    return h.hex();
+}
+
+std::optional<std::string> saveAttachmentTo(const Ledger& l, const Attachment& a, const std::string& path) {
+    std::ofstream f(u8path(path), std::ios::binary | std::ios::trunc);
+    if (!f) return std::nullopt;
+    auto hash = streamAttachment(l, a, [&](const char* p, size_t n) {
+        f.write(p, static_cast<std::streamsize>(n));
+        return static_cast<bool>(f);
+    });
+    f.close();
+    if (!hash || f.fail()) return std::nullopt;
+    return hash;
+}
+
+bool copyFileStreamed(const std::string& from, const std::string& to) {
+    std::ifstream in(u8path(linkPath(from)), std::ios::binary);
+    if (!in) return false;
+    std::ofstream out(u8path(to), std::ios::binary | std::ios::trunc);
+    if (!out) return false;
+    std::vector<char> buf(1024 * 1024);
+    while (in.read(buf.data(), static_cast<std::streamsize>(buf.size())) || in.gcount() > 0) {
+        out.write(buf.data(), in.gcount());
+        if (!out) return false;
+    }
+    if (in.bad()) return false;
+    out.close();
+    return !out.fail();
+}
+
+std::optional<std::string> fileSha256(const std::string& path) {
+    std::ifstream in(u8path(path), std::ios::binary);
+    if (!in) return std::nullopt;
+    Sha256 h;
+    std::vector<char> buf(1024 * 1024);
+    while (in.read(buf.data(), static_cast<std::streamsize>(buf.size())) || in.gcount() > 0) h.update(buf.data(), static_cast<size_t>(in.gcount()));
+    if (in.bad()) return std::nullopt;
+    return h.hex();
+}
+
 std::optional<std::string> attachmentBytesUpTo(const Ledger& l, const Attachment& a, int64_t maxBytes) {
     if (a.linked()) return std::nullopt;
     // the cap is applied by the same statement that reads, on the real length
@@ -799,11 +883,16 @@ Id storeBlob(Ledger& l, const std::string& bytes, const std::string& mime) {
         // the stored hash is the book's claim: a row is reused only when its bytes are these bytes
         // (a crafted row claiming this hash over other contents would otherwise stand in for the
         // file just attached); such a row's claim is withdrawn so the real contents can be stored
-        auto st = l.db().prepare("SELECT id, data = ? FROM attachment_blobs WHERE sha256=?");
-        st.bindBlob(1, bytes).bind(2, hash);
-        if (st.step()) {
-            Id id = st.i64(0);
-            if (st.i64(1) == 1) return id;
+        // Lengths first: the bytes are compared only for a row of the same real length.
+        std::vector<Id> lying;
+        auto st = l.db().prepare(
+            "SELECT id, CASE WHEN length(data) = ? THEN data = ? ELSE 0 END FROM attachment_blobs WHERE sha256=?");
+        st.bind(1, static_cast<int64_t>(bytes.size())).bindBlob(2, bytes).bind(3, hash);
+        while (st.step()) {
+            if (st.i64(1) == 1) return st.i64(0);
+            lying.push_back(st.i64(0));
+        }
+        for (Id id : lying) {
             auto fix = l.db().prepare("UPDATE attachment_blobs SET sha256='mismatch:' || id WHERE id=?");
             fix.bind(1, id);
             fix.run();

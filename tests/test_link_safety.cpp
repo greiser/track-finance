@@ -351,3 +351,23 @@ TEST_CASE("Mail links: one plain address, rebuilt, every query and fragment drop
         CHECK(launched(l) == "REFUSED");
     }
 }
+
+TEST_CASE("Links: escapes and addresses that decode into something else") {
+    // mail programs percent-decode the address: no '%', no stray dots
+    for (const char* l : {"mailto:x%3Fattach%3DC:%5Cf@d.com", "mailto:x%40evil.com@d.com", "mailto:.a@example.com", "mailto:a.@example.com",
+                          "mailto:a..b@example.com", "mailto:a@exa%6dple.com"}) {
+        INFO(l);
+        CHECK(launched(l) == "REFUSED");
+    }
+    CHECK(launched("mailto:a.b@example.com") == "mailto:a.b@example.com");
+    // escaped controls, separators, dots and double escapes change meaning in the browser
+    for (const char* l : {"https://example.com/a%00b", "https://example.com/a%0Ab", "https://example.com/a%0db", "https://example.com/%7f",
+                          "https://example.com/a%2Fb", "https://example.com/a%5cb", "https://example.com/%2e%2e/admin",
+                          "https://example.com/%2E/x", "https://example.com/a%252Fb", "https://example.com/x?q=%0d%0aSet-Cookie",
+                          "https://example.com/x#%00", "https://example.com/a/../b", "https://example.com/./b"}) {
+        INFO(l);
+        CHECK(launched(l) == "REFUSED");
+    }
+    CHECK(launched("https://example.com/a%20b?q=a%26b#f%3D") == "https://example.com/a%20b?q=a%26b#f%3D");
+    CHECK(launched("https://example.com/a..b/c.") == "https://example.com/a..b/c.");
+}
