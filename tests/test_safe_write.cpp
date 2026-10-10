@@ -3,9 +3,12 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <windows.h>
+#include <aclapi.h>
+#include <sddl.h>
 
 #include <filesystem>
 #include <string>
+#include <vector>
 
 #include "Attachments.h"
 #include "Export.h"
@@ -100,5 +103,94 @@ TEST_CASE("Safe write: never over the open book or its -wal / -shm") {
     CHECK(attachmentBytes(l, *a) == rec.bytes);
     // elsewhere it works
     CHECK(saveAttachmentTo(l, *a, dir + "\\r.png") == sha256Hex(rec.bytes));
+    CHECK(partials(dir) == 0);
+}
+
+namespace {
+// The file's DACL in SDDL (what GetSecurityInfo reports), for comparing two files' permissions.
+std::string daclOf(const std::string& path) {
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    PACL dacl = nullptr;
+    if (::GetNamedSecurityInfoW(fs::path(path).wstring().c_str(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, &dacl, nullptr,
+                                &sd) != ERROR_SUCCESS)
+        return "<error>";
+    LPWSTR s = nullptr;
+    std::string out = "<error>";
+    if (::ConvertSecurityDescriptorToStringSecurityDescriptorW(sd, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, &s, nullptr)) {
+        out = fs::path(s).string();
+        ::LocalFree(s);
+    }
+    ::LocalFree(sd);
+    return out;
+}
+// A protected DACL: full control for the current user only (nothing inherited from the folder).
+void restrictToMe(const std::string& path) {
+    HANDLE tok = nullptr;
+    REQUIRE(::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &tok));
+    DWORD n = 0;
+    ::GetTokenInformation(tok, TokenUser, nullptr, 0, &n);
+    std::vector<char> buf(n);
+    REQUIRE(::GetTokenInformation(tok, TokenUser, buf.data(), n, &n));
+    ::CloseHandle(tok);
+    LPWSTR sid = nullptr;
+    REQUIRE(::ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(buf.data())->User.Sid, &sid));
+    std::wstring sddl = L"D:P(A;;FA;;;" + std::wstring(sid) + L")";
+    ::LocalFree(sid);
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    REQUIRE(::ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1, &sd, nullptr));
+    BOOL present = FALSE, defaulted = FALSE;
+    PACL dacl = nullptr;
+    ::GetSecurityDescriptorDacl(sd, &present, &dacl, &defaulted);
+    REQUIRE(::SetNamedSecurityInfoW(const_cast<LPWSTR>(fs::path(path).wstring().c_str()), SE_FILE_OBJECT,
+                                    DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, nullptr, nullptr, dacl, nullptr) == ERROR_SUCCESS);
+    ::LocalFree(sd);
+}
+}  // namespace
+
+TEST_CASE("Safe write: an overwritten file keeps its permissions; the temporary file is never more open") {
+    auto dir = dirFor("acl");
+    auto dst = dir + "\\private.csv";
+    writeFileSafely(dst, std::string("old"));
+    auto folderDefault = daclOf(dst);
+    restrictToMe(dst);
+    auto restricted = daclOf(dst);
+    REQUIRE(restricted != folderDefault);
+    REQUIRE(restricted.rfind("D:P", 0) == 0);
+    // while the contents are being written, the temporary file already has the destination's DACL
+    std::string tmpDacl;
+    writeFileSafely(dst, [&](const WriteSink& sink) {
+        for (auto& e : fs::directory_iterator(dir))
+            if (e.path().filename().string().find(".tf-partial-") != std::string::npos) tmpDacl = daclOf(e.path().string());
+        return sink("new", 3);
+    });
+    // the same entries (SDDL marks the replaced file auto-inherited: "D:PAI", same access)
+    auto aces = [](std::string d) { return d.substr(d.find('(')); };
+    CHECK(aces(tmpDacl) == aces(restricted));
+    CHECK(tmpDacl.rfind("D:P", 0) == 0);
+    CHECK(slurp(dst) == "new");
+    CHECK(daclOf(dst) == restricted);  // not the folder's default
+    CHECK((::GetFileAttributesW(fs::path(dst).wstring().c_str()) & FILE_ATTRIBUTE_TEMPORARY) == 0);
+    // a new file gets the folder's default, as any new file would, and is not left 'temporary'
+    auto fresh = dir + "\\fresh.csv";
+    writeFileSafely(fresh, std::string("x"));
+    CHECK(daclOf(fresh) == folderDefault);
+    CHECK((::GetFileAttributesW(fs::path(fresh).wstring().c_str()) & FILE_ATTRIBUTE_TEMPORARY) == 0);
+    CHECK(partials(dir) == 0);
+}
+
+TEST_CASE("Safe write: a read-only destination is refused with a reason, not made writable") {
+    auto dir = dirFor("readonly");
+    auto dst = dir + "\\locked.pdf";
+    writeFileSafely(dst, std::string("keep"));
+    ::SetFileAttributesW(fs::path(dst).wstring().c_str(), FILE_ATTRIBUTE_READONLY);
+    try {
+        writeFileSafely(dst, std::string("new"));
+        FAIL("written");
+    } catch (const SafeWriteError& e) {
+        CHECK(std::string(e.what()).find("read-only") != std::string::npos);
+    }
+    CHECK((::GetFileAttributesW(fs::path(dst).wstring().c_str()) & FILE_ATTRIBUTE_READONLY) != 0);
+    ::SetFileAttributesW(fs::path(dst).wstring().c_str(), FILE_ATTRIBUTE_NORMAL);
+    CHECK(slurp(dst) == "keep");
     CHECK(partials(dir) == 0);
 }

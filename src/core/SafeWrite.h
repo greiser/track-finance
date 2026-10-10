@@ -1,9 +1,12 @@
 // Every file the app writes to a path the user chose (exports, check and print PDFs, attachment
 // Save as, temp copies) goes through writeFileSafely:
-//  - the contents go to a temporary file next to the destination (<name>.tf-partial-<random>),
-//    flushed to disk, then replace the destination in one step (MoveFileExW with
-//    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH). The destination is never truncated
-//    first: a failure part way leaves it exactly as it was, and the temporary file is removed.
+//  - the contents go to a temporary file next to the destination (<name>.tf-partial-<random>,
+//    CREATE_NEW, created with the existing destination's DACL so it is never more readable than
+//    the file it becomes), flushed to disk, then replace the destination in one step: ReplaceFileW
+//    for an existing file (it keeps that file's security descriptor, owner, attributes, encryption
+//    and streams), MoveFileExW without REPLACE_EXISTING for a new one. The destination is never
+//    truncated first: a failure part way leaves it exactly as it was, and the temporary file is
+//    removed. A read-only destination is refused with a reason, never made writable.
 //  - a destination that is the same file as one being read, or as the open book (the book, its
 //    -wal, -shm and -journal), is refused. Identity is the file's volume serial number and file
 //    index (GetFileInformationByHandle), so another spelling, an 8.3 name, a different case, a

@@ -1,11 +1,14 @@
 #include "SafeWrite.h"
 
 #include <windows.h>
+#include <aclapi.h>
 
 #include <algorithm>
 #include <cstdio>
 #include <optional>
 #include <random>
+
+#pragma comment(lib, "advapi32.lib")
 
 namespace tf {
 
@@ -57,14 +60,41 @@ std::vector<std::string> bookFiles(const std::string& bookPath) {
 void writeFileSafely(const std::string& utf8Path, const WriteProducer& produce, const std::vector<std::string>& protect) {
     const std::wstring dst = wide(utf8Path);
     if (dst.empty()) throw SafeWriteError("No file name to write to.");
+    auto refuseProtected = [&]() {
+        if (auto d = fileId(dst))
+            for (auto& p : protect)
+                if (auto q = fileId(wide(p)); q && *q == *d)
+                    throw SafeWriteError("Cannot write " + utf8Path + ": it is the file being read or the open book. Choose another file.");
+    };
     // never the file being read, nor the open book
-    if (auto d = fileId(dst)) {
-        for (auto& p : protect)
-            if (auto q = fileId(wide(p)); q && *q == *d)
-                throw SafeWriteError("Cannot write " + utf8Path + ": it is the file being read or the open book. Choose another file.");
+    refuseProtected();
+    const DWORD existing = ::GetFileAttributesW(dst.c_str());
+    const bool exists = existing != INVALID_FILE_ATTRIBUTES;
+    if (exists && (existing & FILE_ATTRIBUTE_DIRECTORY)) throw SafeWriteError("Cannot write " + utf8Path + ": it is a folder.");
+    // a read-only file is not silently made writable
+    if (exists && (existing & FILE_ATTRIBUTE_READONLY))
+        throw SafeWriteError("Cannot write " + utf8Path + ": the file is read-only. Choose another file, or clear its read-only setting first.");
+
+    // The temporary file holds the data before it replaces the destination: it is never more
+    // readable than the file it becomes. An existing destination's DACL is copied onto it; a new
+    // file gets the folder's inherited default, as the final file would.
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, FALSE};
+    if (exists) {
+        PACL dacl = nullptr;
+        if (::GetNamedSecurityInfoW(dst.c_str(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, &dacl, nullptr, &sd) != ERROR_SUCCESS)
+            throw SafeWriteError("Cannot write " + utf8Path + ": its permissions cannot be read.");
+        sa.lpSecurityDescriptor = sd;
     }
+    struct FreeSd {
+        PSECURITY_DESCRIPTOR p;
+        ~FreeSd() {
+            if (p) ::LocalFree(p);
+        }
+    } freeSd{sd};
+
     const std::wstring tmp = dst + L".tf-partial-" + randomSuffix();
-    HANDLE h = ::CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    HANDLE h = ::CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, exists ? &sa : nullptr, CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY, nullptr);
     if (h == INVALID_HANDLE_VALUE) throw SafeWriteError("Cannot write " + utf8Path);
     bool ok = produce([&](const char* data, size_t size) {
         while (size > 0) {
@@ -77,8 +107,38 @@ void writeFileSafely(const std::string& utf8Path, const WriteProducer& produce, 
     });
     ok = ok && ::FlushFileBuffers(h);
     ::CloseHandle(h);
-    if (ok) ok = ::MoveFileExW(tmp.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
     if (!ok) {
+        ::DeleteFileW(tmp.c_str());
+        throw SafeWriteError("Cannot write " + utf8Path);
+    }
+    auto replaceExisting = [&]() {
+        // keeps the replaced file's security descriptor, owner, attributes, encryption and streams
+        if (::ReplaceFileW(dst.c_str(), tmp.c_str(), nullptr, REPLACEFILE_WRITE_THROUGH, nullptr, nullptr)) return true;
+        DWORD e = ::GetLastError();
+        if (e == ERROR_UNABLE_TO_MOVE_REPLACEMENT_2 || (::GetFileAttributesW(dst.c_str()) == INVALID_FILE_ATTRIBUTES &&
+                                                        ::GetFileAttributesW(tmp.c_str()) != INVALID_FILE_ATTRIBUTES)) {
+            // the destination name is free and the new contents are intact: never leave neither
+            ::MoveFileExW(tmp.c_str(), dst.c_str(), MOVEFILE_WRITE_THROUGH);
+        }
+        return false;
+    };
+    bool done = false;
+    if (exists) {
+        done = replaceExisting();
+    } else {
+        done = ::MoveFileExW(tmp.c_str(), dst.c_str(), MOVEFILE_WRITE_THROUGH) != 0;  // never clobbers a file that appeared meanwhile
+        if (!done && (::GetLastError() == ERROR_ALREADY_EXISTS || ::GetLastError() == ERROR_FILE_EXISTS)) {
+            try {
+                refuseProtected();
+            } catch (...) {
+                ::DeleteFileW(tmp.c_str());
+                throw;
+            }
+            done = replaceExisting();
+        }
+        if (done) ::SetFileAttributesW(dst.c_str(), FILE_ATTRIBUTE_NORMAL);  // not a temporary file any more
+    }
+    if (!done) {
         ::DeleteFileW(tmp.c_str());
         throw SafeWriteError("Cannot write " + utf8Path);
     }
