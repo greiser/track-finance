@@ -13,6 +13,7 @@
 
 #include <sqlite3.h>
 
+#include "SafeWrite.h"
 #include "Sha256.h"
 
 namespace tf {
@@ -667,11 +668,12 @@ std::optional<std::string> readFileBytes(const std::string& path, int64_t maxByt
 }
 
 bool writeFileBytes(const std::string& path, const std::string& bytes) {
-    std::ofstream f(u8path(path), std::ios::binary | std::ios::trunc);
-    if (!f) return false;
-    f.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-    f.close();
-    return !f.fail();
+    try {
+        writeFileSafely(path, bytes);  // a temporary file, then replaced in one step (SafeWrite.h)
+        return true;
+    } catch (const std::exception&) {
+        return false;
+    }
 }
 
 // ---------------------------------------------------------------- reading
@@ -722,30 +724,35 @@ std::optional<std::string> streamAttachment(const Ledger& l, const Attachment& a
 }
 
 std::optional<std::string> saveAttachmentTo(const Ledger& l, const Attachment& a, const std::string& path) {
-    std::ofstream f(u8path(path), std::ios::binary | std::ios::trunc);
-    if (!f) return std::nullopt;
-    auto hash = streamAttachment(l, a, [&](const char* p, size_t n) {
-        f.write(p, static_cast<std::streamsize>(n));
-        return static_cast<bool>(f);
-    });
-    f.close();
-    if (!hash || f.fail()) return std::nullopt;
+    // never over the book the contents are streamed out of (or its -wal / -shm)
+    std::optional<std::string> hash;
+    try {
+        writeFileSafely(path, [&](const WriteSink& sink) {
+            hash = streamAttachment(l, a, sink);
+            return hash.has_value();
+        }, bookFiles(l.path()));
+    } catch (const std::exception&) {
+        return std::nullopt;
+    }
     return hash;
 }
 
-bool copyFileStreamed(const std::string& from, const std::string& to) {
-    std::ifstream in(u8path(linkPath(from)), std::ios::binary);
+bool copyFileStreamed(const std::string& from, const std::string& to, std::vector<std::string> protect) {
+    const std::string src = linkPath(from);
+    std::ifstream in(u8path(src), std::ios::binary);
     if (!in) return false;
-    std::ofstream out(u8path(to), std::ios::binary | std::ios::trunc);
-    if (!out) return false;
-    std::vector<char> buf(1024 * 1024);
-    while (in.read(buf.data(), static_cast<std::streamsize>(buf.size())) || in.gcount() > 0) {
-        out.write(buf.data(), in.gcount());
-        if (!out) return false;
+    protect.push_back(src);  // never over the file being copied (another spelling, a hard link)
+    try {
+        writeFileSafely(to, [&](const WriteSink& sink) {
+            std::vector<char> buf(1024 * 1024);
+            while (in.read(buf.data(), static_cast<std::streamsize>(buf.size())) || in.gcount() > 0)
+                if (!sink(buf.data(), static_cast<size_t>(in.gcount()))) return false;
+            return !in.bad();
+        }, protect);
+    } catch (const std::exception&) {
+        return false;
     }
-    if (in.bad()) return false;
-    out.close();
-    return !out.fail();
+    return true;
 }
 
 std::optional<std::string> fileSha256(const std::string& path) {

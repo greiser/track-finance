@@ -35,6 +35,7 @@
 #include "Forms.h"
 #include "ImageDecode.h"
 #include "PdfRender.h"
+#include "SafeWrite.h"
 #include "Sha256.h"
 #include "Theme.h"
 #include "Widgets.h"
@@ -923,7 +924,7 @@ void SaveAs(wxWindow* parent, AppContext& ctx, const tf::Attachment& a) {
                      wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
     if (dlg.ShowModal() != wxID_OK) return;
     const std::string out = theme::s8(dlg.GetPath());
-    bool ok = a.linked() ? tf::copyFileStreamed(linkedPath, out) : tf::saveAttachmentTo(*ctx.ledger, a, out).has_value();
+    bool ok = a.linked() ? tf::copyFileStreamed(linkedPath, out, tf::bookFiles(ctx.ledger->path())) : tf::saveAttachmentTo(*ctx.ledger, a, out).has_value();
     if (!ok) {
         status(ctx, "Could not write " + dlg.GetPath());
         wxBell();

@@ -1,5 +1,7 @@
 #include "Export.h"
 
+#include "SafeWrite.h"
+
 #include <cmath>
 #include <cstdio>
 #include <fstream>
@@ -722,39 +724,9 @@ std::string accountListCsv(const Ledger& l, const CsvOptions& o) {
     return out;
 }
 
-void writeFile(const std::string& utf8Path, const std::string& bytes) {
-#ifdef _WIN32
-    // UTF-8 path -> UTF-16 for the Windows file API
-    std::wstring w;
-    {
-        size_t i = 0;
-        const std::string& s = utf8Path;
-        while (i < s.size()) {
-            unsigned char c = static_cast<unsigned char>(s[i]);
-            uint32_t cp;
-            int n;
-            if (c < 0x80) { cp = c; n = 1; }
-            else if ((c >> 5) == 6) { cp = c & 0x1F; n = 2; }
-            else if ((c >> 4) == 14) { cp = c & 0x0F; n = 3; }
-            else { cp = c & 0x07; n = 4; }
-            for (int k = 1; k < n && i + k < s.size(); ++k) cp = (cp << 6) | (static_cast<unsigned char>(s[i + k]) & 0x3F);
-            i += n;
-            if (cp >= 0x10000) {
-                cp -= 0x10000;
-                w += static_cast<wchar_t>(0xD800 + (cp >> 10));
-                w += static_cast<wchar_t>(0xDC00 + (cp & 0x3FF));
-            } else {
-                w += static_cast<wchar_t>(cp);
-            }
-        }
-    }
-    std::ofstream f(w, std::ios::binary | std::ios::trunc);
-#else
-    std::ofstream f(utf8Path, std::ios::binary | std::ios::trunc);
-#endif
-    if (!f) throw std::runtime_error("Cannot write " + utf8Path);
-    f.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-    if (!f) throw std::runtime_error("Cannot write " + utf8Path);
+void writeFile(const std::string& utf8Path, const std::string& bytes, const std::vector<std::string>& protect) {
+    // a temporary file next to it, then replaced in one step; never over the open book (SafeWrite.h)
+    writeFileSafely(utf8Path, bytes, protect);
 }
 
 }  // namespace tf

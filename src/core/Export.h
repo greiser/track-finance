@@ -107,6 +107,6 @@ int bookSplitRowCount(const Ledger& l);
 std::string accountListCsv(const Ledger& l, const CsvOptions& o = {});
 
 // Writes bytes to a file (binary). Throws std::runtime_error on failure.
-void writeFile(const std::string& utf8Path, const std::string& bytes);
+void writeFile(const std::string& utf8Path, const std::string& bytes, const std::vector<std::string>& protect = {});
 
 }  // namespace tf

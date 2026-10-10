@@ -1,4 +1,5 @@
 #include "ExportPrint.h"
+#include "SafeWrite.h"
 
 #include <wx/msw/wrapwin.h>
 #include <winspool.h>
@@ -1256,7 +1257,7 @@ private:
             }
             if (!dryRun) {
                 if (!wxDirExists(fn.GetPath())) wxFileName::Mkdir(fn.GetPath(), wxS_DIR_DEFAULT, wxPATH_MKDIR_FULL);
-                tf::writeFile(theme::s8(fn.GetFullPath()), bytes);
+                tf::writeFile(theme::s8(fn.GetFullPath()), bytes, tf::bookFiles(ctx_.ledger->path()));
             }
         } catch (const std::exception& e) {
             exists_->SetLabel(theme::u8(e.what()));
@@ -1484,7 +1485,7 @@ private:
         wxFileDialog dlg(this, "Save as PDF", dir, theme::u8(doc_.fileStem) + ".pdf", "PDF (*.pdf)|*.pdf", wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
         if (dlg.ShowModal() != wxID_OK) return;
         try {
-            tf::writeFile(theme::s8(dlg.GetPath()), tf::tableDocPdf(Doc(), page_, printedOn(ctx_)));
+            tf::writeFile(theme::s8(dlg.GetPath()), tf::tableDocPdf(Doc(), page_, printedOn(ctx_)), tf::bookFiles(ctx_.ledger->path()));
         } catch (const std::exception& e) {
             summary_->SetLabel(theme::u8(e.what()));
             return;
@@ -2075,7 +2076,7 @@ private:
             wxFileDialog dlg(this, "Save checks as PDF", defaultExportDir(ctx_), name + ".pdf", "PDF (*.pdf)|*.pdf", wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
             if (dlg.ShowModal() != wxID_OK) return;
             try {
-                tf::writeFile(theme::s8(dlg.GetPath()), tf::checksPdf(sel, first, settings_, How(false)));
+                tf::writeFile(theme::s8(dlg.GetPath()), tf::checksPdf(sel, first, settings_, How(false)), tf::bookFiles(ctx_.ledger->path()));
             } catch (const std::exception& e) {
                 status_->SetLabel(theme::u8(e.what()));
                 return;
@@ -2125,7 +2126,7 @@ private:
         if (printers_.empty()) {
             wxFileDialog dlg(this, "Save alignment page as PDF", defaultExportDir(ctx_), "Check alignment.pdf", "PDF (*.pdf)|*.pdf", wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
             if (dlg.ShowModal() != wxID_OK) return;
-            tf::writeFile(theme::s8(dlg.GetPath()), tf::alignmentPdf(settings_, How(false)));
+            tf::writeFile(theme::s8(dlg.GetPath()), tf::alignmentPdf(settings_, How(false)), tf::bookFiles(ctx_.ledger->path()));
             rememberExportDir(ctx_, dlg.GetPath());
             return;
         }

@@ -155,8 +155,9 @@ std::optional<std::string> streamAttachment(const Ledger& l, const Attachment& a
                                             const std::function<bool(const char*, size_t)>& sink);
 // Writes the embedded contents to path, streamed; the SHA-256 of what was written, or nullopt.
 std::optional<std::string> saveAttachmentTo(const Ledger& l, const Attachment& a, const std::string& path);
-// Copies a file to path, streamed (a linked attachment's Save as). False on any error.
-bool copyFileStreamed(const std::string& from, const std::string& to);
+// Copies a file to path, streamed (a linked attachment's Save as), never over the source or the
+// protected files (the open book). False on any error; the destination is then untouched.
+bool copyFileStreamed(const std::string& from, const std::string& to, std::vector<std::string> protect = {});
 // SHA-256 of a file, streamed; nullopt when it cannot be read.
 std::optional<std::string> fileSha256(const std::string& path);
 AttachmentRecord captureAttachment(const Ledger& l, Id id);
