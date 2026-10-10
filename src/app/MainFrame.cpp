@@ -3,6 +3,7 @@
 #include <wx/msw/wrapwin.h>
 #include <wx/eventfilter.h>
 #include <wx/filedlg.h>
+#include <wx/filename.h>
 #include <wx/filefn.h>
 #include <wx/log.h>
 #include <wx/menu.h>
@@ -94,6 +95,7 @@ enum MenuIds {
     ID_REPORT_DELETE,
     ID_REPORT_OPTIONS,
     ID_EXPORT,
+    ID_EXPORT_PDF,
     ID_EXPORT_QIF,
     ID_EXPORT_CSV_ALL,
     ID_EXPORT_ACCOUNTS,
@@ -229,6 +231,7 @@ void MainFrame::BuildMenu() {
     file->Append(ID_RECONCILE, "&Reconcile Account...\tCtrl+R");
     file->AppendSeparator();
     file->Append(ID_EXPORT, "&Export...\tCtrl+E");
+    file->Append(ID_EXPORT_PDF, "Export as P&DF...\tCtrl+Shift+E");
     file->Append(ID_EXPORT_QIF, "Export Book to &QIF...");
     file->Append(ID_EXPORT_CSV_ALL, "Export All &Transactions to CSV...");
     file->Append(ID_EXPORT_ACCOUNTS, "Export Account &List to CSV...");
@@ -359,6 +362,12 @@ void MainFrame::BuildMenu() {
         bool has = viewDoc(d);
         exportui::ExportDoc(this, ctx_, has ? &d : nullptr, has ? exportui::Target::ViewCsv : exportui::Target::BookQif);
     }, ID_EXPORT);
+    // straight to the PDF target with the path filled in: Ctrl+Shift+E, Enter
+    Bind(wxEVT_MENU, [this, viewDoc](wxCommandEvent&) {
+        tf::TableDoc d;
+        if (viewDoc(d)) exportui::ExportDoc(this, ctx_, &d, exportui::Target::ViewPdf);
+        else SetStatusText("Nothing to export as PDF on this screen: open a report, a register, the budget, holdings, accounts or find results.", 0);
+    }, ID_EXPORT_PDF);
     Bind(wxEVT_MENU, [this, viewDoc](wxCommandEvent& e) {
         tf::TableDoc d;
         bool has = viewDoc(d);
@@ -865,6 +874,8 @@ void MainFrame::OnOpen() {
     if (dlg.ShowModal() != wxID_OK) return;
     if (ctx_.openLedger && ctx_.openLedger(theme::s8(dlg.GetPath()))) {
         ctx_.cmds->onChange = [this] { OnLedgerChanged(); };
+        // the previous book's last message (an undo hint, an export) no longer applies
+        SetStatusText(wxString("Opened ") + wxFileName(dlg.GetPath()).GetFullName() + ".", 0);
         OnLedgerChanged();
         NavigateTo(NavRequest{ViewId::Accounts});
         RunSchedulesOnOpen();
@@ -881,6 +892,8 @@ void MainFrame::OnNew() {
     }
     if (ctx_.openLedger && ctx_.openLedger(theme::s8(dlg.GetPath()))) {
         ctx_.cmds->onChange = [this] { OnLedgerChanged(); };
+        // the previous book's last message (an undo hint, an export) no longer applies
+        SetStatusText(wxString("Created ") + wxFileName(dlg.GetPath()).GetFullName() + ".", 0);
         OnLedgerChanged();
         NavigateTo(NavRequest{ViewId::Accounts});
         RunSchedulesOnOpen();

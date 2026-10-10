@@ -853,10 +853,24 @@ wxCheckBox* checkBox(FormPanel* B, const wxString& label, bool value) {
     return cb;
 }
 
+// The folder every export, PDF and check file goes to by default: the last one used, kept in the
+// book (export_dir) and for the session (another book opened later starts there too), else
+// Documents.
+wxString& sessionExportDir() {
+    static wxString d;
+    return d;
+}
 wxString defaultExportDir(const AppContext& ctx) {
     wxString d = theme::u8(ctx.ledger->meta("export_dir"));
     if (!d.empty() && wxDirExists(d)) return d;
+    if (!sessionExportDir().empty() && wxDirExists(sessionExportDir())) return sessionExportDir();
     return wxStandardPaths::Get().GetDocumentsDir();
+}
+void rememberExportDir(AppContext& ctx, const wxString& filePath) {
+    wxString dir = wxFileName(filePath).GetPath();
+    if (dir.empty()) return;
+    sessionExportDir() = dir;
+    ctx.ledger->setMeta("export_dir", theme::s8(dir));
 }
 
 wxString withCount(int n, const char* one, const char* many) {
@@ -1260,7 +1274,7 @@ private:
             Body()->Layout();
             return;
         }
-        L.setMeta("export_dir", theme::s8(fn.GetPath()));
+        rememberExportDir(ctx_, fn.GetFullPath());
         L.setMeta("export_bom", bom_->GetValue() ? "1" : "0");
         if (target_ == Target::ViewPdf) SavePageSetup(L, page_);
         if (ctx_.setStatus) ctx_.setStatus(wxString::Format(L"Exported %s to %s", what, fn.GetFullPath()));
@@ -1485,7 +1499,7 @@ private:
             return;
         }
         Remember();
-        ctx_.ledger->setMeta("export_dir", theme::s8(wxFileName(dlg.GetPath()).GetPath()));
+        rememberExportDir(ctx_, dlg.GetPath());
         if (ctx_.setStatus) ctx_.setStatus(wxString::Format(L"Saved %s (%s) to %s", theme::u8(doc_.title), withCount(layout_.pageCount(), "page", "pages"), dlg.GetPath()));
         Accept();
     }
@@ -2075,6 +2089,7 @@ private:
                 status_->SetLabel(theme::u8(e.what()));
                 return;
             }
+            rememberExportDir(ctx_, dlg.GetPath());
             where = wxFileName(dlg.GetPath()).GetFullName();
         } else {
             if (printers_.empty()) {
@@ -2120,6 +2135,7 @@ private:
             wxFileDialog dlg(this, "Save alignment page as PDF", defaultExportDir(ctx_), "Check alignment.pdf", "PDF (*.pdf)|*.pdf", wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
             if (dlg.ShowModal() != wxID_OK) return;
             tf::writeFile(theme::s8(dlg.GetPath()), tf::alignmentPdf(settings_, How(false)));
+            rememberExportDir(ctx_, dlg.GetPath());
             return;
         }
         wxString printer = printers_[static_cast<size_t>(std::max(0, printer_->Selection()))];

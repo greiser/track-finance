@@ -187,6 +187,22 @@ TEST_CASE("Report export: CSV totals match the report, PDF holds them as text") 
     CHECK(pdf.find("(24,601.23) Tj") != std::string::npos);
     CHECK(pdf.find("/Count " + std::to_string(lay.pageCount())) != std::string::npos);
     CHECK(pdf.find("(Page 1 of " + std::to_string(lay.pageCount()) + ") Tj") != std::string::npos);
+    // every font maps its WinAnsi bytes back to Unicode (0x96 is the en dash), and the title is
+    // UTF-16 so a dash in the period survives
+    CHECK(pdf.find("/ToUnicode ") != std::string::npos);
+    CHECK(pdf.find("<96> <2013>") != std::string::npos);
+    CHECK(pdf.find("<20> <7E> <0020>") != std::string::npos);
+    CHECK(pdf.find("/Title <FEFF") != std::string::npos);
+    {
+        // the xref offsets point at their objects
+        size_t sx = pdf.rfind("startxref\n");
+        REQUIRE(sx != std::string::npos);
+        size_t xref = std::stoul(pdf.substr(sx + 10));
+        CHECK(pdf.compare(xref, 4, "xref") == 0);
+        size_t first = pdf.find("0000000000 65535 f \n", xref) + 20;
+        size_t off1 = std::stoul(pdf.substr(first, 10));
+        CHECK(pdf.compare(off1, 8, "1 0 obj\n") == 0);
+    }
     auto html = toHtml(d);
     CHECK(html.find("24,601.23") != std::string::npos);
 }

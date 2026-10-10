@@ -650,14 +650,16 @@ schedule uses them (a category asks for a replacement), and deleting a schedule 
 ## Export, print & checks: model and interaction count
 
 **Export** (File > Export... Ctrl+E, or the Export button on every report, register, find results, holdings and the
-budget). One card: the format as tiles (this view: CSV, PDF, web page; the whole book: QIF, every split as CSV, the
+budget; File > Export as PDF..., Ctrl+Shift+E, opens it on the PDF tile). One card: the format as tiles (this view: CSV, PDF, web page; the whole book: QIF, every split as CSV, the
 account list), the options of that format (numbers as shown or raw, UTF-8 BOM, split lines; orientation and fit for
 PDF), a live preview (the CSV as a spreadsheet opens it, the PDF's first page, the first QIF lines) and the path,
-prefilled in the last export folder with a name that says what it is ("Income statement Jan - Sep 2026.csv"). Enter
+prefilled in the last export folder (the last folder any export, PDF or check file went to, kept in the book and for
+the session; Documents the first time) with a name that says what it is ("Income statement Jan - Sep 2026.csv"). Enter
 exports; the status bar says how many rows went where. Every report is a table model (`Reports.h`), so a CSV holds the
 figures and totals exactly as on screen. The register export is oldest first with Payment, Deposit, a signed Amount
 and the running Balance (one row per transaction; split lines optional). PDF: vector, paginated, a header with the
-book, report and period, the KPIs, the column header repeated on every page and "Page x of y".
+book, report and period, the KPIs, the column header repeated on every page and "Page x of y"; the fonts carry a
+ToUnicode map and the title is UTF-16, so copied or extracted text keeps dashes, curly quotes and accents.
 
 **QIF** writes every asset and liability account (nested names as `Parent:Child`), every category (I / E), and each
 transaction once in full (splits, transfers as `[Account]`, opening balances as `[Own account]`) plus Quicken's mirror
@@ -685,7 +687,7 @@ and the ones after stay queued for reprinting.
 | Sub-task | Ours | GnuCash 5.17 | Quicken |
 |---|---|---|---|
 | Export the open report to CSV | Ctrl+E (or Export), Enter: **2** | 5 (HTML only) | 5 (Excel) |
-| ... to PDF | Export, PDF tile, Enter: **3** | 2 (no options) | 4 |
+| ... to PDF | Ctrl+Shift+E, Enter: **2** (or Export, PDF tile, Enter: 3) | 2 (no options) | 4 |
 | Export a register to CSV | Ctrl+E, Enter: **2** | 19 (10 at best) | 5 (copy) |
 | Whole book to QIF | Ctrl+E, QIF tile, Enter: **3** (or File > Export Book to QIF, Enter: **3**) | not available | 7 |
 | Print a report to a PDF printer | Ctrl+P, Print, file name, Save: **4** (printer remembered) | 4 (no preview) | 10 |
