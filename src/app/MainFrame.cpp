@@ -24,6 +24,8 @@
 #include "views/FindView.h"
 #include "Find.h"
 #include "views/HoldingsView.h"
+#include "views/JournalView.h"
+#include "views/LotsView.h"
 #include "views/CsvMapPanel.h"
 #include "views/ImportView.h"
 #include "views/ReconcileView.h"
@@ -98,6 +100,11 @@ enum MenuIds {
     ID_ATTACH_PASTE,
     ID_ATTACH_LINK,
     ID_ATTACH_LIST,
+    ID_REG_BASIC,
+    ID_REG_AUTOSPLIT,
+    ID_REG_JOURNAL,
+    ID_GENERAL_JOURNAL,
+    ID_INV_LOTS,
     ID_REPORT_SAVED_FIRST,  // saved reports: ID_REPORT_SAVED_FIRST + index (up to 50)
     ID_REPORT_SAVED_LAST = ID_REPORT_SAVED_FIRST + 49,
 };
@@ -136,6 +143,8 @@ MainFrame::MainFrame(AppContext& ctx, const wxSize& clientSize)
     add(ViewId::ReportsHome, new ReportsHomeView(book_, ctx_));
     add(ViewId::Report, new ReportView(book_, ctx_));
     add(ViewId::Attachments, new AttachmentsView(book_, ctx_));
+    add(ViewId::Lots, new LotsView(book_, ctx_));
+    add(ViewId::Journal, new JournalView(book_, ctx_));
     root->Add(book_, 1, wxEXPAND);
     SetSizer(root);
 
@@ -251,12 +260,17 @@ void MainFrame::BuildMenu() {
     view->Append(ID_VIEW_CATEGORIES, "&Categories\tCtrl+6");
     view->Append(ID_VIEW_SCHEDULES, "Bills && &Income\tCtrl+7");
     view->AppendSeparator();
+    view->AppendRadioItem(ID_REG_BASIC, "Basic &Ledger\tCtrl+Shift+1");
+    view->AppendRadioItem(ID_REG_AUTOSPLIT, "A&uto-Split Ledger\tCtrl+Shift+2");
+    view->AppendRadioItem(ID_REG_JOURNAL, "Transaction &Journal\tCtrl+Shift+3");
+    view->AppendSeparator();
     view->AppendCheckItem(ID_SCHED_SHOW_IN_REG, "&Scheduled Transactions in Registers");
     auto* tools = new wxMenu;
     tools->Append(ID_CAT_LIST, "&Category List\tCtrl+Shift+C");
     tools->Append(ID_CAT_NEW, "&New Category...\tCtrl+Shift+G");
     tools->Append(ID_TAX_SUMMARY, "&Tax Summary...\tCtrl+Shift+T");
     tools->Append(ID_ATTACH_LIST, "&Attachments\tCtrl+Shift+L");
+    tools->Append(ID_GENERAL_JOURNAL, "General &Journal\tCtrl+J");
     tools->AppendSeparator();
     tools->Append(ID_SCHED_LIST, "&Scheduled Transactions (Bills && Income)");
     tools->Append(ID_SCHED_NEW, "New Sc&hedule...");
@@ -272,6 +286,8 @@ void MainFrame::BuildMenu() {
     inv->Append(ID_INV_PRICES, "Enter Prices by &Hand...\tCtrl+Shift+P");
     inv->Append(ID_INV_HISTORY, "Price Histor&y...\tCtrl+Shift+H");
     inv->Append(ID_INV_QUOTE_SETTINGS, "Online &Quote Settings...");
+    inv->AppendSeparator();
+    inv->Append(ID_INV_LOTS, "&Lots...\tCtrl+L");
     auto* rep = reportsMenu_ = new wxMenu;
     rep->Append(ID_VIEW_REPORTS + 0, "Reports &Home");
     rep->AppendSeparator();
@@ -592,6 +608,34 @@ void MainFrame::BuildMenu() {
         attachui::LinkTo(this, ctx_, t);
     }, ID_ATTACH_LINK);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { NavigateTo(NavRequest{ViewId::Attachments}); }, ID_ATTACH_LIST);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { NavigateTo(NavRequest{ViewId::Journal}); }, ID_GENERAL_JOURNAL);
+    // register view modes: the shown register (or the first bank register)
+    Bind(wxEVT_MENU, [this](wxCommandEvent& e) {
+        if (current_ != ViewId::Register) NavigateTo(NavRequest{ViewId::Register, currentAccount_});
+        if (current_ != ViewId::Register) return;
+        static_cast<RegisterView*>(View(ViewId::Register))->SetMode(static_cast<RegisterMode>(e.GetId() - ID_REG_BASIC));
+    }, ID_REG_BASIC, ID_REG_JOURNAL);
+    Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) {
+        auto* rv = static_cast<RegisterView*>(View(ViewId::Register));
+        e.Check(rv && static_cast<int>(rv->Mode()) == e.GetId() - ID_REG_BASIC);
+    }, ID_REG_BASIC, ID_REG_JOURNAL);
+    // lots: the holding selected on the holdings screen, else the shown investment account's largest
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) {
+        if (current_ == ViewId::Holdings) {
+            static_cast<HoldingsView*>(View(ViewId::Holdings))->ShowLots();
+            return;
+        }
+        if (current_ == ViewId::Lots) return;
+        tf::Id acct = tf::investmentAccountOf(*ctx_.ledger, currentAccount_);
+        if (acct == tf::kNoId)
+            for (auto& a : ctx_.ledger->accounts())
+                if (tf::isInvestmentAccount(a) && !a.hidden) { acct = a.id; break; }
+        if (acct == tf::kNoId) {
+            SetStatusText("There is no investment account yet: lots come from buying shares in one.", 0);
+            return;
+        }
+        NavigateTo(NavRequest{ViewId::Lots, acct});
+    }, ID_INV_LOTS);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) {
         if (current_ == ViewId::Categories) { static_cast<CategoriesView*>(View(ViewId::Categories))->NewCategory(false); return; }
         tf::Id made = catui::NewCategory(this, ctx_);
@@ -712,7 +756,12 @@ void MainFrame::NavigateTo(const NavRequest& req) {
     v->RefreshExternal();
     if (!r.state.empty()) v->ApplyState(r.state);
     book_->ChangeSelection(static_cast<size_t>(pageIndex_[r.view]));
-    sidebar_->SetCurrent(r.view, r.view == ViewId::Register || r.view == ViewId::Reconcile || r.view == ViewId::Holdings ? r.accountId : tf::kNoId,
+    tf::Id sideAcct = r.view == ViewId::Register || r.view == ViewId::Reconcile || r.view == ViewId::Holdings ? r.accountId : tf::kNoId;
+    if (r.view == ViewId::Lots) {
+        sideAcct = v->SelectedAccount();
+        currentAccount_ = sideAcct;
+    }
+    sidebar_->SetCurrent(r.view == ViewId::Lots ? ViewId::Holdings : r.view, sideAcct,
                          r.view == ViewId::Find ? static_cast<FindView*>(View(ViewId::Find))->CurrentSearch() : tf::kNoId);
     UpdateTitle();
 }

@@ -19,7 +19,9 @@
 #include "Attachments.h"
 #include "ScheduleDialogs.h"
 #include "Widgets.h"
+#include "Journal.h"
 #include "views/RegisterEntry.h"
+#include "views/SplitEditor.h"
 
 using theme::colors;
 using theme::Font;
@@ -276,11 +278,12 @@ private:
 
 class RegisterSearchBox : public wxPanel {
 public:
-    explicit RegisterSearchBox(wxWindow* parent) : wxPanel(parent, wxID_ANY, wxDefaultPosition, wxSize(224, 34)) {
+    explicit RegisterSearchBox(wxWindow* parent) : wxPanel(parent, wxID_ANY, wxDefaultPosition, wxSize(172, 34)) {
         SetBackgroundStyle(wxBG_STYLE_PAINT);
-        SetMinSize(wxSize(224, 34));
+        SetMinSize(wxSize(172, 34));
         text_ = new wxTextCtrl(this, wxID_ANY, "", wxDefaultPosition, wxDefaultSize, wxBORDER_NONE);
-        text_->SetHint("Search transactions");
+        text_->SetHint("Search");
+        text_->SetName("Search transactions");
         text_->SetFont(theme::font(Font::Body));
         text_->SetBackgroundColour(colors().surface);
         text_->Bind(wxEVT_SET_FOCUS, [this](wxFocusEvent& e) { Refresh(); e.Skip(); });
@@ -332,6 +335,113 @@ private:
     wxTextCtrl* text_;
 };
 
+// ---------------------------------------------------------------- view mode toggle
+
+// Three small segments, each a drawn picture of its mode: basic ledger (single lines), auto-split
+// (one transaction open) and transaction journal (every transaction open). Keyboard: Left / Right
+// (or Home / End) when focused; screen readers see three radio buttons.
+class RegisterModeToggle : public wxWindow {
+public:
+    explicit RegisterModeToggle(wxWindow* parent) : wxWindow(parent, wxID_ANY, wxDefaultPosition, wxSize(3 * kSeg + 4, 34), wxBORDER_NONE | wxWANTS_CHARS) {
+        SetBackgroundStyle(wxBG_STYLE_PAINT);
+        SetMinSize(wxSize(3 * kSeg + 4, 34));
+        SetName("Register view");
+        Bind(wxEVT_PAINT, &RegisterModeToggle::OnPaint, this);
+        Bind(wxEVT_MOTION, [this](wxMouseEvent& e) {
+            int h = HitTest(e.GetX());
+            if (h != hover_) {
+                hover_ = h;
+                SetToolTip(h >= 0 ? wxString(kTips[h]) : wxString());
+                Refresh();
+            }
+        });
+        Bind(wxEVT_LEAVE_WINDOW, [this](wxMouseEvent&) { hover_ = -1; Refresh(); });
+        Bind(wxEVT_LEFT_DOWN, [this](wxMouseEvent& e) {
+            int h = HitTest(e.GetX());
+            if (h >= 0) Pick(h);
+        });
+        Bind(wxEVT_SET_FOCUS, [this](wxFocusEvent& e) { Refresh(); e.Skip(); });
+        Bind(wxEVT_KILL_FOCUS, [this](wxFocusEvent& e) { Refresh(); e.Skip(); });
+        Bind(wxEVT_KEY_DOWN, [this](wxKeyEvent& e) {
+            switch (e.GetKeyCode()) {
+                case WXK_LEFT: if (sel_ > 0) Pick(sel_ - 1); return;
+                case WXK_RIGHT: if (sel_ < 2) Pick(sel_ + 1); return;
+                case WXK_HOME: Pick(0); return;
+                case WXK_END: Pick(2); return;
+                case WXK_TAB: HandleAsNavigationKey(e); return;
+                default: e.Skip();
+            }
+        });
+        auto* acc = new SimpleAccessible(this);
+        acc->count = [] { return 3; };
+        acc->name = [](int id) { return id == 0 ? wxString("Register view") : wxString(kNames[id - 1]); };
+        acc->role = [](int id) { return id == 0 ? wxROLE_SYSTEM_GROUPING : wxROLE_SYSTEM_RADIOBUTTON; };
+        acc->state = [this](int id) { return id > 0 && id - 1 == sel_ ? static_cast<long>(wxACC_STATE_SYSTEM_CHECKED) : 0L; };
+        acc->rect = [](int id) { return wxRect(2 + (id - 1) * kSeg, 2, kSeg, 30); };
+        acc->action = [this](int id) { if (id > 0) Pick(id - 1); };
+        acc->actionName = [](int) { return wxString("Select"); };
+        acc->description = [](int id) { return id == 0 ? wxString("Basic ledger, Auto-split or Transaction journal (Left / Right)") : wxString(); };
+        SetAccessible(acc);
+    }
+    std::function<void(int)> onChange;
+    void SetSelection(int i) { sel_ = i; Refresh(); }
+    int Selection() const { return sel_; }
+
+private:
+    static constexpr int kSeg = 34;
+    static inline const wchar_t* kNames[3] = {L"Basic ledger", L"Auto-split ledger", L"Transaction journal"};
+    static inline const wchar_t* kTips[3] = {L"Basic ledger: one line per transaction (Ctrl+Shift+1)",
+                                             L"Auto-split: the selected transaction shows all its lines (Ctrl+Shift+2)",
+                                             L"Transaction journal: every transaction shows all its lines (Ctrl+Shift+3)"};
+    int HitTest(int x) const {
+        int i = (x - 2) / kSeg;
+        return x >= 2 && i >= 0 && i < 3 ? i : -1;
+    }
+    void Pick(int i) {
+        if (i == sel_) return;
+        sel_ = i;
+        Refresh();
+        if (onChange) onChange(i);
+    }
+    void OnPaint(wxPaintEvent&) {
+        wxAutoBufferedPaintDC dc(this);
+        auto& c = colors();
+        dc.SetBackground(wxBrush(GetParent()->GetBackgroundColour()));
+        dc.Clear();
+        wxRect r = GetClientRect();
+        theme::fillRoundRect(dc, r, theme::kRadius + 1, c.surfaceAlt, HasFocus() && theme::focusRings() ? c.accent : c.border);
+        for (int i = 0; i < 3; ++i) {
+            wxRect seg(2 + i * kSeg, 2, kSeg, r.height - 4);
+            bool sel = i == sel_;
+            if (sel) theme::fillRoundRect(dc, seg, theme::kRadius, c.surface, c.border);
+            else if (i == hover_) theme::fillRoundRect(dc, seg, theme::kRadius, c.border);
+            wxColour ink = sel ? c.accent : c.textMuted;
+            wxColour soft = sel ? theme::blend(c.accent, c.surface, 0.45) : theme::blend(c.textMuted, c.surfaceAlt, 0.45);
+            int x0 = seg.x + 9, x1 = seg.GetRight() - 8;
+            int y = seg.y + 7;
+            dc.SetPen(*wxTRANSPARENT_PEN);
+            auto bar = [&](int x, int yy, int w, const wxColour& col) {
+                dc.SetBrush(wxBrush(col));
+                dc.DrawRectangle(x, yy, w, 2);
+            };
+            if (i == 0) {
+                for (int k = 0; k < 4; ++k) bar(x0, y + k * 4, x1 - x0, ink);
+            } else if (i == 1) {
+                bar(x0, y, x1 - x0, ink);
+                bar(x0 + 4, y + 4, x1 - x0 - 4, soft);
+                bar(x0 + 4, y + 8, x1 - x0 - 4, soft);
+                bar(x0, y + 12, x1 - x0, ink);
+            } else {
+                bar(x0, y, x1 - x0, ink);
+                bar(x0 + 4, y + 4, x1 - x0 - 4, soft);
+                bar(x0, y + 8, x1 - x0, ink);
+                bar(x0 + 4, y + 12, x1 - x0 - 4, soft);
+            }
+        }
+    }
+    int sel_ = 0, hover_ = -1;
+};
+
 // ---------------------------------------------------------------- column header (top of the table card)
 
 class RegisterColumnHeader : public wxWindow {
@@ -353,9 +463,25 @@ public:
             dc.SetFont(theme::font(Font::SmallBold));
             dc.SetTextForeground(c.textMuted);
             bool cc = view_->IsCreditCard();
+            bool lines = view_->Mode() != RegisterMode::Basic;
             const wxString names[] = {"Date", "Num", "Payee", "Category", "Memo", "", cc ? "Charge" : "Payment",
                                       cc ? "Payment" : "Deposit", "", "Balance"};
             int y = (kColHeadH - dc.GetTextExtent("Ag").y) / 2;
+            if (lines) {
+                // split lines read as debits and credits: say so under the amount columns
+                int y1 = 3, y2 = 3 + dc.GetTextExtent("Ag").y - 1;
+                for (int i : {RegisterColumns::Out, RegisterColumns::In}) {
+                    dc.SetFont(theme::font(Font::SmallBold));
+                    dc.SetTextForeground(c.textMuted);
+                    theme::drawTextRight(dc, names[i], cols.x[i] + cols.w[i] - kCellPad, y1);
+                    dc.SetFont(theme::font(Font::Small));
+                    dc.SetTextForeground(c.textFaint);
+                    theme::drawTextRight(dc, i == RegisterColumns::Out ? "credit" : "debit", cols.x[i] + cols.w[i] - kCellPad, y2);
+                }
+                dc.SetFont(theme::font(Font::SmallBold));
+                dc.SetTextForeground(c.textMuted);
+                dc.DrawText(wxString(L"Category  \x00B7  lines"), cols.x[RegisterColumns::Category] + kCellPad, y);
+            }
             for (int i = 0; i < RegisterColumns::Count; ++i) {
                 bool right = i == RegisterColumns::Out || i == RegisterColumns::In || i == RegisterColumns::Balance;
                 if (i == RegisterColumns::Attach) {
@@ -366,6 +492,8 @@ public:
                     drawGlyph(dc, glyph::Check, 8, c.textMuted, cols.x[i] + cols.w[i] / 2, kColHeadH / 2);
                     dc.SetFont(theme::font(Font::SmallBold));
                     dc.SetTextForeground(c.textMuted);
+                } else if (lines && (i == RegisterColumns::Out || i == RegisterColumns::In || i == RegisterColumns::Category)) {
+                    // drawn above
                 } else if (right) {
                     theme::drawTextRight(dc, names[i], cols.x[i] + cols.w[i] - kCellPad, y);
                 } else {
@@ -405,7 +533,16 @@ public:
                        (s.daysUntil < 0 ? wxString::Format(", %d days overdue", -s.daysUntil) : wxString());
             }
             auto& r = rows_[it.row];
-            if (it.kind == Item::Child) return wxString("Split line");
+            if (it.kind == Item::Editor) return wxString("Split editor");
+            if (it.kind == Item::Child) {
+                if (it.all) {
+                    auto& sp = AllSplitsOf(r.txnId)[static_cast<size_t>(it.child)];
+                    return "Line: " + view_->CategoryLabel(sp.accountId) + (sp.accountId == view_->AccountId() ? wxString(" (this account)") : wxString()) +
+                           (sp.amount.cents >= 0 ? ", debit " + theme::money(sp.amount) : ", credit " + theme::money(-sp.amount)) +
+                           (sp.memo.empty() ? wxString() : ", " + theme::u8(sp.memo));
+                }
+                return wxString("Split line");
+            }
             wxString att;
             if (auto a = att_.find(r.txnId); a != att_.end())
                 att = wxString::Format(", %d attachment%s", a->second.count, a->second.count == 1 ? "" : "s") +
@@ -424,7 +561,11 @@ public:
         };
         acc->focusedChild = [this] { return sel_ + 1; };
         SetAccessible(acc);
-        Bind(wxEVT_SIZE, [this](wxSizeEvent& e) { UpdateVirtual(); Refresh(); e.Skip(); });
+        Bind(wxEVT_SIZE, [this](wxSizeEvent& e) { UpdateVirtual(); Refresh(); e.Skip(); CallAfter([this] { PlaceEditor(); }); });
+        for (auto evt : {wxEVT_SCROLLWIN_TOP, wxEVT_SCROLLWIN_BOTTOM, wxEVT_SCROLLWIN_LINEUP, wxEVT_SCROLLWIN_LINEDOWN, wxEVT_SCROLLWIN_PAGEUP,
+                         wxEVT_SCROLLWIN_PAGEDOWN, wxEVT_SCROLLWIN_THUMBTRACK, wxEVT_SCROLLWIN_THUMBRELEASE})
+            Bind(evt, [this](wxScrollWinEvent& e) { e.Skip(); CallAfter([this] { PlaceEditor(); }); });
+        Bind(wxEVT_MOUSEWHEEL, [this](wxMouseEvent& e) { e.Skip(); CallAfter([this] { PlaceEditor(); }); });
         Bind(wxEVT_MOTION, [this](wxMouseEvent& e) {
             if (ctx_.screenshotMode) return;  // the real mouse must not change a screenshot
             int r = ItemAt(e.GetPosition());
@@ -486,9 +627,11 @@ public:
                 Refresh();
                 return;
             }
-            sel_ = it.kind == Item::Child ? ParentOf(r) : r;
+            if (it.kind == Item::Editor) return;
+            SetSelItem(it.kind == Item::Child ? ParentOf(r) : r);
+            if (r >= static_cast<int>(items_.size())) return;
             int x = CalcUnscrolledPosition(e.GetPosition()).x;
-            if (it.kind == Item::Txn) {
+            if (sel_ >= 0 && items_[sel_].kind == Item::Txn && items_[sel_].row == it.row && it.kind == Item::Txn) {
                 auto& row = rows_[it.row];
                 if (InCol(x, RegisterColumns::Attach)) {
                     tf::Id t = row.txnId;
@@ -498,27 +641,28 @@ public:
                     return;
                 }
                 if (InCol(x, RegisterColumns::Cleared)) view_->ToggleCleared(row.txnId, row.splitId);
-                else if (row.splitCount > 2 && InCol(x, RegisterColumns::Category)) ToggleSplit(row.txnId);
+                else if (mode_ == RegisterMode::Basic && row.splitCount > 2 && InCol(x, RegisterColumns::Category)) ToggleSplit(row.txnId);
             }
             Refresh();
         });
         Bind(wxEVT_LEFT_DCLICK, [this](wxMouseEvent& e) {
             int r = ItemAt(e.GetPosition());
-            if (r < 0 || items_[r].kind == Item::Month || items_[r].kind == Item::SchedHead) return;
+            if (r < 0 || items_[r].kind == Item::Month || items_[r].kind == Item::SchedHead || items_[r].kind == Item::Editor) return;
             if (items_[r].kind == Item::Sched) {
                 view_->EnterScheduled(sched_[items_[r].sched], false);
                 return;
             }
             int p = items_[r].kind == Item::Child ? ParentOf(r) : r;
             auto& row = rows_[items_[p].row];
-            if (row.splitCount > 2) ToggleSplit(row.txnId);
+            if (mode_ == RegisterMode::Basic && row.splitCount > 2 && items_[r].kind == Item::Txn && InCol(CalcUnscrolledPosition(e.GetPosition()).x, RegisterColumns::Category))
+                ToggleSplit(row.txnId);
             else view_->BeginEdit(row.txnId);
         });
         Bind(wxEVT_RIGHT_DOWN, [this](wxMouseEvent& e) {
             SetFocus();
             int r = ItemAt(e.GetPosition());
-            if (r >= 0 && items_[r].kind != Item::Month && items_[r].kind != Item::SchedHead) {
-                sel_ = items_[r].kind == Item::Child ? ParentOf(r) : r;
+            if (r >= 0 && items_[r].kind != Item::Month && items_[r].kind != Item::SchedHead && items_[r].kind != Item::Editor) {
+                SetSelItem(items_[r].kind == Item::Child ? ParentOf(r) : r);
                 Refresh();
             }
             ContextMenu(ClientToScreen(e.GetPosition()));
@@ -544,10 +688,10 @@ public:
                 case WXK_HOME: sel_ = -1; MoveSel(+1); break;
                 case WXK_END: sel_ = static_cast<int>(items_.size()); MoveSel(-1); break;
                 case WXK_RIGHT:
-                    if (sel && sel->splitCount > 2 && !expanded_.count(sel->txnId)) ToggleSplit(sel->txnId);
+                    if (mode_ == RegisterMode::Basic && sel && sel->splitCount > 2 && !expanded_.count(sel->txnId)) ToggleSplit(sel->txnId);
                     break;
                 case WXK_LEFT:
-                    if (sel && expanded_.count(sel->txnId)) ToggleSplit(sel->txnId);
+                    if (mode_ == RegisterMode::Basic && sel && expanded_.count(sel->txnId)) ToggleSplit(sel->txnId);
                     break;
                 case WXK_SPACE:
                     if (sel) view_->ToggleCleared(sel->txnId, sel->splitId);
@@ -567,6 +711,8 @@ public:
         all_ = std::move(rows);
         std::reverse(all_.begin(), all_.end());  // newest first
         splitCache_.clear();
+        allSplitCache_.clear();
+        if (editTxn_ != tf::kNoId && !ctx_.ledger->transaction(editTxn_)) editTxn_ = tf::kNoId;
         ApplyFilter(filter, status);
     }
 
@@ -602,6 +748,7 @@ public:
             if (rows_[i].txnId == txnId) { row = static_cast<int>(i); break; }
         if (row < 0) return false;
         collapsed_.erase(rows_[row].date.monthKey());
+        if (mode_ == RegisterMode::AutoSplit) openTxn_ = txnId;
         Rebuild();
         sel_ = -1;
         for (size_t i = 0; i < items_.size(); ++i)
@@ -639,8 +786,52 @@ public:
         auto* tr = SelectedRow();
         view_->ShowRowMenu(tr ? tr->txnId : tf::kNoId, tr ? tr->splitId : tf::kNoId, SelectedSched(), screenPt);
     }
-    void ScrollTop() { Scroll(0, 0); }
-    void ScrollBottom() { Scroll(0, static_cast<int>(items_.size())); }
+    void PlaceEditorNow() { PlaceEditor(); }
+    void ScrollTop() { Scroll(0, 0); PlaceEditor(); }
+    void ScrollBottom() { Scroll(0, static_cast<int>(items_.size())); PlaceEditor(); }
+    void SetMode(RegisterMode m) {
+        mode_ = m;
+        tf::Id selTxn = SelectedRow() ? SelectedRow()->txnId : tf::kNoId;
+        Rebuild();
+        Reselect(selTxn);
+    }
+    // The inline editor covers the transaction's row and as many rows below as it needs.
+    void BeginInline(tf::Id txnId, SplitEditor* ed) {
+        editor_ = ed;
+        editTxn_ = txnId;
+        Rebuild();
+        Reselect(txnId);
+        EnsureEditorVisible();
+    }
+    void EndInline() {
+        editTxn_ = tf::kNoId;
+        Rebuild();
+    }
+    tf::Id InlineTxn() const { return editTxn_; }
+    void EditorResized() {
+        if (editTxn_ == tf::kNoId) return;
+        tf::Id selTxn = SelectedRow() ? SelectedRow()->txnId : tf::kNoId;
+        int top = GetViewStart().y;
+        Rebuild();
+        Reselect(selTxn);
+        Scroll(0, top);
+        PlaceEditor();
+        EnsureEditorVisible();
+    }
+    void EnsureEditorVisible() {
+        int first = -1, n = 0;
+        for (size_t i = 0; i < items_.size(); ++i)
+            if ((items_[i].kind == Item::Txn && rows_[items_[i].row].txnId == editTxn_) || (items_[i].kind == Item::Editor)) {
+                if (first < 0) first = static_cast<int>(i);
+                ++n;
+            }
+        if (first < 0) return;
+        int top = GetViewStart().y;
+        int visible = std::max(1, GetClientSize().y / kRowH);
+        if (first < top) Scroll(0, first);
+        else if (first + n > top + visible) Scroll(0, std::max(0, std::min(first, first + n - visible)));
+        PlaceEditor();
+    }
     // Expands the newest split transaction (screenshot state "split").
     void ExpandFirstSplit() {
         for (auto& r : rows_)
@@ -698,7 +889,8 @@ private:
     }
 
     struct Item {
-        enum Kind { Month, Txn, Child, SchedHead, Sched } kind = Txn;
+        enum Kind { Month, Txn, Child, SchedHead, Sched, Editor } kind = Txn;
+        bool all = false;   // Child: one of all the lines (AutoSplit / Journal), debit / credit
         int sched = -1;     // index into sched_ (Sched)
         int row = -1;       // index into rows_ (Txn, Child)
         int child = -1;     // index into the split cache (Child)
@@ -726,9 +918,65 @@ private:
         int n = static_cast<int>(items_.size());
         int i = sel_ + dir;
         while (i >= 0 && i < n && items_[i].kind != Item::Txn && items_[i].kind != Item::Sched) i += dir;
-        if (i >= 0 && i < n) sel_ = i;
+        if (i >= 0 && i < n) SetSelItem(i);
         EnsureVisible(sel_);
         Refresh();
+    }
+    // Selects item i; in AutoSplit the newly selected transaction opens (and the previous closes).
+    void SetSelItem(int i) {
+        bool changed = i != sel_;
+        sel_ = i;
+        if (!changed || mode_ != RegisterMode::AutoSplit) return;
+        tf::Id t = SelectedRow() ? SelectedRow()->txnId : tf::kNoId;
+        if (t == openTxn_) return;
+        openTxn_ = t;
+        Rebuild();
+        Reselect(t);
+        // keep the opened lines in view
+        if (sel_ >= 0) {
+            int last = sel_;
+            while (last + 1 < static_cast<int>(items_.size()) && items_[last + 1].kind == Item::Child) ++last;
+            int first = GetViewStart().y, visible = std::max(1, GetClientSize().y / kRowH);
+            if (last >= first + visible - 1) Scroll(0, std::max(0, std::min(sel_, last - visible + 2)));
+        }
+    }
+    void Reselect(tf::Id txn) {
+        sel_ = -1;
+        for (size_t i = 0; i < items_.size(); ++i)
+            if (items_[i].kind == Item::Txn && rows_[items_[i].row].txnId == txn) sel_ = static_cast<int>(i);
+    }
+    // Every split of a transaction: this account's first, then the debits, then the credits.
+    const std::vector<tf::Split>& AllSplitsOf(tf::Id txnId) {
+        auto it = allSplitCache_.find(txnId);
+        if (it != allSplitCache_.end()) return it->second;
+        std::vector<tf::Split> v;
+        if (auto t = ctx_.ledger->transaction(txnId)) v = t->splits;
+        tf::Id self = view_->AccountId();
+        std::stable_sort(v.begin(), v.end(), [self](const tf::Split& a, const tf::Split& b) {
+            bool ao = a.accountId == self, bo = b.accountId == self;
+            if (ao != bo) return ao;
+            return (a.amount.cents >= 0) > (b.amount.cents >= 0);
+        });
+        return allSplitCache_.emplace(txnId, std::move(v)).first->second;
+    }
+    // Puts the inline editor over its rows (or hides it).
+    void PlaceEditor() {
+        if (!editor_) return;
+        int first = -1, n = 0;
+        if (editTxn_ != tf::kNoId)
+            for (size_t i = 0; i < items_.size(); ++i)
+                if ((items_[i].kind == Item::Txn && rows_[items_[i].row].txnId == editTxn_) || items_[i].kind == Item::Editor) {
+                    if (first < 0) first = static_cast<int>(i);
+                    ++n;
+                }
+        if (first < 0) {
+            if (editor_->IsShown()) editor_->Hide();
+            return;
+        }
+        wxPoint p = CalcScrolledPosition(wxPoint(0, first * kRowH));
+        wxRect want(0, p.y, GetClientSize().x, n * kRowH);
+        if (editor_->GetRect() != want) editor_->SetSize(want);
+        if (!editor_->IsShown()) editor_->Show();
     }
 
     void ToggleMonth(int key) {
@@ -809,6 +1057,28 @@ private:
             t.kind = Item::Txn;
             t.row = static_cast<int>(i);
             items_.push_back(t);
+            if (editor_ && editTxn_ != tf::kNoId && r.txnId == editTxn_) {
+                // the editor's header sits on the transaction's own row; its lines and footer below
+                for (int k = 1; k < editor_->RowsNeeded(); ++k) {
+                    Item ed;
+                    ed.kind = Item::Editor;
+                    ed.row = static_cast<int>(i);
+                    items_.push_back(ed);
+                }
+                continue;
+            }
+            if (mode_ == RegisterMode::Journal || (mode_ == RegisterMode::AutoSplit && r.txnId == openTxn_)) {
+                auto& sp = AllSplitsOf(r.txnId);
+                for (size_t k = 0; k < sp.size(); ++k) {
+                    Item c;
+                    c.kind = Item::Child;
+                    c.all = true;
+                    c.row = static_cast<int>(i);
+                    c.child = static_cast<int>(k);
+                    items_.push_back(c);
+                }
+                continue;
+            }
             if (r.splitCount > 2 && expanded_.count(r.txnId)) {
                 auto& sp = SplitsOf(r.txnId);
                 for (size_t k = 0; k < sp.size(); ++k) {
@@ -822,6 +1092,7 @@ private:
         }
         hover_ = -1;
         UpdateVirtual();
+        PlaceEditor();
         Refresh();
     }
 
@@ -1045,7 +1316,9 @@ private:
                 continue;
             }
 
+            if (it.kind == Item::Editor) continue;
             auto& r = rows_[it.row];
+            if (it.kind == Item::Txn && editor_ && r.txnId == editTxn_ && editTxn_ != tf::kNoId) continue;
             bool selected = sel_ >= 0 && ParentOf(i) == sel_ && (i == sel_ || it.kind == Item::Child);
             if (selected || i == hover_) {
                 dc.SetPen(*wxTRANSPARENT_PEN);
@@ -1061,6 +1334,48 @@ private:
                 dc.DrawLine(rr.x, y, rr.GetRight() + 1, y);
             }
 
+            if (it.kind == Item::Child && it.all) {
+                auto& sp = AllSplitsOf(r.txnId)[static_cast<size_t>(it.child)];
+                if (!selected && i != hover_) {
+                    dc.SetPen(*wxTRANSPARENT_PEN);
+                    dc.SetBrush(wxBrush(theme::blend(c.surface, c.appBg, 0.45)));
+                    dc.DrawRectangle(rr);
+                }
+                int cx = cols.x[RegisterColumns::Payee] + kCellPad + 6;
+                dc.SetPen(wxPen(c.borderStrong));
+                bool lastChild = i + 1 >= static_cast<int>(items_.size()) || items_[i + 1].kind != Item::Child;
+                dc.DrawLine(cx, y - 2, cx, lastChild ? y + kRowH / 2 : y + kRowH);
+                dc.DrawLine(cx, y + kRowH / 2, cx + 8, y + kRowH / 2);
+                bool self = sp.accountId == view_->AccountId();
+                bool credit = sp.amount.cents < 0;
+                // debits first; credits a step to the right, as a journal reads
+                int ax = cx + 14 + (credit ? 18 : 0);
+                if (self) {
+                    auto* a = ctx_.ledger->account(sp.accountId);
+                    drawGlyph(dc, glyph::Transfer, 8.5, c.accent, ax + 6, ty + textH / 2 + 1);
+                    dc.SetFont(theme::font(Font::BodyBold));
+                    dc.SetTextForeground(c.text);
+                    theme::drawTextEllipsized(dc, a ? theme::u8(a->name) : wxString(), ax + 18, ty, cols.x[RegisterColumns::Memo] - ax - 30);
+                } else {
+                    DrawCategory(dc, sp.accountId, ax, ty, cols.x[RegisterColumns::Memo] - ax - kCellPad, false);
+                }
+                dc.SetFont(theme::font(Font::Body));
+                dc.SetTextForeground(c.textMuted);
+                if (!sp.memo.empty() && sp.memo != r.memo)
+                    theme::drawTextEllipsized(dc, theme::u8(sp.memo), cols.x[RegisterColumns::Memo] + kCellPad, ty, cols.w[RegisterColumns::Memo] - 2 * kCellPad);
+                dc.SetFont(theme::font(Font::Numeric));
+                dc.SetTextForeground(self ? c.text : c.textMuted);
+                if (credit) rightText(theme::money(-sp.amount), RegisterColumns::Out);
+                else rightText(theme::money(sp.amount), RegisterColumns::In);
+                if (sp.state != tf::ClearState::Uncleared) {
+                    dc.SetFont(theme::font(Font::Small));
+                    dc.SetTextForeground(sp.state == tf::ClearState::Reconciled ? c.positive : c.textFaint);
+                    wxString m = sp.state == tf::ClearState::Reconciled ? "R" : "C";
+                    auto msz = dc.GetTextExtent(m);
+                    dc.DrawText(m, cols.x[RegisterColumns::Cleared] + (cols.w[RegisterColumns::Cleared] - msz.x) / 2, y + (kRowH - msz.y) / 2);
+                }
+                continue;
+            }
             if (it.kind == Item::Child) {
                 auto& sp = SplitsOf(r.txnId)[it.child];
                 if (!selected && i != hover_) {
@@ -1098,7 +1413,16 @@ private:
                                       cols.w[RegisterColumns::Payee] - 2 * kCellPad);
             int catX = cols.x[RegisterColumns::Category] + kCellPad;
             int catW = cols.w[RegisterColumns::Category] - 2 * kCellPad;
-            if (r.splitCount > 2) {
+            bool linesShown = i + 1 < static_cast<int>(items_.size()) && items_[i + 1].kind == Item::Child && items_[i + 1].all;
+            if (linesShown && r.splitCount > 2) {
+                drawGlyph(dc, glyph::ChevronDown, 7, c.accent, catX + 5, y + kRowH / 2);
+                dc.SetFont(theme::font(Font::Body));
+                dc.SetTextForeground(c.accent);
+                dc.DrawText("Split", catX + 16, ty);
+                int sx = catX + 16 + dc.GetTextExtent("Split").x;
+                dc.SetTextForeground(c.textMuted);
+                dc.DrawText(wxString::Format(L"  %d lines", r.splitCount), sx, ty);
+            } else if (r.splitCount > 2) {
                 bool open = expanded_.count(r.txnId) > 0;
                 drawGlyph(dc, open ? glyph::ChevronDown : glyph::ChevronRight, 7, c.accent, catX + 5, y + kRowH / 2);
                 dc.SetFont(theme::font(Font::Body));
@@ -1177,6 +1501,11 @@ private:
     std::set<tf::Id> expanded_;
     std::set<int> collapsed_;
     std::map<tf::Id, std::vector<tf::Split>> splitCache_;
+    std::map<tf::Id, std::vector<tf::Split>> allSplitCache_;
+    RegisterMode mode_ = RegisterMode::Basic;
+    tf::Id openTxn_ = tf::kNoId;   // AutoSplit: the transaction shown open
+    tf::Id editTxn_ = tf::kNoId;   // inline editor on this transaction
+    SplitEditor* editor_ = nullptr;
     wxString filter_;
     RegisterStatusFilter status_ = RegisterStatusFilter::All;
     int hover_ = -1, sel_ = -1;
@@ -1206,6 +1535,8 @@ RegisterView::RegisterView(wxWindow* parent, AppContext& ctx) : ViewBase(parent,
     auto* bs = new wxBoxSizer(wxHORIZONTAL);
     status_ = new SegmentedControl(bar, {"All", "Uncleared", "Cleared", "Reconciled"});
     status_->onChange = [this](int) { Refilter(); };
+    modeToggle_ = new RegisterModeToggle(bar);
+    modeToggle_->onChange = [this](int m) { SetMode(static_cast<RegisterMode>(m)); };
     search_ = new RegisterSearchBox(bar);
     search_->Text()->Bind(wxEVT_TEXT, [this](wxCommandEvent& e) { Refilter(); e.Skip(); });
     schedBtn_ = new FlatButton(bar, "Scheduled", ButtonStyle::Ghost);
@@ -1236,13 +1567,10 @@ RegisterView::RegisterView(wxWindow* parent, AppContext& ctx) : ViewBase(parent,
     auto* rec = rec_ = new FlatButton(bar, "Reconcile", ButtonStyle::Secondary);
     rec->onClick = [this] { ctx_.navigate(NavRequest{ViewId::Reconcile, account_}); };
     auto* add = add_ = new FlatButton(bar, "+ New transaction", ButtonStyle::Primary);
-    add->onClick = [this] {
-        if (RefuseIfClosed()) return;
-        entry_->Clear();
-        entry_->FocusPayee();
-    };
+    add->onClick = [this] { NewTransaction(); };
     bs->Add(status_, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, kMargin);
     bs->Add(search_, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, 12);
+    bs->Add(modeToggle_, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, 10);
     bs->AddStretchSpacer(1);
     bs->Add(printChecks_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4);
     bs->Add(attachBtn_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4);
@@ -1257,9 +1585,29 @@ RegisterView::RegisterView(wxWindow* parent, AppContext& ctx) : ViewBase(parent,
     s->Add(colHeader_, 0, wxEXPAND | wxTOP, 4);
     entry_ = new RegisterEntryRow(this, this, ctx);
     s->Add(entry_, 0, wxEXPAND);
+    newSplit_ = new SplitEditor(this, this, ctx, false);
+    newSplit_->Hide();
+    s->Add(newSplit_, 0, wxEXPAND | wxTOP, 4);
     grid_ = new RegisterGrid(this, this, ctx);
     s->Add(grid_, 1, wxEXPAND);
+    gridEditor_ = new SplitEditor(grid_, this, ctx, true);
+    gridEditor_->Hide();
     SetSizer(s);
+    newSplit_->onSizeChanged = [this] { LayoutNewSplit(); };
+    newSplit_->onSaved = [this](tf::Id id) {
+        newSplit_->StartNew();
+        LayoutNewSplit();
+        grid_->SelectTxn(id);
+        newSplit_->FocusPayee();
+    };
+    newSplit_->onCancel = [this] {
+        newSplit_->StartNew();
+        LayoutNewSplit();
+        grid_->SetFocus();
+    };
+    gridEditor_->onSizeChanged = [this] { grid_->EditorResized(); };
+    gridEditor_->onSaved = [this](tf::Id id) { EndInline(id); };
+    gridEditor_->onCancel = [this] { EndInline(grid_->InlineTxn()); };
     Bind(wxEVT_SIZE, [this](wxSizeEvent& e) {
         cols_.layout(e.GetSize().x);
         e.Skip();
@@ -1275,13 +1623,86 @@ RegisterView::RegisterView(wxWindow* parent, AppContext& ctx) : ViewBase(parent,
     });
 }
 
+void RegisterView::LayoutNewSplit() {
+    newSplit_->SetMinSize(wxSize(-1, newSplit_->HeightNeeded() + 10));
+    Layout();
+    newSplit_->Refresh();
+}
+
+void RegisterView::ShowEntryForMode() {
+    bool closed = IsClosed();
+    bool split = mode_ != RegisterMode::Basic;
+    bool editingInline = grid_->InlineTxn() != tf::kNoId;
+    bool showEntry = !closed && !split;
+    bool showSplit = !closed && split && !editingInline;
+    bool changed = entry_->IsShown() != showEntry || newSplit_->IsShown() != showSplit;
+    entry_->Show(showEntry);
+    newSplit_->Show(showSplit);
+    if (showSplit) newSplit_->SetMinSize(wxSize(-1, newSplit_->HeightNeeded() + 10));
+    if (changed) Layout();
+}
+
+void RegisterView::SetMode(RegisterMode m, bool remember) {
+    if (remember && account_ != tf::kNoId) ctx_.ledger->setMeta("register_mode:" + std::to_string(account_), std::to_string(static_cast<int>(m)));
+    bool was = mode_ != RegisterMode::Basic;
+    mode_ = m;
+    modeToggle_->SetSelection(static_cast<int>(m));
+    grid_->SetMode(m);
+    if (!was && m != RegisterMode::Basic) newSplit_->StartNew();
+    ShowEntryForMode();
+    colHeader_->Refresh();
+    if (ctx_.setStatus) {
+        const char* what[] = {"Basic ledger: one line per transaction.", "Auto-split: the selected transaction shows all its lines; Enter edits them.",
+                              "Transaction journal: every transaction shows all its lines as debits and credits; Enter edits one."};
+        ctx_.setStatus(wxString(what[static_cast<int>(m)]) + "  (View menu, Ctrl+Shift+1 / 2 / 3; remembered for this account)");
+    }
+}
+
+void RegisterView::NewTransaction() {
+    if (RefuseIfClosed()) return;
+    if (grid_->InlineTxn() != tf::kNoId) EndInline(grid_->InlineTxn());
+    if (mode_ != RegisterMode::Basic) {
+        newSplit_->StartNew();
+        ShowEntryForMode();
+        LayoutNewSplit();
+        newSplit_->FocusPayee();
+        return;
+    }
+    entry_->Clear();
+    entry_->FocusPayee();
+}
+
+void RegisterView::EditInline(tf::Id txnId) {
+    if (RefuseIfClosed()) return;
+    if (!gridEditor_->Load(txnId)) return;
+    grid_->BeginInline(txnId, gridEditor_);
+    ShowEntryForMode();
+    gridEditor_->FocusPayee();
+}
+
+void RegisterView::EndInline(tf::Id select) {
+    grid_->EndInline();
+    gridEditor_->Hide();
+    ShowEntryForMode();
+    if (mode_ != RegisterMode::Basic) {
+        newSplit_->StartNew();
+        LayoutNewSplit();
+    }
+    if (select != tf::kNoId) grid_->SelectTxn(select);
+    grid_->SetFocus();
+}
+
 void RegisterView::OnSizeChanged() {
     cols_.layout(GetClientSize().x);
     summary_->Refresh();
     colHeader_->Refresh();
     entry_->SendSizeEvent();
     entry_->Refresh();
+    newSplit_->SendSizeEvent();
+    newSplit_->Refresh();
     grid_->Refresh();
+    grid_->PlaceEditorNow();
+    gridEditor_->SendSizeEvent();
 }
 
 tf::Date RegisterView::Today() const { return ctx_.screenshotMode && ctx_.today.valid() ? ctx_.today : tf::Date::today(); }
@@ -1318,9 +1739,18 @@ tf::Id RegisterView::CategoryFromLabel(const wxString& s) const {
 
 void RegisterView::Navigate(const NavRequest& req) {
     if (req.accountId != tf::kNoId && req.accountId != account_) {
+        if (grid_->InlineTxn() != tf::kNoId) {
+            grid_->EndInline();
+            gridEditor_->Hide();
+        }
         account_ = req.accountId;
         search_->ChangeValue("");
         status_->SetSelection(0);
+        std::string m = ctx_.ledger->meta("register_mode:" + std::to_string(account_), "0");
+        int mi = std::atoi(m.c_str());
+        mode_ = mi >= 0 && mi <= 2 ? static_cast<RegisterMode>(mi) : RegisterMode::Basic;
+        modeToggle_->SetSelection(static_cast<int>(mode_));
+        grid_->SetMode(mode_);
         Reload();
         grid_->ScrollTop();
     }
@@ -1401,16 +1831,20 @@ void RegisterView::Reload() {
     grid_->SetAttachments(tf::attachmentSummaries(*ctx_.ledger));
     grid_->SetRows(std::move(rows), search_->GetValue(), static_cast<RegisterStatusFilter>(status_->Selection()));
     entry_->Reset();
+    newSplit_->Relayout();
+    if (!newSplit_->HasFocusInside()) newSplit_->StartNew();
+    if (grid_->InlineTxn() != tf::kNoId) gridEditor_->Relayout();
+    else if (gridEditor_->IsShown()) gridEditor_->Hide();
     // A closed account keeps its history readable but takes no new postings: no entry row,
     // no "+ New transaction", no reconcile until it is reopened.
     bool closed = IsClosed();
-    if (entry_->IsShown() == closed) {
-        entry_->Show(!closed);
+    if (add_->IsShown() == closed) {
         add_->Show(!closed);
         rec_->Show(!closed);
         add_->GetParent()->Layout();
-        Layout();
     }
+    ShowEntryForMode();
+    Layout();
     colHeader_->Refresh();
 }
 
@@ -1505,6 +1939,26 @@ bool RegisterView::ApplyState(const wxString& state) {
         entry_->Demo();
         return true;
     }
+    if (state == "journal" || state == "autosplit") {
+        // the mode for this screenshot only (the book in memory); the latest paycheck edited inline
+        SetMode(state == "journal" ? RegisterMode::Journal : RegisterMode::AutoSplit, false);
+        auto st = ctx_.ledger->db().prepare(
+            "SELECT t.id FROM transactions t WHERE t.id IN (SELECT txn_id FROM splits WHERE account_id=?) "
+            "AND (SELECT COUNT(*) FROM splits x WHERE x.txn_id=t.id)>2 ORDER BY t.date DESC, t.id DESC LIMIT 1");
+        st.bind(1, account_);
+        tf::Id t = st.step() ? st.i64(0) : tf::kNoId;
+        grid_->ScrollTop();
+        if (t != tf::kNoId) {
+            if (state == "journal") {
+                EditInline(t);
+                CallAfter([this] { gridEditor_->DemoFocus(3, 3); });
+            } else {
+                grid_->SelectTxn(t);
+                grid_->SetFocus();
+            }
+        }
+        return true;
+    }
     if (state == "calendar") {
         entry_->DemoCalendar();
         return true;
@@ -1564,8 +2018,8 @@ void RegisterView::BeginEdit(tf::Id txnId) {
     if (RefuseIfClosed()) return;
     auto t = ctx_.ledger->transaction(txnId);
     if (!t) return;
-    if (t->splits.size() > 2) {
-        if (ctx_.setStatus) ctx_.setStatus("Split transactions open in the split editor (not yet implemented)");
+    if (mode_ != RegisterMode::Basic || t->splits.size() > 2) {
+        EditInline(txnId);
         return;
     }
     entry_->Load(*t);

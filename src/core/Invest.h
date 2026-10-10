@@ -28,6 +28,12 @@
 //     basis and realized gains always follow the history. A change that would leave a later sale
 //     selling shares that are no longer there is refused (nothing is written).
 //
+//   * Which lots a disposal uses: the shares chosen lot by lot (specific identification, stored with
+//     the sale as `picks`), else one chosen lot (`lotTxnId`), else the sale's method: first in first
+//     out, last in first out, highest cost or lowest cost first. A new sale takes the investment
+//     account's default method (FIFO unless changed); changing the default later never changes a
+//     past sale. reassignLots() changes the lots of a past sale and re-derives its splits.
+//
 // All mutating functions throw std::invalid_argument with a plain-language reason and leave the
 // book untouched on failure (they run inside one DbTxn). UI code wraps them in makeSnapshot().
 #pragma once
@@ -130,6 +136,21 @@ bool actionUsesShares(InvAction a);      // Buy, Sell, Reinvest, AddShares, Remo
 bool isAcquisition(InvAction a);         // Buy, Reinvest, AddShares
 bool isDisposal(InvAction a);            // Sell, RemoveShares
 
+// How a disposal chooses lots when no lot is picked by hand.
+enum class LotMethod : int { FIFO = 0, LIFO = 1, HighestCost = 2, LowestCost = 3, Specific = 4 };
+constexpr int kLotMethodCount = 5;
+const char* lotMethodName(LotMethod m);   // "First in, first out (FIFO)", ...
+const char* lotMethodShort(LotMethod m);  // "FIFO", "LIFO", "Highest cost", "Lowest cost", "Specific lots"
+// Shares taken from one lot (the acquisition transaction) by a disposal.
+struct LotPick {
+    Id lotTxnId = kNoId;
+    int64_t qty = 0;
+    bool operator==(const LotPick&) const = default;
+};
+// "123:50000,456:50000" <-> picks (stored in inv_txn.lot_picks)
+std::string formatLotPicks(const std::vector<LotPick>& p);
+std::vector<LotPick> parseLotPicks(const std::string& s);
+
 struct InvTxn {
     Id txnId = kNoId;            // existing transaction (edit), or kNoId (new)
     Id accountId = kNoId;        // the investment account
@@ -143,7 +164,11 @@ struct InvTxn {
     Id otherAccountId = kNoId;   // Transfer: the other account. Add/Remove shares: the offset
                                  // (default Equity:Opening Balances). Income/fee: override.
     int64_t splitNum = 0, splitDen = 0;  // Split: num new shares for every den old ones
-    Id lotTxnId = kNoId;         // Sell/Remove: sell from this acquisition's lot (else FIFO)
+    Id lotTxnId = kNoId;         // Sell/Remove: sell from this acquisition's lot (else the method)
+    int lotMethod = -1;          // Sell/Remove: a LotMethod; -1 = the account's default (new) or
+                                 // what the sale already uses (edit)
+    std::vector<LotPick> picks;  // Sell/Remove: shares from each lot (specific identification);
+                                 // they must add up to qty. Empty: lotTxnId, else the method.
     std::string memo;
     std::string newSymbol;       // preview only: a security that is not in the book yet
 };
@@ -177,6 +202,8 @@ struct InvPreview {
     Date cashLowestDate;
     std::vector<Lot> lotsUsed;    // Sell/Remove: the shares and basis taken from each lot
     std::vector<Lot> lotsAvailable;  // Sell/Remove: lots held on that date (for a lot picker)
+    LotMethod lotMethod = LotMethod::FIFO;  // Sell/Remove: the method used when no lot is picked
+    bool lotsPicked = false;      // Sell/Remove: lots picked by hand (picks, kept from the sale being edited)
     bool ok() const { return error.empty(); }
 };
 
@@ -215,6 +242,105 @@ std::optional<InvTxn> invTxn(const Ledger& l, Id txnId, Id accountId);
 // Re-derives every disposal and split of one holding account from its history (rewrites only
 // what changed). Throws when the history oversells.
 void rebuildHolding(Ledger& l, Id holdingAccountId);
+
+// ---- lots ----
+// Holding period: long term when sold more than one year after acquiring (the day after the
+// anniversary), e.g. bought 10/01/2026: short term through 10/01/2027, long term from 10/02/2027.
+Date longTermFrom(Date acquired);
+inline bool isLongTerm(Date acquired, Date sold) { return sold >= longTermFrom(acquired); }
+
+// The investment account's default lot method for new sales (FIFO when never set).
+LotMethod accountLotMethod(const Ledger& l, Id investmentAccount);
+void setAccountLotMethod(Ledger& l, Id investmentAccount, LotMethod m);
+
+// One disposal's use of one lot.
+struct LotSale {
+    Id saleTxnId = kNoId;
+    Date date;
+    InvAction action = InvAction::Sell;  // Sell or RemoveShares (or a removal made elsewhere)
+    int64_t qty = 0;
+    Money proceeds;                      // net of commission, allocated by shares; removals: = basis
+    Money basis;
+    Money gain;                          // proceeds - basis (0 for removals)
+    bool longTerm = false;
+};
+
+// One acquisition (a buy, reinvestment or shares added) and what became of it.
+struct LotDetail {
+    Id txnId = kNoId;
+    Date acquired;
+    InvAction action = InvAction::Buy;
+    int64_t qtyAcquired = 0;     // shares as acquired
+    Money cost;                  // cost basis as acquired (commission included)
+    Money commission;
+    int64_t qty = 0;             // shares still held (after splits)
+    Money remainingCost;         // their basis
+    int64_t costPerShare = 0;    // remainingCost / qty (or cost / qtyAcquired when sold out), as a price
+    Money value;                 // qty x latest price
+    Money unrealized;            // value - remainingCost
+    Date longTermDate;           // longTermFrom(acquired)
+    std::vector<LotSale> sales;  // oldest first
+    Money realized;              // sum of the sales' gains
+    int64_t qtySold = 0;
+    bool open() const { return qty > 0; }
+};
+
+// One disposal with every lot it used.
+struct SaleDetail {
+    Id txnId = kNoId;
+    Date date;
+    InvAction action = InvAction::Sell;
+    bool stored = true;          // false: a removal made elsewhere (always FIFO)
+    int64_t qty = 0;
+    int64_t price = 0;
+    Money commission;
+    Money proceeds, basis, gain;
+    LotMethod method = LotMethod::FIFO;
+    bool specific = false;       // lots picked by hand (picks or one chosen lot)
+    std::vector<LotPick> picks;  // as stored (specific)
+    std::vector<Lot> used;       // shares and basis taken from each lot
+};
+
+struct HoldingLots {
+    Id holdingAccount = kNoId;
+    Id investmentAccount = kNoId;
+    Security security;
+    std::string error;           // the history oversells (cannot happen in a consistent book)
+    int64_t price = 0;
+    Date priceDate;
+    bool priced = false;
+    int64_t qty = 0;
+    Money cost, value, unrealized, realized;
+    Money realizedShort, realizedLong;
+    std::vector<LotDetail> lots;  // every acquisition, oldest first (sold-out lots included)
+    std::vector<SaleDetail> sales;  // every disposal, oldest first
+    const LotDetail* lot(Id txnId) const;
+    const SaleDetail* sale(Id txnId) const;
+};
+// Replays a holding account (kind Security) with its lots. `asOf`: prices for market value.
+HoldingLots holdingLots(const Ledger& l, Id holdingAccount, std::optional<Date> asOf = std::nullopt);
+
+// Changing which lots a past disposal used.
+struct LotReassign {
+    std::string error;           // why it can't be saved (picks don't add up, a later sale oversells)
+    Id saleTxnId = kNoId;
+    int64_t qty = 0;             // shares the sale disposes of
+    std::vector<Lot> available;  // lots held just before the sale (qty and basis on that date)
+    Money basisBefore, gainBefore;
+    std::vector<Lot> usedBefore;
+    Money basisAfter, gainAfter; // with the new choice
+    std::vector<Lot> usedAfter;
+    HoldingLots after;           // the whole holding with the new choice
+    bool changed = false;        // the choice differs from what the sale uses now
+    bool ok() const { return error.empty(); }
+};
+// picks empty: by `method` (no hand-picked lots). Otherwise the picks must add up to the sale's shares.
+LotReassign previewLotReassign(const Ledger& l, Id saleTxnId, const std::vector<LotPick>& picks, LotMethod method);
+// Writes the new choice and re-derives the sale's splits (and every later disposal). Throws with
+// the preview's error. UI code wraps it in makeSnapshot() for undo.
+void reassignLots(Ledger& l, Id saleTxnId, const std::vector<LotPick>& picks, LotMethod method);
+// The holding account a disposal belongs to (kNoId when txnId is not a disposal of shares).
+Id holdingOfSale(const Ledger& l, Id txnId);
 
 // ---- views ----
 struct InvRegisterRow {

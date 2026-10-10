@@ -487,7 +487,8 @@ namespace {
 std::optional<InvTxn> loadStored(const Ledger& l, Id txnId) {
     auto st = l.db().prepare(
         "SELECT i.account_id,i.action,i.security_id,i.qty,i.price,i.commission,i.amount,i.other_account_id,i.split_num,"
-        "i.split_den,i.lot_txn_id,t.date,t.memo FROM inv_txn i JOIN transactions t ON t.id=i.txn_id WHERE i.txn_id=?");
+        "i.split_den,i.lot_txn_id,t.date,t.memo,i.lot_method,i.lot_picks FROM inv_txn i JOIN transactions t ON t.id=i.txn_id "
+        "WHERE i.txn_id=?");
     st.bind(1, txnId);
     if (!st.step()) return std::nullopt;
     InvTxn t;
@@ -505,18 +506,23 @@ std::optional<InvTxn> loadStored(const Ledger& l, Id txnId) {
     t.lotTxnId = st.i64(10);
     t.date = Date(st.i32(11));
     t.memo = st.str(12);
+    t.lotMethod = st.i32(13);
+    t.picks = parseLotPicks(st.str(14));
     return t;
 }
 
 void storeRow(Ledger& l, const InvTxn& t) {
     auto st = l.db().prepare(
         "INSERT INTO inv_txn(txn_id,account_id,action,security_id,qty,price,commission,amount,other_account_id,split_num,"
-        "split_den,lot_txn_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(txn_id) DO UPDATE SET account_id=excluded.account_id,"
-        "action=excluded.action,security_id=excluded.security_id,qty=excluded.qty,price=excluded.price,"
-        "commission=excluded.commission,amount=excluded.amount,other_account_id=excluded.other_account_id,"
-        "split_num=excluded.split_num,split_den=excluded.split_den,lot_txn_id=excluded.lot_txn_id");
+        "split_den,lot_txn_id,lot_method,lot_picks) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(txn_id) DO UPDATE SET "
+        "account_id=excluded.account_id,action=excluded.action,security_id=excluded.security_id,qty=excluded.qty,"
+        "price=excluded.price,commission=excluded.commission,amount=excluded.amount,other_account_id=excluded.other_account_id,"
+        "split_num=excluded.split_num,split_den=excluded.split_den,lot_txn_id=excluded.lot_txn_id,"
+        "lot_method=excluded.lot_method,lot_picks=excluded.lot_picks");
+    bool disposal = isDisposal(t.action);
     st.bindAll(t.txnId, t.accountId, static_cast<int>(t.action), t.securityId, t.qty, t.price, t.commission.cents,
-               t.amount.cents, t.otherAccountId, t.splitNum, t.splitDen, t.lotTxnId);
+               t.amount.cents, t.otherAccountId, t.splitNum, t.splitDen, disposal ? t.lotTxnId : kNoId,
+               disposal ? std::max(0, t.lotMethod) : 0, disposal ? formatLotPicks(t.picks) : std::string());
     st.run();
 }
 
@@ -577,9 +583,25 @@ int64_t lotShares(const std::vector<Lot>& lots) {
     return s;
 }
 
-// Takes `need` shares from the lots (one lot when lotTxn is set, else first in first out).
+// Cost per share comparison without rounding: a.cost / a.qty <=> b.cost / b.qty.
+int compareCostPerShare(const Lot& a, const Lot& b) {
+    if (a.qty <= 0 || b.qty <= 0) return a.qty <= 0 ? (b.qty <= 0 ? 0 : -1) : 1;
+#if defined(_MSC_VER)
+    int64_t xh, yh;
+    uint64_t xl = static_cast<uint64_t>(_mul128(a.cost.cents, b.qty, &xh));
+    uint64_t yl = static_cast<uint64_t>(_mul128(b.cost.cents, a.qty, &yh));
+    if (xh != yh) return xh < yh ? -1 : 1;
+    return xl < yl ? -1 : xl > yl ? 1 : 0;
+#else
+    __int128 x = static_cast<__int128>(a.cost.cents) * b.qty, y = static_cast<__int128>(b.cost.cents) * a.qty;
+    return x < y ? -1 : x > y ? 1 : 0;
+#endif
+}
+
+// Takes `need` shares from the lots: the picks of `rule` when it has some (specific
+// identification), else its one chosen lot, else by its method (FIFO when rule is null).
 // Returns false (and a reason) when there are not enough shares.
-bool consume(std::vector<Lot>& lots, int64_t need, Id lotTxn, Money& basis, std::vector<Lot>& used, std::string& why) {
+bool consume(std::vector<Lot>& lots, int64_t need, const InvTxn* rule, Money& basis, std::vector<Lot>& used, std::string& why) {
     basis = Money();
     used.clear();
     if (need <= 0) return true;
@@ -590,8 +612,28 @@ bool consume(std::vector<Lot>& lots, int64_t need, Id lotTxn, Money& basis, std:
         basis += part;
         used.push_back({lot.txnId, lot.date, n, part});
     };
-    if (lotTxn != kNoId) {
-        auto it = std::find_if(lots.begin(), lots.end(), [&](const Lot& x) { return x.txnId == lotTxn; });
+    auto findLot = [&](Id id) { return std::find_if(lots.begin(), lots.end(), [&](const Lot& x) { return x.txnId == id; }); };
+    if (rule && !rule->picks.empty()) {
+        int64_t sum = 0;
+        for (auto& p : rule->picks) {
+            if (p.qty <= 0) { why = "Each lot needs a number of shares above zero."; return false; }
+            sum += p.qty;
+        }
+        if (sum != need) {
+            why = "The lots chosen add up to " + formatQty(sum) + " shares, but the sale is " + formatQty(need) + ".";
+            return false;
+        }
+        for (auto& p : rule->picks) {
+            auto it = findLot(p.lotTxnId);
+            if (it == lots.end()) { why = "A chosen lot is not held on that date."; return false; }
+            if (it->qty < p.qty) {
+                why = "The lot bought " + it->date.us() + " holds only " + formatQty(it->qty) + " shares then.";
+                return false;
+            }
+        }
+        for (auto& p : rule->picks) take(*findLot(p.lotTxnId), p.qty);
+    } else if (rule && rule->lotTxnId != kNoId) {
+        auto it = findLot(rule->lotTxnId);
         if (it == lots.end()) {
             why = "The chosen lot is no longer held.";
             return false;
@@ -606,11 +648,19 @@ bool consume(std::vector<Lot>& lots, int64_t need, Id lotTxn, Money& basis, std:
             why = "only " + formatQty(lotShares(lots)) + " held";
             return false;
         }
+        LotMethod m = rule && rule->lotMethod > 0 && rule->lotMethod < kLotMethodCount ? static_cast<LotMethod>(rule->lotMethod) : LotMethod::FIFO;
+        std::vector<size_t> order(lots.size());
+        for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+        if (m == LotMethod::LIFO) std::reverse(order.begin(), order.end());
+        else if (m == LotMethod::HighestCost)
+            std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return compareCostPerShare(lots[a], lots[b]) > 0; });
+        else if (m == LotMethod::LowestCost)
+            std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return compareCostPerShare(lots[a], lots[b]) < 0; });
         int64_t left = need;
-        for (auto& lot : lots) {
+        for (size_t i : order) {
             if (left == 0) break;
-            int64_t n = std::min(left, lot.qty);
-            if (n > 0) take(lot, n);
+            int64_t n = std::min(left, lots[i].qty);
+            if (n > 0) take(lots[i], n);
             left -= n;
         }
     }
@@ -647,7 +697,7 @@ bool applyEvent(const HEvent& e, std::vector<Lot>& lots, Applied& out, std::stri
         if (isAcquisition(t.action)) {
             lots.push_back({e.txnId, e.date, e.synthetic ? t.qty : e.qty, e.synthetic ? acquisitionCost(t) : e.amount});
         } else if (isDisposal(t.action)) {
-            if (!consume(lots, t.qty, t.lotTxnId, out.basis, out.used, why)) return false;
+            if (!consume(lots, t.qty, &t, out.basis, out.used, why)) return false;
         } else if (t.action == InvAction::Split) {
             int64_t before = lotShares(lots);
             if (t.splitNum > 0 && t.splitDen > 0)
@@ -661,11 +711,9 @@ bool applyEvent(const HEvent& e, std::vector<Lot>& lots, Applied& out, std::stri
         if (e.qty > 0) {
             lots.push_back({e.txnId, e.date, e.qty, e.amount});
         } else if (e.qty < 0) {
-            Money basis;
-            std::vector<Lot> used;
             std::string ignore;
-            if (!consume(lots, -e.qty, kNoId, basis, used, ignore)) lots.clear();
-            Money diff = -e.amount - basis;  // what it actually removed vs FIFO
+            if (!consume(lots, -e.qty, nullptr, out.basis, out.used, ignore)) lots.clear();
+            Money diff = -e.amount - out.basis;  // what it actually removed vs FIFO
             if (!lots.empty()) lots.front().cost -= diff;
         } else if (!e.amount.isZero() && !lots.empty()) {
             lots.back().cost += e.amount;
@@ -840,11 +888,43 @@ std::vector<CashMove> cashMoves(const Ledger& l, Id acct, Id exclude) {
 
 // ---------------------------------------------------------------- preview
 
+namespace {
+// Fills in how a disposal chooses lots when the caller left it open (lotMethod -1): an edit keeps
+// what the sale uses (its method, and its hand-picked lots while they still add up to the
+// shares), a new sale takes the account's default. Other actions carry no lot choice.
+void resolveLotChoice(const Ledger& l, InvTxn& t) {
+    if (!isDisposal(t.action)) {
+        t.lotTxnId = kNoId;
+        t.lotMethod = 0;
+        t.picks.clear();
+        return;
+    }
+    if (t.lotMethod >= 0) return;
+    if (t.txnId != kNoId) {
+        if (auto old = loadStored(l, t.txnId); old && isDisposal(old->action) && old->accountId == t.accountId && old->securityId == t.securityId) {
+            t.lotMethod = old->lotMethod;
+            if (t.picks.empty() && t.lotTxnId == kNoId && !old->picks.empty()) {
+                int64_t sum = 0;
+                for (auto& x : old->picks) sum += x.qty;
+                if (sum == t.qty) t.picks = old->picks;
+            }
+            return;
+        }
+    }
+    t.lotMethod = static_cast<int>(accountLotMethod(l, t.accountId));
+}
+}  // namespace
+
 InvPreview previewInvTxn(const Ledger& l, const InvTxn& tIn) {
     InvPreview p;
     InvTxn t = tIn;
     auto* acct = l.account(t.accountId);
     if (!acct || !isInvestmentAccount(*acct)) { p.error = "Choose an investment account."; return p; }
+    resolveLotChoice(l, t);
+    if (isDisposal(t.action)) {
+        p.lotMethod = static_cast<LotMethod>(std::clamp(t.lotMethod, 0, kLotMethodCount - 1));
+        p.lotsPicked = !t.picks.empty();
+    }
     if (!t.date.valid()) { p.error = "Enter the date as mm/dd/yyyy."; return p; }
     std::optional<Security> sec;
     bool newSec = false;
@@ -923,7 +1003,7 @@ InvPreview previewInvTxn(const Ledger& l, const InvTxn& tIn) {
                 p.sharesBefore = a.sharesBefore;
                 p.lotsAvailable = a.lotsBefore;
                 if (!ok) {
-                    if (t.lotTxnId != kNoId) p.error = why;
+                    if (t.lotTxnId != kNoId || !t.picks.empty()) p.error = why;
                     else
                         p.error = "You hold " + formatQty(a.sharesBefore) + " " + sec->symbol + " on " + dateText(t.date) +
                                   ", so you can't " + (t.action == InvAction::Sell ? "sell " : "remove ") + formatQty(t.qty) + ".";
@@ -1079,6 +1159,7 @@ Id writeInvTxn(Ledger& l, InvTxn t, bool allowWarning, bool edit) {
     }
     if (t.action == InvAction::AddShares && t.amount.isZero() && t.price > 0) t.amount = valueOf(t.qty, t.price);
     if (!actionUsesSecurity(t.action)) t.securityId = kNoId;
+    resolveLotChoice(l, t);
     InvPreview p = previewInvTxn(l, t);
     if (!p.ok()) fail(p.error);
     if (!p.warning.empty() && !allowWarning) fail(p.warning);
@@ -1477,6 +1558,307 @@ Money unrealizedGain(const Ledger& l, std::optional<Date> asOf) {
         g += mv - (it == bal.end() ? Money() : it->second);
     }
     return g;
+}
+
+// ---------------------------------------------------------------- lots
+
+const char* lotMethodName(LotMethod m) {
+    switch (m) {
+        case LotMethod::FIFO: return "First in, first out (FIFO)";
+        case LotMethod::LIFO: return "Last in, first out (LIFO)";
+        case LotMethod::HighestCost: return "Highest cost first";
+        case LotMethod::LowestCost: return "Lowest cost first";
+        case LotMethod::Specific: return "Specific lots (choose at each sale)";
+    }
+    return "";
+}
+
+const char* lotMethodShort(LotMethod m) {
+    switch (m) {
+        case LotMethod::FIFO: return "FIFO";
+        case LotMethod::LIFO: return "LIFO";
+        case LotMethod::HighestCost: return "Highest cost";
+        case LotMethod::LowestCost: return "Lowest cost";
+        case LotMethod::Specific: return "Specific lots";
+    }
+    return "";
+}
+
+std::string formatLotPicks(const std::vector<LotPick>& p) {
+    std::string out;
+    for (auto& x : p) {
+        if (!out.empty()) out += ",";
+        out += std::to_string(x.lotTxnId) + ":" + std::to_string(x.qty);
+    }
+    return out;
+}
+
+std::vector<LotPick> parseLotPicks(const std::string& s) {
+    std::vector<LotPick> out;
+    size_t i = 0;
+    while (i < s.size()) {
+        size_t comma = s.find(',', i);
+        std::string part = s.substr(i, comma == std::string::npos ? std::string::npos : comma - i);
+        size_t colon = part.find(':');
+        if (colon != std::string::npos) {
+            try {
+                LotPick p{std::stoll(part.substr(0, colon)), std::stoll(part.substr(colon + 1))};
+                if (p.lotTxnId != kNoId && p.qty > 0) out.push_back(p);
+            } catch (...) {
+            }
+        }
+        if (comma == std::string::npos) break;
+        i = comma + 1;
+    }
+    return out;
+}
+
+Date longTermFrom(Date acquired) { return acquired.addMonths(12).addDays(1); }
+
+LotMethod accountLotMethod(const Ledger& l, Id inv) {
+    std::string v = l.meta("lot_method:" + std::to_string(inv));
+    if (v.empty()) return LotMethod::FIFO;
+    int m = std::atoi(v.c_str());
+    return m >= 0 && m < kLotMethodCount ? static_cast<LotMethod>(m) : LotMethod::FIFO;
+}
+
+void setAccountLotMethod(Ledger& l, Id inv, LotMethod m) {
+    l.setMeta("lot_method:" + std::to_string(inv), std::to_string(static_cast<int>(m)));
+    l.touch();
+}
+
+const LotDetail* HoldingLots::lot(Id txnId) const {
+    for (auto& x : lots)
+        if (x.txnId == txnId) return &x;
+    return nullptr;
+}
+
+const SaleDetail* HoldingLots::sale(Id txnId) const {
+    for (auto& x : sales)
+        if (x.txnId == txnId) return &x;
+    return nullptr;
+}
+
+namespace {
+LotMethod methodOf(int m) { return m >= 0 && m < kLotMethodCount ? static_cast<LotMethod>(m) : LotMethod::FIFO; }
+
+struct ReplayResult {
+    HoldingLots h;
+    Id errorTxn = kNoId;  // the event that failed
+    std::string why;
+    std::map<Id, std::vector<Lot>> available;  // disposal -> lots just before it
+};
+
+ReplayResult replayLots(const Ledger& l, Id holding, const std::vector<HEvent>& ev, std::optional<Date> asOf) {
+    ReplayResult rr;
+    HoldingLots& h = rr.h;
+    h.holdingAccount = holding;
+    auto* a = l.account(holding);
+    if (!a) return rr;
+    h.investmentAccount = a->parentId;
+    if (auto s = security(l, a->securityId)) h.security = *s;
+    else h.security.symbol = a->name;
+    std::vector<Lot> lots;
+    std::map<Id, size_t> idx;
+    for (auto& e : ev) {
+        Applied ap;
+        std::string why;
+        size_t before = lots.size();
+        if (!applyEvent(e, lots, ap, why)) {
+            rr.errorTxn = e.txnId;
+            rr.why = why;
+            h.error = oversold(e, h.security.symbol, why);
+            break;
+        }
+        bool acq = e.inv ? isAcquisition(e.inv->action) : e.qty > 0;
+        bool disp = e.inv ? isDisposal(e.inv->action) : e.qty < 0;
+        if (acq && lots.size() > before) {
+            LotDetail d;
+            d.txnId = e.txnId;
+            d.acquired = e.date;
+            d.action = e.inv ? e.inv->action : InvAction::AddShares;
+            d.qtyAcquired = lots.back().qty;
+            d.cost = lots.back().cost;
+            if (e.inv && e.inv->action == InvAction::Buy) d.commission = e.inv->commission;
+            d.longTermDate = longTermFrom(e.date);
+            idx[e.txnId] = h.lots.size();
+            h.lots.push_back(d);
+        }
+        if (disp) {
+            SaleDetail sd;
+            sd.txnId = e.txnId;
+            sd.date = e.date;
+            sd.stored = e.inv.has_value();
+            sd.action = e.inv ? e.inv->action : InvAction::RemoveShares;
+            sd.qty = e.inv ? e.inv->qty : -e.qty;
+            if (e.inv) {
+                sd.price = e.inv->price;
+                sd.commission = e.inv->commission;
+                sd.method = methodOf(e.inv->lotMethod);
+                sd.picks = e.inv->picks;
+                sd.specific = !e.inv->picks.empty() || e.inv->lotTxnId != kNoId;
+            }
+            bool sell = sd.action == InvAction::Sell;
+            sd.basis = ap.basis;
+            sd.proceeds = sell ? valueOf(sd.qty, sd.price) - sd.commission : ap.basis;
+            sd.gain = sell ? sd.proceeds - sd.basis : Money();
+            sd.used = ap.used;
+            rr.available[e.txnId] = ap.lotsBefore;
+            int64_t total = 0;
+            for (auto& u : ap.used) total += u.qty;
+            Money allocated;
+            for (size_t i = 0; i < ap.used.size(); ++i) {
+                auto& u = ap.used[i];
+                LotSale ls;
+                ls.saleTxnId = e.txnId;
+                ls.date = e.date;
+                ls.action = sd.action;
+                ls.qty = u.qty;
+                ls.basis = u.cost;
+                if (sell) {
+                    ls.proceeds = i + 1 == ap.used.size() ? sd.proceeds - allocated : Money(mulDivRound(sd.proceeds.cents, u.qty, total));
+                    allocated += ls.proceeds;
+                    ls.gain = ls.proceeds - ls.basis;
+                } else {
+                    ls.proceeds = ls.basis;
+                }
+                ls.longTerm = isLongTerm(u.date, e.date);
+                if (auto it = idx.find(u.txnId); it != idx.end()) {
+                    auto& d = h.lots[it->second];
+                    d.sales.push_back(ls);
+                    d.realized += ls.gain;
+                    d.qtySold += ls.qty;
+                }
+                if (ls.longTerm) h.realizedLong += ls.gain;
+                else h.realizedShort += ls.gain;
+            }
+            h.realized += sd.gain;
+            h.sales.push_back(std::move(sd));
+        }
+    }
+    for (auto& lot : lots)
+        if (auto it = idx.find(lot.txnId); it != idx.end()) {
+            h.lots[it->second].qty = lot.qty;
+            h.lots[it->second].remainingCost = lot.cost;
+        }
+    for (auto& d : h.lots) {
+        h.qty += d.qty;
+        h.cost += d.remainingCost;
+    }
+    if (auto lp = latestPrice(l, a->securityId, asOf)) {
+        h.price = lp->price;
+        h.priceDate = lp->date;
+        h.priced = true;
+    } else if (h.qty > 0) {
+        h.price = priceOf(h.cost, h.qty);
+    }
+    for (auto& d : h.lots) {
+        d.costPerShare = d.qty > 0 ? priceOf(d.remainingCost, d.qty) : d.qtyAcquired > 0 ? priceOf(d.cost, d.qtyAcquired) : 0;
+        d.value = valueOf(d.qty, h.price);
+        d.unrealized = d.value - d.remainingCost;
+        h.value += d.value;
+    }
+    h.unrealized = h.value - h.cost;
+    return rr;
+}
+
+std::vector<LotPick> normalizePicks(const std::vector<LotPick>& picks) {
+    std::vector<LotPick> out;
+    for (auto& p : picks) {
+        if (p.qty <= 0 || p.lotTxnId == kNoId) continue;
+        auto it = std::find_if(out.begin(), out.end(), [&](const LotPick& x) { return x.lotTxnId == p.lotTxnId; });
+        if (it != out.end()) it->qty += p.qty;
+        else out.push_back(p);
+    }
+    return out;
+}
+}  // namespace
+
+HoldingLots holdingLots(const Ledger& l, Id holding, std::optional<Date> asOf) {
+    auto* a = l.account(holding);
+    if (!a || !isSecurityAccount(*a)) return {};
+    return replayLots(l, holding, holdingEvents(l, holding, kNoId), asOf).h;
+}
+
+Id holdingOfSale(const Ledger& l, Id txnId) {
+    auto t = l.transaction(txnId);
+    if (!t) return kNoId;
+    for (auto& s : t->splits)
+        if (auto* a = l.account(s.accountId); a && isSecurityAccount(*a) && s.quantity < 0) return a->id;
+    return kNoId;
+}
+
+LotReassign previewLotReassign(const Ledger& l, Id saleTxnId, const std::vector<LotPick>& picksIn, LotMethod method) {
+    LotReassign r;
+    r.saleTxnId = saleTxnId;
+    Id holding = holdingOfSale(l, saleTxnId);
+    if (holding == kNoId) {
+        r.error = "That transaction does not sell or remove shares.";
+        return r;
+    }
+    auto ev = holdingEvents(l, holding, kNoId);
+    auto it = std::find_if(ev.begin(), ev.end(), [&](const HEvent& e) { return e.txnId == saleTxnId; });
+    if (it == ev.end() || !it->inv || !isDisposal(it->inv->action)) {
+        r.error = "Only sales and removals recorded as investment actions can use chosen lots.";
+        return r;
+    }
+    r.qty = it->inv->qty;
+    auto before = replayLots(l, holding, ev, std::nullopt);
+    if (auto* sb = before.h.sale(saleTxnId)) {
+        r.basisBefore = sb->basis;
+        r.gainBefore = sb->gain;
+        r.usedBefore = sb->used;
+    }
+    if (auto av = before.available.find(saleTxnId); av != before.available.end()) r.available = av->second;
+    std::vector<LotPick> picks = normalizePicks(picksIn);
+    InvTxn& x = *it->inv;
+    bool changed = x.picks != picks || x.lotTxnId != kNoId || methodOf(x.lotMethod) != method;
+    x.picks = picks;
+    x.lotTxnId = kNoId;
+    x.lotMethod = static_cast<int>(method);
+    r.changed = changed;
+    if (picks.empty() && method == LotMethod::Specific) {
+        r.error = "Choose how many shares come from each lot.";
+        r.after = before.h;
+        return r;
+    }
+    auto after = replayLots(l, holding, ev, std::nullopt);
+    r.after = after.h;
+    if (!after.h.error.empty()) {
+        if (after.errorTxn == saleTxnId) {
+            r.error = after.why;
+            if (!r.error.empty()) r.error[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(r.error[0])));
+            if (!r.error.empty() && r.error.back() != '.') r.error += ".";
+        } else {
+            r.error = "This would leave a later sale without enough shares: " + after.h.error;
+        }
+        return r;
+    }
+    if (auto* sa = after.h.sale(saleTxnId)) {
+        r.basisAfter = sa->basis;
+        r.gainAfter = sa->gain;
+        r.usedAfter = sa->used;
+    }
+    return r;
+}
+
+void reassignLots(Ledger& l, Id saleTxnId, const std::vector<LotPick>& picks, LotMethod method) {
+    auto r = previewLotReassign(l, saleTxnId, picks, method);
+    if (!r.ok()) fail(r.error);
+    auto stored = loadStored(l, saleTxnId);
+    if (!stored) fail("That sale no longer exists.");
+    Id holding = holdingOfSale(l, saleTxnId);
+    guarded(l, [&] {
+        DbTxn tx(l.db());
+        InvTxn t = *stored;
+        t.picks = normalizePicks(picks);
+        t.lotTxnId = kNoId;
+        t.lotMethod = static_cast<int>(method);
+        storeRow(l, t);
+        rebuildHolding(l, holding);
+        tx.commit();
+        l.touch();
+    });
 }
 
 }  // namespace tf

@@ -792,6 +792,8 @@ HoldingsView::HoldingsView(wxWindow* parent, AppContext& ctx) : ViewBase(parent,
                                       tf::InvAction::RemoveShares, tf::InvAction::Split};
         const char* labels[] = {"&Reinvest dividend...", "&Interest...", "&Fee...", "Transfer cash &in...", "Transfer cash &out...",
                                 "&Add shares (already owned)...", "Re&move shares...", "Stock s&plit..."};
+        m.Append(203, "&Lots of the selected holding...\tL");
+        m.AppendSeparator();
         for (int i = 0; i < 8; ++i) m.Append(100 + i, labels[i]);
         m.AppendSeparator();
         m.Append(201, "Price &history...\tH");
@@ -802,6 +804,7 @@ HoldingsView::HoldingsView(wxWindow* parent, AppContext& ctx) : ViewBase(parent,
         else if (id == 200) EditSelectedSecurity();
         else if (id == 201) ShowPriceHistory();
         else if (id == 202) ShowQuoteSettings();
+        else if (id == 203) ShowLots();
     };
     prices->onClick = [this] { UpdatePrices(); };
     div->onClick = [this] { StartAction(tf::InvAction::Dividend); };
@@ -867,6 +870,7 @@ HoldingsView::HoldingsView(wxWindow* parent, AppContext& ctx) : ViewBase(parent,
         m.Append(11, "Update prices &online\tU");
         m.Append(7, "Enter &prices by hand...\tP");
         m.Append(12, "Price &history...\tEnter")->Enable(h);
+        m.Append(13, "&Lots...\tL")->Enable(h);
         m.Append(8, "&Edit security...")->Enable(h);
         m.AppendSeparator();
         m.Append(9, "Transfer cash &in...");
@@ -885,6 +889,7 @@ HoldingsView::HoldingsView(wxWindow* parent, AppContext& ctx) : ViewBase(parent,
             case 10: StartAction(tf::InvAction::TransferOut); break;
             case 11: UpdatePricesOnline(); break;
             case 12: ShowPriceHistory(); break;
+            case 13: ShowLots(); break;
             default: break;
         }
     };
@@ -912,6 +917,11 @@ HoldingsView::HoldingsView(wxWindow* parent, AppContext& ctx) : ViewBase(parent,
         m.Append(4, nAtt ? wxString::Format(L"View &attachments (%d)\x2026\tCtrl+Shift+A", nAtt) : wxString(L"Attach &file\x2026\tCtrl+Shift+A"))
             ->Enable(row != nullptr);
         m.Append(5, "&Paste as attachment\tCtrl+Shift+V")->Enable(row != nullptr);
+        bool disposal = row && (row->action == tf::InvAction::Sell || row->action == tf::InvAction::RemoveShares) && row->stored;
+        if (disposal) {
+            m.AppendSeparator();
+            m.Append(6, "Change &lots of this sale...");
+        }
         m.AppendSeparator();
         m.Append(3, "&New transaction...\tIns");
         tf::Id txn = row ? row->txnId : tf::kNoId;
@@ -921,6 +931,7 @@ HoldingsView::HoldingsView(wxWindow* parent, AppContext& ctx) : ViewBase(parent,
         else if (id == 3) StartAction(tf::InvAction::Buy);
         else if (id == 4 && txn) attachui::Attachments(this, ctx_, txn);
         else if (id == 5 && txn) attachui::Paste(ctx_, txn);
+        else if (id == 6 && txn) ChangeLotsOfSale(txn);
     };
     Bind(wxEVT_CHAR_HOOK, [this](wxKeyEvent& e) {
         if (!HandleKey(e)) e.Skip();
@@ -934,6 +945,20 @@ HoldingsView::HoldingsView(wxWindow* parent, AppContext& ctx) : ViewBase(parent,
 }
 
 HoldingsView::~HoldingsView() { quoteui::RemoveProgressListener(this); }
+
+void HoldingsView::ShowLots() {
+    int r = holdings_->Selection();
+    int h = holdings_->HoldingAt(r);
+    tf::Id target = h >= 0 ? port_.holdings[static_cast<size_t>(h)].accountId : account_;
+    ctx_.navigate(NavRequest{ViewId::Lots, target});
+}
+
+void HoldingsView::ChangeLotsOfSale(tf::Id saleTxnId) {
+    NavRequest r{ViewId::Lots, tf::holdingOfSale(*ctx_.ledger, saleTxnId)};
+    r.txnId = saleTxnId;
+    r.state = "reassign";
+    ctx_.navigate(r);
+}
 
 tf::Id HoldingsView::SelectedTransaction() const {
     const auto* row = txns_ ? txns_->Row(txns_->Selection()) : nullptr;
@@ -952,6 +977,7 @@ bool HoldingsView::HandleKey(wxKeyEvent& e) {
         case 'P': UpdatePrices(); return true;
         case 'U': UpdatePricesOnline(); return true;
         case 'H': ShowPriceHistory(); return true;
+        case 'L': ShowLots(); return true;
         case 'N': StartAction(tf::InvAction::Buy); return true;
         default: return false;
     }
@@ -1048,7 +1074,11 @@ void HoldingsView::UpdateNote() {
     wxString stamp = quoteui::UpdatedStamp(ctx_);
     if (!running.empty()) note += wxString(L"  \x00B7  ") + running;
     else if (!stamp.empty()) note += wxString(L"  \x00B7  ") + stamp;
-    note += wxString(L"  \x00B7  cost basis first in, first out");
+    {
+        tf::LotMethod m = tf::accountLotMethod(*ctx_.ledger, account_);
+        static const wchar_t* says[] = {L"first in, first out", L"last in, first out", L"highest cost first", L"lowest cost first", L"specific lots"};
+        note += wxString(L"  \x00B7  lots ") + says[static_cast<int>(m)] + " (L)";
+    }
     if (auto* hn = FindWindowByName("holdingsNote", this)) {
         auto* st = static_cast<wxStaticText*>(hn);
         if (st->GetLabel() != note) {

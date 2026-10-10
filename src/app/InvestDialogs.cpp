@@ -943,10 +943,22 @@ private:
         // lots on that date, from a FIFO preview (so the list does not depend on the chosen lot)
         std::vector<tf::Id> ids;
         for (auto& l : p.lotsAvailable) ids.push_back(l.txnId);
-        if (ids == lotIds_ && lot_->Count() == ids.size() + 1) return;
+        if (ids == lotIds_ && lot_->Count() == ids.size() + 1 && lotFirstPicked_ == p.lotsPicked && lotFirstMethod_ == static_cast<int>(p.lotMethod)) return;
+        lotFirstPicked_ = p.lotsPicked;
+        lotFirstMethod_ = static_cast<int>(p.lotMethod);
         tf::Id keep = lot_->Selection() > 0 && lot_->Selection() - 1 < static_cast<int>(lotIds_.size()) ? lotIds_[lot_->Selection() - 1] : lotWanted_;
         lotIds_ = ids;
-        std::vector<wxString> items{wxString(L"First in, first out (oldest shares first)")};
+        // the first item is how the sale chooses when no lot is picked: the account's method (or, for
+        // an edit, the sale's own; hand-picked lots are kept while the shares still match)
+        wxString first;
+        if (p.lotsPicked) first = wxString(L"Lots chosen on the Lots screen (kept)");
+        else switch (p.lotMethod) {
+            case tf::LotMethod::LIFO: first = L"Last in, first out (newest shares first)"; break;
+            case tf::LotMethod::HighestCost: first = L"Highest cost first (smallest gain)"; break;
+            case tf::LotMethod::LowestCost: first = L"Lowest cost first (largest gain)"; break;
+            default: first = L"First in, first out (oldest shares first)"; break;
+        }
+        std::vector<wxString> items{first};
         int sel = 0;
         for (size_t i = 0; i < p.lotsAvailable.size(); ++i) {
             auto& l = p.lotsAvailable[i];
@@ -1063,7 +1075,10 @@ private:
                     if (!lots.empty()) lots += ", ";
                     lots += qtyText(l.qty) + " sh bought " + theme::date(l.date);
                 }
-                s.push_back({t.lotTxnId ? wxString("Cost basis, chosen lot") : wxString("Cost basis, FIFO"), wxString(L"\x2212") + theme::money(p.basis), lots});
+                s.push_back({t.lotTxnId ? wxString("Cost basis, chosen lot")
+                             : p.lotsPicked ? wxString("Cost basis, chosen lots")
+                                            : "Cost basis, " + theme::u8(tf::lotMethodShort(p.lotMethod)),
+                             wxString(L"\x2212") + theme::money(p.basis), lots});
                 double pct = p.basis.cents ? 100.0 * static_cast<double>(p.gain.cents) / static_cast<double>(p.basis.cents) : 0.0;
                 s.push_back({p.gain.cents < 0 ? "Realized loss" : "Realized gain", theme::moneySigned(p.gain),
                              wxString::Format("%+.1f%% on cost", pct) + wxString(L"  \x00B7  to Income") + kSep + "Capital Gains",
@@ -1193,6 +1208,8 @@ private:
     std::vector<tf::Id> otherIds_;
     std::vector<wxString> otherLabels_;
     std::vector<tf::Id> lotIds_;
+    bool lotFirstPicked_ = false;
+    int lotFirstMethod_ = -1;
     tf::Id lotWanted_ = tf::kNoId;
     tf::Id saved_ = tf::kNoId;
     FlatButton* attach_ = nullptr;

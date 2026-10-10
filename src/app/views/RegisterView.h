@@ -19,6 +19,17 @@ class RegisterColumnHeader;
 class RegisterSearchBox;
 class SegmentedControl;
 class FlatButton;
+class SplitEditor;
+class RegisterModeToggle;
+
+// How the register shows split transactions (View menu, the toolbar toggle; remembered per
+// account in the book as "register_mode:<id>").
+//   Basic      one line per transaction; a split one opens its lines with its chevron
+//   AutoSplit  the selected transaction opens every one of its lines (debits and credits)
+//   Journal    every transaction shows every line
+// In AutoSplit and Journal the new-transaction row is the split editor, and Enter (or a
+// double-click) edits the selected transaction inline with all its lines.
+enum class RegisterMode { Basic = 0, AutoSplit = 1, Journal = 2 };
 
 // Column geometry shared by header, entry row and grid.
 struct RegisterColumns {
@@ -51,7 +62,9 @@ public:
     RegisterView(wxWindow* parent, AppContext& ctx);
     void Reload() override;
     void Navigate(const NavRequest& req) override;
-    bool ApplyState(const wxString& state) override;  // "default", "entry", "top", "bottom", "split"
+    // "default", "entry", "top", "bottom", "split", "journal" (journal mode, the latest paycheck edited
+    // inline), "journal_new" (journal mode, a new split typed in), "autosplit"
+    bool ApplyState(const wxString& state) override;
     wxString Title() const override;
     bool BuildExportDoc(tf::TableDoc& out) const override;
 
@@ -68,6 +81,13 @@ public:
     tf::Date Today() const;
 
     void BeginEdit(tf::Id txnId);
+    RegisterMode Mode() const { return mode_; }
+    void SetMode(RegisterMode m, bool remember = true);
+    // The inline split editor on a transaction of the grid (any mode).
+    void EditInline(tf::Id txnId);
+    void EndInline(tf::Id select);
+    // "+ New transaction": the split editor (AutoSplit / Journal) or the entry row (Basic).
+    void NewTransaction();
     // Attachments of a transaction: the viewer, or the file chooser when it has none.
     void OpenAttachments(tf::Id txnId);
     // Edit > Attach File (0, Ctrl+Shift+A) / Paste as Attachment (1, Ctrl+Shift+V): the entry row's
@@ -92,7 +112,11 @@ private:
     bool IsClosed() const;        // the shown account is closed (hidden): history is read-only
     bool RefuseIfClosed();        // explains and returns true when the account is closed
 
+    void ShowEntryForMode();
+    void LayoutNewSplit();
+
     tf::Id account_ = tf::kNoId;
+    RegisterMode mode_ = RegisterMode::Basic;
     RegisterColumns cols_;
     RegisterSummary* summary_;
     SegmentedControl* status_;
@@ -105,6 +129,9 @@ private:
     RegisterSearchBox* search_;
     RegisterColumnHeader* colHeader_;
     RegisterEntryRow* entry_;
+    SplitEditor* newSplit_ = nullptr;   // the new-transaction row in AutoSplit / Journal
+    SplitEditor* gridEditor_ = nullptr; // inline edit of a transaction in the grid
+    RegisterModeToggle* modeToggle_ = nullptr;
     RegisterGrid* grid_;
     wxArrayString categoryChoices_;
     std::map<wxString, tf::Id> categoryByLabel_;
