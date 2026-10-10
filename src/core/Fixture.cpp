@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "AccountOps.h"
+#include "Attachments.h"
 #include "Budgets.h"
 #include "CategoryOps.h"
 #include "Invest.h"
@@ -134,6 +135,61 @@ void linkHistory(Ledger& l, Id sid, Date upTo) {
 // (nothing is entered, so no transaction or balance changes). As of 09/30/2026: Amazon Prime and
 // the dental cleaning are overdue, rent is due tomorrow (reminded 3 days ahead), the paycheck was
 // paid today, the gym is paused, the rest are upcoming.
+// Receipts, bills and statements from data/receipts attached to the transactions they belong to
+// (same payee, date and amount), plus a web link and a link to a file that has since moved. Only
+// attachment rows are added: no transaction, split or balance changes. Files that are missing
+// (an older data folder) are skipped.
+void addAttachments(Ledger& l, const std::string& dataDir) {
+    namespace fs = std::filesystem;
+    auto txnOf = [&](const char* account, const char* payee, int ymd, int64_t cents) -> Id {
+        auto* a = l.findAccount(account);
+        if (!a) return kNoId;
+        auto st = l.db().prepare(
+            "SELECT t.id FROM transactions t JOIN payees p ON p.id=t.payee_id JOIN splits s ON s.txn_id=t.id "
+            "WHERE p.name=? AND t.date=? AND s.account_id=? GROUP BY t.id HAVING SUM(s.amount)=?");
+        st.bind(1, std::string(payee)).bind(2, ymd).bind(3, a->id).bind(4, cents);
+        return st.step() ? st.i64(0) : kNoId;
+    };
+    struct F {
+        const char* account;
+        const char* payee;
+        int ymd;
+        int64_t cents;
+        const char* file;
+        AttachKind kind;
+    };
+    const F files[] = {
+        {"Assets:Checking", "Walgreens", 20260908, -3045, "walgreens_receipt.png", AttachKind::Receipt},
+        {"Assets:Checking", "Walgreens", 20260908, -3045, "walgreens_rx_summary.pdf", AttachKind::Tax},
+        {"Assets:Checking", "Pacific Power & Light", 20260906, -13340, "pacific_power_bill.pdf", AttachKind::Statement},
+        {"Assets:Checking", "Maple Court Apartments", 20260901, -215000, "rent_check_1049.png", AttachKind::Other},
+        {"Assets:Checking", "Powell's Books", 20260918, -2832, "powells_receipt.png", AttachKind::Receipt},
+        {"Assets:Checking", "Verizon Wireless", 20260921, -8917, "verizon_bill_sep.pdf", AttachKind::Statement},
+        {"Liabilities:Credit Card", "Home Depot", 20260715, -11837, "home_depot_receipt.png", AttachKind::Receipt},
+        {"Liabilities:Credit Card", "Alaska Airlines", 20260708, -61240, "alaska_itinerary.pdf", AttachKind::Invoice},
+    };
+    DbTxn tx(l.db());
+    for (auto& f : files) {
+        Id t = txnOf(f.account, f.payee, f.ymd, f.cents);
+        auto bytes = readFileBytes((fs::path(dataDir) / "receipts" / f.file).string());
+        if (t == kNoId || !bytes) continue;
+        auto r = newEmbedded(t, f.file, std::move(*bytes), Date(f.ymd), f.kind);
+        writeAttachment(l, r);
+    }
+    if (Id t = txnOf("Assets:Checking", "Comcast Xfinity", 20260912, -7999)) {
+        auto r = newLink(t, "https://www.xfinity.com/billing/statements/2026-09", Date(20260912), AttachKind::Statement);
+        r.a.name = "Xfinity statement, September";
+        writeAttachment(l, r);
+    }
+    if (Id t = txnOf("Assets:Checking", "Geico", 20260903, -14250)) {
+        // linked from a scans folder that was later reorganized: shows as a broken link
+        auto r = newLink(t, "C:\\Users\\Public\\Documents\\Scans 2026\\geico_auto_policy_2026.pdf", Date(20260903), AttachKind::Statement);
+        r.a.size = 184320;
+        writeAttachment(l, r);
+    }
+    tx.commit();
+}
+
 void addSchedules(Ledger& l) {
     auto id = [&](const char* path) {
         auto* a = l.findAccount(path);
@@ -270,6 +326,7 @@ FixtureInfo buildFixture(const std::string& dbPath, const std::string& dataDir) 
         if (auto* a = l.findAccount(m[0])) setCategoryTaxLine(l, a->id, m[1]);
     addBrokerage(l);
     addSchedules(l);
+    addAttachments(l, dataDir);
     l.setMeta("fixture", "sample.qif+budget_2026.csv");
     l.db().exec("PRAGMA wal_checkpoint(TRUNCATE)");
     return info;

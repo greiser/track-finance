@@ -32,6 +32,7 @@ public:
     wxString Title() const override;
     bool BuildExportDoc(tf::TableDoc& out) const override;
     tf::Id SelectedAccount() const override { return account_; }
+    tf::Id SelectedTransaction() const override;
     tf::Id AccountId() const { return account_; }
 
     // Opens the transaction form for `a`, starting from the selected holding when it applies

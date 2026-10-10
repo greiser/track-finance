@@ -51,6 +51,8 @@ public:
     Stmt& bind(int idx, const std::string& v);
     Stmt& bind(int idx, const char* v) { return bind(idx, std::string(v)); }
     Stmt& bindNull(int idx);
+    // Binary data (attachments): bound as a BLOB, never as text.
+    Stmt& bindBlob(int idx, const std::string& bytes);
     // Bind a sequence: s.bindAll(a, b, c) binds 1..n
     template <typename... T>
     Stmt& bindAll(const T&... v) {
@@ -66,6 +68,7 @@ public:
     int64_t i64(int col) const;
     int i32(int col) const { return static_cast<int>(i64(col)); }
     std::string str(int col) const;
+    std::string blob(int col) const;  // the column's bytes, exactly (BLOB or text)
     bool isNull(int col) const;
 
 private:

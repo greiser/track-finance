@@ -4,6 +4,8 @@
 #include "views/RegisterView.h"
 
 #include <wx/dcbuffer.h>
+#include <wx/dnd.h>
+#include <wx/timer.h>
 #include <wx/graphics.h>
 #include <wx/menu.h>
 #include <wx/scrolwin.h>
@@ -13,6 +15,8 @@
 #include <algorithm>
 #include <set>
 
+#include "Attach.h"
+#include "Attachments.h"
 #include "ScheduleDialogs.h"
 #include "Widgets.h"
 #include "views/RegisterEntry.h"
@@ -30,7 +34,7 @@ constexpr int kCellPad = 12;      // text inset inside a column
 
 namespace glyph {
 constexpr wchar_t Search = 0xE721, Check = 0xE73E, ChevronRight = 0xE76C, ChevronDown = 0xE70D, Transfer = 0xE8AB,
-                  Close = 0xE711, Calendar = 0xE787;
+                  Close = 0xE711, Calendar = 0xE787, Attach = 0xE723, Link = 0xE71B, Globe = 0xE774, Warning = 0xE7BA;
 }
 
 wxString lowerW(const wxString& s) { return s.Lower(); }
@@ -78,9 +82,10 @@ void RegisterColumns::layout(int width) {
     w[Num] = 56;
     w[Out] = 108;
     w[In] = 108;
+    w[Attach] = 44;
     w[Cleared] = 40;
     w[Balance] = 120;
-    int fixed = w[Date] + w[Num] + w[Out] + w[In] + w[Cleared] + w[Balance];
+    int fixed = w[Date] + w[Num] + w[Attach] + w[Out] + w[In] + w[Cleared] + w[Balance];
     int flex = std::max(300, right - left - fixed);
     w[Payee] = flex * 31 / 100;
     w[Category] = flex * 36 / 100;
@@ -271,9 +276,9 @@ private:
 
 class RegisterSearchBox : public wxPanel {
 public:
-    explicit RegisterSearchBox(wxWindow* parent) : wxPanel(parent, wxID_ANY, wxDefaultPosition, wxSize(300, 34)) {
+    explicit RegisterSearchBox(wxWindow* parent) : wxPanel(parent, wxID_ANY, wxDefaultPosition, wxSize(224, 34)) {
         SetBackgroundStyle(wxBG_STYLE_PAINT);
-        SetMinSize(wxSize(300, 34));
+        SetMinSize(wxSize(224, 34));
         text_ = new wxTextCtrl(this, wxID_ANY, "", wxDefaultPosition, wxDefaultSize, wxBORDER_NONE);
         text_->SetHint("Search transactions");
         text_->SetFont(theme::font(Font::Body));
@@ -348,12 +353,16 @@ public:
             dc.SetFont(theme::font(Font::SmallBold));
             dc.SetTextForeground(c.textMuted);
             bool cc = view_->IsCreditCard();
-            const wxString names[] = {"Date", "Num", "Payee", "Category", "Memo", cc ? "Charge" : "Payment",
+            const wxString names[] = {"Date", "Num", "Payee", "Category", "Memo", "", cc ? "Charge" : "Payment",
                                       cc ? "Payment" : "Deposit", "", "Balance"};
             int y = (kColHeadH - dc.GetTextExtent("Ag").y) / 2;
             for (int i = 0; i < RegisterColumns::Count; ++i) {
                 bool right = i == RegisterColumns::Out || i == RegisterColumns::In || i == RegisterColumns::Balance;
-                if (i == RegisterColumns::Cleared) {
+                if (i == RegisterColumns::Attach) {
+                    drawGlyph(dc, glyph::Attach, 8.5, c.textMuted, cols.x[i] + cols.w[i] / 2, kColHeadH / 2);
+                    dc.SetFont(theme::font(Font::SmallBold));
+                    dc.SetTextForeground(c.textMuted);
+                } else if (i == RegisterColumns::Cleared) {
                     drawGlyph(dc, glyph::Check, 8, c.textMuted, cols.x[i] + cols.w[i] / 2, kColHeadH / 2);
                     dc.SetFont(theme::font(Font::SmallBold));
                     dc.SetTextForeground(c.textMuted);
@@ -397,7 +406,11 @@ public:
             }
             auto& r = rows_[it.row];
             if (it.kind == Item::Child) return wxString("Split line");
-            return theme::date(r.date) + ", " + theme::u8(r.payee) + ", " + theme::moneySigned(r.amount) + ", balance " + theme::money(r.balance);
+            wxString att;
+            if (auto a = att_.find(r.txnId); a != att_.end())
+                att = wxString::Format(", %d attachment%s", a->second.count, a->second.count == 1 ? "" : "s") +
+                      (a->second.broken ? wxString(", link broken") : wxString());
+            return theme::date(r.date) + ", " + theme::u8(r.payee) + ", " + theme::moneySigned(r.amount) + ", balance " + theme::money(r.balance) + att;
         };
         acc->role = [this](int id) { return id == 0 ? wxROLE_SYSTEM_LIST : wxROLE_SYSTEM_LISTITEM; };
         acc->state = [this](int id) {
@@ -413,18 +426,47 @@ public:
         SetAccessible(acc);
         Bind(wxEVT_SIZE, [this](wxSizeEvent& e) { UpdateVirtual(); Refresh(); e.Skip(); });
         Bind(wxEVT_MOTION, [this](wxMouseEvent& e) {
+            if (ctx_.screenshotMode) return;  // the real mouse must not change a screenshot
             int r = ItemAt(e.GetPosition());
             int x = CalcUnscrolledPosition(e.GetPosition()).x;
             bool onMark = r >= 0 && items_[r].kind == Item::Txn && InCol(x, RegisterColumns::Cleared);
             bool onSplit = r >= 0 && items_[r].kind == Item::Txn && rows_[items_[r].row].splitCount > 2 && InCol(x, RegisterColumns::Category);
-            SetCursor(wxCursor(onMark || onSplit || (r >= 0 && items_[r].kind == Item::Month) ? wxCURSOR_HAND : wxCURSOR_ARROW));
-            if (r != hover_ || onMark != hoverMark_) {
+            bool onClip = r >= 0 && items_[r].kind == Item::Txn && InCol(x, RegisterColumns::Attach);
+            SetCursor(wxCursor(onMark || onSplit || onClip || (r >= 0 && items_[r].kind == Item::Month) ? wxCURSOR_HAND : wxCURSOR_ARROW));
+            if (r != hover_ || onMark != hoverMark_ || onClip != hoverClip_) {
                 hover_ = r;
                 hoverMark_ = onMark;
+                hoverClip_ = onClip;
                 Refresh();
             }
+            // hovering a paperclip previews the attachments
+            tf::Id clipTxn = onClip ? rows_[items_[r].row].txnId : tf::kNoId;
+            if (clipTxn != tf::kNoId && att_.count(clipTxn)) {
+                if (!HoverShownFor(clipTxn)) {
+                    pendingHover_ = clipTxn;
+                    pendingHoverRow_ = r;
+                    hoverTimer_.StartOnce(280);
+                }
+            } else {
+                pendingHover_ = tf::kNoId;
+                hoverTimer_.Stop();
+                HideHover();
+            }
         });
-        Bind(wxEVT_LEAVE_WINDOW, [this](wxMouseEvent&) { hover_ = -1; hoverMark_ = false; Refresh(); });
+        Bind(wxEVT_LEAVE_WINDOW, [this](wxMouseEvent&) {
+            if (ctx_.screenshotMode) return;  // the real mouse must not change a screenshot
+            hover_ = -1;
+            hoverMark_ = hoverClip_ = false;
+            pendingHover_ = tf::kNoId;
+            hoverTimer_.Stop();
+            HideHover();
+            Refresh();
+        });
+        hoverTimer_.Bind(wxEVT_TIMER, [this](wxTimerEvent&) {
+            if (pendingHover_ != tf::kNoId) ShowHover(pendingHover_, pendingHoverRow_);
+        });
+        // dropping files on a row attaches them to that transaction
+        SetDropTarget(new GridDrop(this));
         Bind(wxEVT_LEFT_DOWN, [this](wxMouseEvent& e) {
             SetFocus();
             int r = ItemAt(e.GetPosition());
@@ -448,6 +490,13 @@ public:
             int x = CalcUnscrolledPosition(e.GetPosition()).x;
             if (it.kind == Item::Txn) {
                 auto& row = rows_[it.row];
+                if (InCol(x, RegisterColumns::Attach)) {
+                    tf::Id t = row.txnId;
+                    HideHover();
+                    Refresh();
+                    CallAfter([this, t] { view_->OpenAttachments(t); });
+                    return;
+                }
                 if (InCol(x, RegisterColumns::Cleared)) view_->ToggleCleared(row.txnId, row.splitId);
                 else if (row.splitCount > 2 && InCol(x, RegisterColumns::Category)) ToggleSplit(row.txnId);
             }
@@ -570,6 +619,18 @@ public:
         return sel_ >= 0;
     }
     void SetScheduled(std::vector<RegisterSchedRow> rows) { sched_ = std::move(rows); }
+    void SetAttachments(std::map<tf::Id, tf::AttachSummary> a) { att_ = std::move(a); }
+    tf::Id SelectedTxn() const { return SelectedRow() ? SelectedRow()->txnId : tf::kNoId; }
+    // Screenshot state: the transaction selected and its attachments previewed as on hover.
+    void DemoHover(tf::Id txnId) {
+        if (!SelectTxn(txnId)) return;
+        CallAfter([this, txnId] {
+            CallAfter([this, txnId] { ShowHover(txnId, sel_); });
+        });
+    }
+    void HideHover() {
+        if (hoverCard_ && hoverCard_->IsShown()) hoverCard_->Hide();
+    }
     const RegisterSchedRow* SelectedSched() const {
         if (sel_ < 0 || sel_ >= static_cast<int>(items_.size()) || items_[sel_].kind != Item::Sched) return nullptr;
         return &sched_[items_[sel_].sched];
@@ -590,6 +651,52 @@ public:
     }
 
 private:
+    class GridDrop : public wxFileDropTarget {
+    public:
+        explicit GridDrop(RegisterGrid* g) : g_(g) {}
+        wxDragResult OnDragOver(wxCoord x, wxCoord y, wxDragResult def) override {
+            int r = g_->DropRowAt(wxPoint(x, y));
+            if (r != g_->dropRow_) {
+                g_->dropRow_ = r;
+                g_->Refresh();
+            }
+            return r >= 0 ? (def == wxDragNone ? wxDragCopy : def) : wxDragNone;
+        }
+        void OnLeave() override {
+            g_->dropRow_ = -1;
+            g_->Refresh();
+        }
+        bool OnDropFiles(wxCoord x, wxCoord y, const wxArrayString& files) override {
+            int r = g_->DropRowAt(wxPoint(x, y));
+            g_->dropRow_ = -1;
+            g_->Refresh();
+            if (r < 0) return false;
+            tf::Id t = g_->rows_[g_->items_[r].row].txnId;
+            g_->sel_ = r;
+            RegisterGrid* g = g_;
+            g_->CallAfter([g, t, files] { attachui::AddPaths(g->ctx_, t, files); });
+            return true;
+        }
+
+    private:
+        RegisterGrid* g_;
+    };
+    int DropRowAt(const wxPoint& p) const {
+        int r = ItemAt(p);
+        if (r < 0) return -1;
+        if (items_[r].kind == Item::Child) r = ParentOf(r);
+        return items_[r].kind == Item::Txn ? r : -1;
+    }
+    bool HoverShownFor(tf::Id t) const { return hoverCard_ && hoverCard_->IsShown() && hoverCard_->Txn() == t; }
+    void ShowHover(tf::Id txnId, int item) {
+        if (item < 0 || item >= static_cast<int>(items_.size())) return;
+        if (!hoverCard_) hoverCard_ = new attachui::HoverCard(this, ctx_);
+        auto& cols = view_->Columns();
+        int y = (item - GetViewStart().y) * kRowH;
+        wxRect cell(cols.x[RegisterColumns::Attach], y, cols.w[RegisterColumns::Attach], kRowH);
+        hoverCard_->ShowFor(txnId, wxRect(ClientToScreen(cell.GetPosition()), cell.GetSize()));
+    }
+
     struct Item {
         enum Kind { Month, Txn, Child, SchedHead, Sched } kind = Txn;
         int sched = -1;     // index into sched_ (Sched)
@@ -1017,6 +1124,39 @@ private:
             }
             drawClearMark(dc, r.state, cols.x[RegisterColumns::Cleared] + cols.w[RegisterColumns::Cleared] / 2, y + kRowH / 2,
                           i == hover_ && hoverMark_);
+            {
+                // paperclip: how many attachments (red when a linked file is missing); a faint one on
+                // hover invites attaching
+                int cx = cols.x[RegisterColumns::Attach] + cols.w[RegisterColumns::Attach] / 2;
+                auto a = att_.find(r.txnId);
+                if (a != att_.end()) {
+                    bool hot = i == hover_ && hoverClip_;
+                    wxColour col = a->second.broken ? c.negative : hot ? theme::blend(c.accent, c.text, 0.2) : c.accent;
+                    if (hot) theme::fillRoundRect(dc, wxRect(cx - 17, y + 4, 34, kRowH - 8), 6, theme::blend(c.accentSoft, c.surface, 0.2));
+                    int n = a->second.count;
+                    int gx = n > 1 ? cx - 6 : cx;
+                    drawGlyph(dc, a->second.broken ? glyph::Warning : glyph::Attach, a->second.broken ? 9 : 10.5, col, gx, y + kRowH / 2);
+                    if (n > 1) {
+                        dc.SetFont(theme::font(Font::SmallBold));
+                        dc.SetTextForeground(col);
+                        wxString cnt = wxString::Format("%d", n);
+                        dc.DrawText(cnt, gx + 8, y + (kRowH - dc.GetCharHeight()) / 2);
+                    }
+                } else if (i == hover_ && !IsClosedView()) {
+                    drawGlyph(dc, glyph::Attach, 9, hoverClip_ ? c.accent : c.borderStrong, cx, y + kRowH / 2);
+                }
+            }
+            if (i == dropRow_) {
+                // a file dragged over this row
+                wxRect dr(cols.left + 2, y + 1, cols.right - cols.left - 4, kRowH - 2);
+                dc.SetPen(wxPen(c.accent, 2, wxPENSTYLE_SHORT_DASH));
+                dc.SetBrush(*wxTRANSPARENT_BRUSH);
+                dc.DrawRoundedRectangle(dr, 5);
+                dc.SetFont(theme::font(Font::SmallBold));
+                dc.SetTextForeground(c.accent);
+                wxString msg = "Drop to attach to " + theme::u8(r.payee);
+                theme::drawTextRight(dc, msg, cols.x[RegisterColumns::Attach] - 8, y + (kRowH - dc.GetCharHeight()) / 2);
+            }
             dc.SetFont(theme::font(Font::Numeric));
             dc.SetTextForeground(r.balance.cents < 0 ? c.negative : c.text);
             rightText(theme::money(r.balance), RegisterColumns::Balance);
@@ -1041,6 +1181,17 @@ private:
     RegisterStatusFilter status_ = RegisterStatusFilter::All;
     int hover_ = -1, sel_ = -1;
     bool hoverMark_ = false;
+    bool hoverClip_ = false;
+    bool IsClosedView() const {
+        auto* a = ctx_.ledger->account(view_->AccountId());
+        return a && a->hidden;
+    }
+    std::map<tf::Id, tf::AttachSummary> att_;
+    attachui::HoverCard* hoverCard_ = nullptr;
+    wxTimer hoverTimer_;
+    tf::Id pendingHover_ = tf::kNoId;
+    int pendingHoverRow_ = -1;
+    int dropRow_ = -1;
 };
 
 // ---------------------------------------------------------------- view
@@ -1070,6 +1221,18 @@ RegisterView::RegisterView(wxWindow* parent, AppContext& ctx) : ViewBase(parent,
         tf::TableDoc d;
         if (BuildExportDoc(d)) exportui::ExportDoc(this, ctx_, &d);
     };
+    attachBtn_ = new FlatButton(bar, L"Attach\x2026", ButtonStyle::Ghost);
+    attachBtn_->SetAccessibleName("Attach a receipt to the selected transaction (Ctrl+Shift+A)");
+    attachBtn_->SetToolTip("Attach receipts or documents to the selected transaction (Ctrl+Shift+A); or drop files on its row");
+    attachBtn_->onClick = [this] {
+        tf::Id t = SelectedTransaction();
+        if (t == tf::kNoId) {
+            if (ctx_.setStatus) ctx_.setStatus("Select a transaction first, then Attach (or drop files on its row).");
+            wxBell();
+            return;
+        }
+        OpenAttachments(t);
+    };
     auto* rec = rec_ = new FlatButton(bar, "Reconcile", ButtonStyle::Secondary);
     rec->onClick = [this] { ctx_.navigate(NavRequest{ViewId::Reconcile, account_}); };
     auto* add = add_ = new FlatButton(bar, "+ New transaction", ButtonStyle::Primary);
@@ -1082,6 +1245,7 @@ RegisterView::RegisterView(wxWindow* parent, AppContext& ctx) : ViewBase(parent,
     bs->Add(search_, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, 12);
     bs->AddStretchSpacer(1);
     bs->Add(printChecks_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4);
+    bs->Add(attachBtn_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4);
     bs->Add(exportBtn_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4);
     bs->Add(schedBtn_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4);
     bs->Add(rec, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
@@ -1234,6 +1398,7 @@ void RegisterView::Reload() {
         }
         grid_->SetScheduled(std::move(sr));
     }
+    grid_->SetAttachments(tf::attachmentSummaries(*ctx_.ledger));
     grid_->SetRows(std::move(rows), search_->GetValue(), static_cast<RegisterStatusFilter>(status_->Selection()));
     entry_->Reset();
     // A closed account keeps its history readable but takes no new postings: no entry row,
@@ -1344,7 +1509,55 @@ bool RegisterView::ApplyState(const wxString& state) {
         entry_->DemoCalendar();
         return true;
     }
+    if (state == "attach" || state == "attach_hover") {
+        // the Walgreens receipt row selected (its paperclip previewed on hover for "attach_hover")
+        auto st = ctx_.ledger->db().prepare(
+            "SELECT t.id FROM transactions t JOIN payees p ON p.id=t.payee_id WHERE p.name='Walgreens' AND t.date=20260908");
+        tf::Id t = st.step() ? st.i64(0) : tf::kNoId;
+        grid_->ScrollTop();
+        if (state == "attach_hover") grid_->DemoHover(t);
+        else grid_->SelectTxn(t);
+        grid_->SetFocus();
+        return true;
+    }
     return false;
+}
+
+void RegisterView::RefreshExternal() {
+    if (account_ == tf::kNoId) return;
+    grid_->SetAttachments(tf::attachmentSummaries(*ctx_.ledger));
+    grid_->Refresh();
+}
+
+tf::Id RegisterView::SelectedTransaction() const {
+    tf::Id t = entry_->EditingTxn();
+    return t != tf::kNoId ? t : grid_->SelectedTxn();
+}
+
+void RegisterView::AttachCommand(int which) {
+    if (RefuseIfClosed()) return;
+    wxWindow* f = FindFocus();
+    bool inEntry = false;
+    for (wxWindow* w = f; w; w = w->GetParent())
+        if (w == entry_) inEntry = true;
+    if (inEntry && entry_->EditingTxn() == tf::kNoId) {
+        if (which == 0) entry_->AttachClicked();
+        else entry_->PasteForNew();
+        return;
+    }
+    tf::Id t = SelectedTransaction();
+    if (t == tf::kNoId) {
+        if (ctx_.setStatus) ctx_.setStatus("Select a transaction first; then Ctrl+Shift+A attaches a file and Ctrl+Shift+V pastes one.");
+        wxBell();
+        return;
+    }
+    if (which == 0) OpenAttachments(t);
+    else attachui::Paste(ctx_, t);
+}
+
+void RegisterView::OpenAttachments(tf::Id txnId) {
+    if (RefuseIfClosed()) return;
+    attachui::Attachments(this, ctx_, txnId);
 }
 
 void RegisterView::BeginEdit(tf::Id txnId) {
@@ -1384,7 +1597,7 @@ void RegisterView::EnterScheduled(const RegisterSchedRow& r, bool datedToday) {
 void RegisterView::SkipScheduled(const RegisterSchedRow& r) { schedui::SkipOccurrence(ctx_, r.scheduleId, r.occ.nominal); }
 
 void RegisterView::ShowRowMenu(tf::Id txnId, tf::Id splitId, const RegisterSchedRow* sched, const wxPoint& screenPt) {
-    enum { kEnter = 1, kEnterToday, kSkip, kEditSched, kOpenBills, kEdit, kDelete, kClear, kRecurring, kToggle };
+    enum { kEnter = 1, kEnterToday, kSkip, kEditSched, kOpenBills, kEdit, kDelete, kClear, kRecurring, kToggle, kAttView, kAttFile, kAttPaste, kAttLink };
     wxMenu m;
     RegisterSchedRow sr;
     if (sched) {
@@ -1400,6 +1613,12 @@ void RegisterView::ShowRowMenu(tf::Id txnId, tf::Id splitId, const RegisterSched
         m.Append(kEdit, "&Edit transaction\tEnter");
         m.Append(kClear, "Mark cleared / &uncleared\tSpace");
         m.Append(kDelete, "&Delete transaction\tDel");
+        m.AppendSeparator();
+        int nAtt = static_cast<int>(tf::attachmentsFor(*ctx_.ledger, txnId).size());
+        if (nAtt > 0) m.Append(kAttView, wxString::Format(L"View &attachments (%d)\x2026\tCtrl+Shift+A", nAtt));
+        m.Append(kAttFile, nAtt > 0 ? wxString(L"Attach another &file\x2026") : wxString(L"Attach &file\x2026\tCtrl+Shift+A"));
+        m.Append(kAttPaste, "&Paste as attachment\tCtrl+Shift+V");
+        m.Append(kAttLink, L"&Link to a file or web address\x2026");
         m.AppendSeparator();
         m.Append(kRecurring, L"Make &recurring\x2026");
         (void)t;
@@ -1420,6 +1639,16 @@ void RegisterView::ShowRowMenu(tf::Id txnId, tf::Id splitId, const RegisterSched
             if (!RefuseIfClosed()) schedui::MakeRecurring(this, ctx_, txnId, account_);
             break;
         case kToggle: SetShowScheduled(!ShowScheduled()); break;
+        case kAttView: attachui::ShowViewer(this, ctx_, txnId); break;
+        case kAttFile:
+            if (!RefuseIfClosed()) attachui::AddFiles(this, ctx_, txnId);
+            break;
+        case kAttPaste:
+            if (!RefuseIfClosed()) attachui::Paste(ctx_, txnId);
+            break;
+        case kAttLink:
+            if (!RefuseIfClosed()) attachui::LinkTo(this, ctx_, txnId);
+            break;
         default: break;
     }
 }

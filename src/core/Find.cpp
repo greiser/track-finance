@@ -124,7 +124,8 @@ bool FindCriteria::textActive() const {
 
 int FindCriteria::activeCount() const {
     return (textActive() ? 1 : 0) + (amountActive() ? 1 : 0) + (dateActive() ? 1 : 0) + (accounts.empty() ? 0 : 1) +
-           (categories.empty() ? 0 : 1) + (statusActive() ? 1 : 0) + (kindActive() ? 1 : 0);
+           (categories.empty() ? 0 : 1) + (statusActive() ? 1 : 0) + (kindActive() ? 1 : 0) +
+           (attachActive() ? 1 : 0);
 }
 
 std::pair<Date, Date> resolveDates(const FindCriteria& c, Date today) {
@@ -183,6 +184,7 @@ std::string serializeSpec(const FindSpec& s) {
         if (c.kindSplit) kd += 's';
         if (c.kindInvestment) kd += 'i';
         if (!kd.empty()) o += "kind=" + kd + "\n";
+        if (c.attachActive()) o += "attach=" + std::to_string(c.attachments) + "\n";
         if (c.matchAny) o += "any=1\n";
     }
     return o;
@@ -236,6 +238,9 @@ std::optional<FindSpec> parseSpec(const std::string& text) {
                 c.kindTransfer = v.find('t') != std::string::npos;
                 c.kindSplit = v.find('s') != std::string::npos;
                 c.kindInvestment = v.find('i') != std::string::npos;
+            } else if (k == "attach") {
+                int a = std::stoi(v);
+                c.attachments = a == 1 || a == 2 ? a : 0;
             } else if (k == "any") c.matchAny = v == "1";
         }
     } catch (const std::exception&) {
@@ -302,6 +307,7 @@ struct FindIndex::Data {
         std::string numL, payeeL, memoL;  // memoL: transaction memo + every split memo
         std::vector<TSplit> splits;
         bool transfer = false, split = false, investment = false;
+        int attachments = 0;
     };
     struct TRow {
         int txn = 0;
@@ -372,6 +378,14 @@ void FindIndex::build(const Ledger& l) {
             s.state = static_cast<ClearState>(stt.empty() ? 'n' : stt[0]);
             s.memo = st.str(5);
             d->txns[it->second].splits.push_back(std::move(s));
+        }
+    }
+    {
+        // attachments per transaction (table present in every book: created or added on open)
+        auto st = l.db().prepare("SELECT txn_id,COUNT(*) FROM attachments GROUP BY txn_id");
+        while (st.step()) {
+            auto it = idx.find(st.i64(0));
+            if (it != idx.end()) d->txns[it->second].attachments = st.i32(1);
         }
     }
     std::unordered_set<Id> invTxns;
@@ -528,6 +542,7 @@ FindResult FindIndex::run(const FindSpec& spec, Date today) const {
                 tally((c.uncleared && r.state == ClearState::Uncleared) || (c.cleared && r.state == ClearState::Cleared) ||
                       (c.reconciled && r.state == ClearState::Reconciled));
             if (c.kindActive()) tally((c.kindTransfer && t.transfer) || (c.kindSplit && t.split) || (c.kindInvestment && t.investment));
+            if (c.attachActive()) tally(c.attachments == 1 ? t.attachments > 0 : t.attachments == 0);
             bool stageOk = active == 0 || (c.matchAny ? hits > 0 : hits == active);
             if (!stageOk) { ok = false; break; }
             if (!lines.empty()) {
@@ -563,6 +578,7 @@ FindResult FindIndex::run(const FindSpec& spec, Date today) const {
         h.transfer = t.transfer;
         h.split = t.split;
         h.investment = t.investment;
+        h.attachments = t.attachments;
         if (h.amount.cents > 0) out.in += h.amount;
         else out.out += -h.amount;
         out.net += h.amount;

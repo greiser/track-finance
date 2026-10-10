@@ -15,7 +15,9 @@
 #include "Invest.h"
 #include "NavSidebar.h"
 #include "Theme.h"
+#include "Attach.h"
 #include "views/AccountsView.h"
+#include "views/AttachmentsView.h"
 #include "views/BudgetView.h"
 #include "views/CategoriesView.h"
 #include "views/FindView.h"
@@ -88,6 +90,10 @@ enum MenuIds {
     ID_EXPORT_CSV_ALL,
     ID_EXPORT_ACCOUNTS,
     ID_PRINT_CHECKS,
+    ID_ATTACH,
+    ID_ATTACH_PASTE,
+    ID_ATTACH_LINK,
+    ID_ATTACH_LIST,
     ID_REPORT_SAVED_FIRST,  // saved reports: ID_REPORT_SAVED_FIRST + index (up to 50)
     ID_REPORT_SAVED_LAST = ID_REPORT_SAVED_FIRST + 49,
 };
@@ -125,6 +131,7 @@ MainFrame::MainFrame(AppContext& ctx, const wxSize& clientSize)
     add(ViewId::Schedules, new SchedulesView(book_, ctx_));
     add(ViewId::ReportsHome, new ReportsHomeView(book_, ctx_));
     add(ViewId::Report, new ReportView(book_, ctx_));
+    add(ViewId::Attachments, new AttachmentsView(book_, ctx_));
     root->Add(book_, 1, wxEXPAND);
     SetSizer(root);
 
@@ -133,6 +140,14 @@ MainFrame::MainFrame(AppContext& ctx, const wxSize& clientSize)
     ctx_.cmds->onChange = [this] { OnLedgerChanged(); };
 
     SetClientSize(clientSize);
+    // back from another app (a receipt moved or renamed in Explorer): re-check linked files
+    Bind(wxEVT_ACTIVATE, [this](wxActivateEvent& e) {
+        if (e.GetActive() && !ctx_.screenshotMode)
+            CallAfter([this] {
+                if (auto* v = CurrentView()) v->RefreshExternal();
+            });
+        e.Skip();
+    });
     sidebar_->Reload();
     RebuildFindMenu();
     RebuildBudgetMenu();
@@ -213,6 +228,10 @@ void MainFrame::BuildMenu() {
     edit->Append(wxID_REDO, "&Redo\tCtrl+Y");
     edit->AppendSeparator();
     edit->Append(ID_FIND, "&Find in All Accounts...\tCtrl+Shift+F");
+    edit->AppendSeparator();
+    edit->Append(ID_ATTACH, "&Attach File to Transaction...\tCtrl+Shift+A");
+    edit->Append(ID_ATTACH_PASTE, "&Paste as Attachment\tCtrl+Shift+V");
+    edit->Append(ID_ATTACH_LINK, "&Link Document to Transaction...");
     auto* find = findMenu_ = new wxMenu;
     find->Append(ID_FIND_NEW, "&New Search");
     find->Append(ID_FIND_SAVE, "&Save Search...\tCtrl+Shift+S");
@@ -233,6 +252,7 @@ void MainFrame::BuildMenu() {
     tools->Append(ID_CAT_LIST, "&Category List\tCtrl+Shift+C");
     tools->Append(ID_CAT_NEW, "&New Category...\tCtrl+Shift+G");
     tools->Append(ID_TAX_SUMMARY, "&Tax Summary...\tCtrl+Shift+T");
+    tools->Append(ID_ATTACH_LIST, "&Attachments\tCtrl+Shift+L");
     tools->AppendSeparator();
     tools->Append(ID_SCHED_LIST, "&Scheduled Transactions (Bills && Income)");
     tools->Append(ID_SCHED_NEW, "New Sc&hedule...");
@@ -546,6 +566,25 @@ void MainFrame::BuildMenu() {
     }, ID_SCHED_SHOW_IN_REG);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(ctx_.ledger->meta("register_show_scheduled", "1") != "0"); }, ID_SCHED_SHOW_IN_REG);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { NavigateTo(NavRequest{ViewId::Categories}); }, ID_CAT_LIST);
+    // Attachments: the selected transaction of the current view (register, find results, the list)
+    auto attachTarget = [this]() -> tf::Id {
+        auto* v = CurrentView();
+        return v ? v->SelectedTransaction() : tf::kNoId;
+    };
+    Bind(wxEVT_MENU, [this, attachTarget](wxCommandEvent&) {
+        if (current_ == ViewId::Register) { static_cast<RegisterView*>(View(ViewId::Register))->AttachCommand(0); return; }
+        attachui::Attachments(this, ctx_, attachTarget());
+    }, ID_ATTACH);
+    Bind(wxEVT_MENU, [this, attachTarget](wxCommandEvent&) {
+        if (current_ == ViewId::Register) { static_cast<RegisterView*>(View(ViewId::Register))->AttachCommand(1); return; }
+        attachui::Paste(ctx_, attachTarget());
+    }, ID_ATTACH_PASTE);
+    Bind(wxEVT_MENU, [this, attachTarget](wxCommandEvent&) {
+        tf::Id t = attachTarget();
+        if (t == tf::kNoId) { SetStatusText("Select a transaction first.", 0); return; }
+        attachui::LinkTo(this, ctx_, t);
+    }, ID_ATTACH_LINK);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { NavigateTo(NavRequest{ViewId::Attachments}); }, ID_ATTACH_LIST);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) {
         if (current_ == ViewId::Categories) { static_cast<CategoriesView*>(View(ViewId::Categories))->NewCategory(false); return; }
         tf::Id made = catui::NewCategory(this, ctx_);
@@ -628,6 +667,7 @@ void MainFrame::NavigateTo(const NavRequest& req) {
     auto* v = View(r.view);
     v->EnsureFresh();
     v->Navigate(r);
+    v->RefreshExternal();
     if (!r.state.empty()) v->ApplyState(r.state);
     book_->ChangeSelection(static_cast<size_t>(pageIndex_[r.view]));
     sidebar_->SetCurrent(r.view, r.view == ViewId::Register || r.view == ViewId::Reconcile || r.view == ViewId::Holdings ? r.accountId : tf::kNoId,

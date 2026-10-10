@@ -1766,7 +1766,8 @@ void FindView::BuildCard() {
         grid->Add(r, 1, wxEXPAND);
     }
     grid->Add(label2("T&ype"), 0, wxALIGN_CENTER_VERTICAL | wxLEFT, 14);
-    kind_ = new FindToggleChips(F, "Type", {"Transfer", "Split", "Investment"}, FindToggleChips::Multi);
+    // the last two chips are the attachment criterion (one or the other): a receipt is attached / missing
+    kind_ = new FindToggleChips(F, "Type and attachments", {"Transfer", "Split", "Investment", "Attached", "Not attached"}, FindToggleChips::Multi);
     grid->Add(kind_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 18);
     outer->AddSpacer(8);
     outer->Add(grid, 0, wxEXPAND);
@@ -1878,7 +1879,11 @@ void FindView::BuildCard() {
         changed();
     };
     status_->onToggle = [changed](int) { changed(); };
-    kind_->onToggle = [changed](int) { changed(); };
+    kind_->onToggle = [this, changed](int i) {
+        if (i == 3 && kind_->IsOn(3)) kind_->SetOn(4, false);
+        if (i == 4 && kind_->IsOn(4)) kind_->SetOn(3, false);
+        changed();
+    };
     match_->onToggle = [changed](int) { changed(); };
     cats_->onChange = [changed] { changed(); };
     subcats_->Bind(wxEVT_CHECKBOX, [changed](wxCommandEvent&) { changed(); });
@@ -1983,6 +1988,7 @@ wxString FindView::Describe(const tf::FindCriteria& c) const {
         for (size_t i = 0; i < w.size(); ++i) s += (i ? " or " : "") + w[i];
         parts.push_back(s);
     }
+    if (c.attachActive()) parts.push_back(c.attachments == 1 ? wxString("with attachments") : wxString("no attachment"));
     wxString out;
     wxString sep = c.matchAny ? wxString(" OR ") : wxString(kDot);
     for (size_t i = 0; i < parts.size(); ++i) out += (i ? sep : wxString()) + parts[i];
@@ -2105,7 +2111,23 @@ bool FindView::ApplyState(const wxString& state) {
         grid_->SelectRow(0);
         return true;
     }
+    if (state == "attached" || state == "not_attached") {
+        // from the Attachments list: transactions with / without a receipt
+        searchId_ = tf::kNoId;
+        spec_ = tf::FindSpec{};
+        spec_.current().attachments = state == "attached" ? 1 : 2;
+        SetCompact(false);
+        WriteCriteria();
+        Rerun();
+        grid_->SetFocus();
+        return true;
+    }
     return false;
+}
+
+tf::Id FindView::SelectedTransaction() const {
+    auto sel = Selection();
+    return sel.empty() ? tf::kNoId : result_.hits[sel.front()].txnId;
 }
 
 void FindView::SetCompact(bool compact) {
@@ -2153,6 +2175,8 @@ void FindView::WriteCriteria() {
     kind_->SetOn(0, c.kindTransfer);
     kind_->SetOn(1, c.kindSplit);
     kind_->SetOn(2, c.kindInvestment);
+    kind_->SetOn(3, c.attachments == 1);
+    kind_->SetOn(4, c.attachments == 2);
     match_->SetOn(c.matchAny ? 1 : 0, true);
     SyncAmountUi();
     suppress_ = false;
@@ -2252,6 +2276,7 @@ void FindView::ReadCriteria() {
     c.kindTransfer = kind_->IsOn(0);
     c.kindSplit = kind_->IsOn(1);
     c.kindInvestment = kind_->IsOn(2);
+    c.attachments = kind_->IsOn(3) ? 1 : kind_->IsOn(4) ? 2 : 0;
     c.matchAny = match_->RadioSel() == 1;
     // a custom date keeps its preset Custom even when cleared mid-typing
     if (datePreset_->Selection() == static_cast<int>(tf::DatePreset::Custom) && c.datePreset == tf::DatePreset::Any) {

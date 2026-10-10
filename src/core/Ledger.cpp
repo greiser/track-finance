@@ -80,6 +80,8 @@ Ledger::Ledger(const std::string& path) : path_(path), db_(path) {
     db_.exec("PRAGMA journal_mode=WAL");
     db_.exec("PRAGMA synchronous=NORMAL");
     createSchema();
+    // contents no attachment uses any more (removed, or their transaction deleted, last session)
+    db_.exec("DELETE FROM attachment_blobs WHERE id NOT IN (SELECT blob_id FROM attachments)");
     loadAccounts();
 }
 
@@ -282,6 +284,30 @@ CREATE TABLE IF NOT EXISTS schedule_occ(
   handled_on INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY(schedule_id, nominal));
 CREATE INDEX IF NOT EXISTS sx_occ_txn ON schedule_occ(txn_id) WHERE txn_id <> 0;
+)SQL");
+    // Receipts & document attachments (Attachments.h). Older books gain the tables when opened;
+    // nothing else in the book changes, so the migration cannot touch transactions or balances.
+    db_.exec(R"SQL(
+CREATE TABLE IF NOT EXISTS attachment_blobs(
+  id INTEGER PRIMARY KEY,
+  sha256 TEXT NOT NULL UNIQUE,
+  size INTEGER NOT NULL,
+  mime TEXT NOT NULL DEFAULT '',
+  data BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS attachments(
+  id INTEGER PRIMARY KEY,
+  txn_id INTEGER NOT NULL,
+  blob_id INTEGER NOT NULL DEFAULT 0,
+  name TEXT NOT NULL,
+  orig_name TEXT NOT NULL DEFAULT '',
+  kind INTEGER NOT NULL DEFAULT 0,
+  link TEXT NOT NULL DEFAULT '',
+  mime TEXT NOT NULL DEFAULT '',
+  size INTEGER NOT NULL DEFAULT 0,
+  sha256 TEXT NOT NULL DEFAULT '',
+  added INTEGER NOT NULL DEFAULT 0,
+  position INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS att_txn ON attachments(txn_id);
 )SQL");
     migrateBudgets();
     if (meta("schema_version").empty()) {
@@ -626,6 +652,11 @@ void Ledger::deleteTransaction(Id id) {
     auto c = db_.prepare("DELETE FROM inv_txn WHERE txn_id=?");  // its investment action, if any
     c.bind(1, id);
     c.run();
+    // its attachments (the contents stay until the book is next opened, so undo can restore them;
+    // makeDeleteTransaction puts the rows back)
+    auto d = db_.prepare("DELETE FROM attachments WHERE txn_id=?");
+    d.bind(1, id);
+    d.run();
     auto b = db_.prepare("DELETE FROM transactions WHERE id=?");
     b.bind(1, id);
     b.run();

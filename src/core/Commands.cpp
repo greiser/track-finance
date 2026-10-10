@@ -1,5 +1,7 @@
 #include "Commands.h"
 
+#include "Attachments.h"
+
 namespace tf {
 
 void CommandStack::run(std::unique_ptr<Command> c) {
@@ -52,15 +54,29 @@ private:
     Transaction before_, after_;
 };
 
+// Keeps the transaction's attachments (with their contents), so undo brings them back too.
 class DelTxn : public Command {
 public:
     explicit DelTxn(Transaction t) : t_(std::move(t)) {}
     std::string label() const override { return "Delete Transaction"; }
-    void apply(Ledger& l) override { l.deleteTransaction(t_.id); }
-    void revert(Ledger& l) override { l.addTransaction(t_); }
+    void apply(Ledger& l) override {
+        att_ = captureAttachmentsFor(l, t_.id);
+        l.deleteTransaction(t_.id);
+    }
+    void revert(Ledger& l) override {
+        DbTxn tx(l.db());
+        l.addTransaction(t_);
+        for (auto& r : att_) {
+            AttachmentRecord copy = r;
+            writeAttachment(l, copy);
+        }
+        tx.commit();
+        l.touch();
+    }
 
 private:
     Transaction t_;
+    std::vector<AttachmentRecord> att_;
 };
 
 // Remembers which budget it changed (the active one when first applied). Undo / redo of a change

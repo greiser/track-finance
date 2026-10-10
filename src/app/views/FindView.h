@@ -62,6 +62,7 @@ public:
     wxString Title() const override;
     bool BuildExportDoc(tf::TableDoc& out) const override;
     AppContext& Ctx() const { return ctx_; }
+    tf::Id SelectedTransaction() const override;
 
     tf::Id CurrentSearch() const { return searchId_; }
     void NewSearch();

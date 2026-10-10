@@ -1,12 +1,14 @@
 #include "views/RegisterEntry.h"
 
 #include <wx/dcbuffer.h>
+#include <wx/dnd.h>
 #include <wx/textctrl.h>
 
 #include <algorithm>
 #include <functional>
 #include <map>
 
+#include "Attach.h"
 #include "CategoryDialogs.h"
 #include "CategoryOps.h"
 #include "Commands.h"
@@ -559,6 +561,81 @@ private:
     std::vector<wxRect> rowRects_, histRects_;
 };
 
+// ---------------------------------------------------------------- paperclip
+
+// The entry row's paperclip, in the register's attachment column: a tab stop after the amounts.
+class EntryClipButton : public wxWindow {
+public:
+    explicit EntryClipButton(wxWindow* parent) : wxWindow(parent, wxID_ANY, wxDefaultPosition, wxSize(34, 30), wxBORDER_NONE | wxWANTS_CHARS) {
+        SetBackgroundStyle(wxBG_STYLE_PAINT);
+        SetCursor(wxCursor(wxCURSOR_HAND));
+        SetToolTip("Attach a receipt (Ctrl+Shift+A). You can also drop files on the row or paste with Ctrl+Shift+V.");
+        Bind(wxEVT_PAINT, [this](wxPaintEvent&) {
+            wxAutoBufferedPaintDC dc(this);
+            auto& c = colors();
+            dc.SetBackground(wxBrush(GetParent()->GetBackgroundColour()));
+            dc.Clear();
+            auto sz = GetClientSize();
+            bool focus = HasFocus() && theme::focusRings();
+            wxColour fill = count > 0 ? c.accentSoft : hover_ ? c.surfaceAlt : c.surface;
+            theme::fillRoundRect(dc, wxRect(0, 0, sz.x, sz.y), 5, fill, focus || count > 0 ? c.accent : c.border);
+            dc.SetFont(theme::fontAt(Font::Icon, 10));
+            dc.SetTextForeground(count > 0 || hover_ ? c.accent : c.textMuted);
+            wxString g(wchar_t(0xE723));
+            auto gs = dc.GetTextExtent(g);
+            dc.DrawText(g, (sz.x - gs.x) / 2 - (count > 0 ? 4 : 0), (sz.y - gs.y) / 2);
+            if (count > 0) {
+                dc.SetFont(theme::font(Font::SmallBold));
+                dc.SetTextForeground(c.accent);
+                dc.DrawText(wxString::Format("%d", count), sz.x / 2 + 4, (sz.y - dc.GetCharHeight()) / 2);
+            }
+        });
+        Bind(wxEVT_ENTER_WINDOW, [this](wxMouseEvent&) { hover_ = true; Refresh(); });
+        Bind(wxEVT_LEAVE_WINDOW, [this](wxMouseEvent&) { hover_ = false; Refresh(); });
+        Bind(wxEVT_LEFT_UP, [this](wxMouseEvent&) { if (onClick) onClick(); });
+        Bind(wxEVT_SET_FOCUS, [this](wxFocusEvent& e) { Refresh(); e.Skip(); });
+        Bind(wxEVT_KILL_FOCUS, [this](wxFocusEvent& e) { Refresh(); e.Skip(); });
+        Bind(wxEVT_KEY_DOWN, [this](wxKeyEvent& e) {
+            int k = e.GetKeyCode();
+            if ((k == WXK_SPACE || k == WXK_RETURN || k == WXK_NUMPAD_ENTER) && !e.HasAnyModifiers()) {
+                if (k != WXK_SPACE && onEnter) onEnter();
+                else if (onClick) onClick();
+                return;
+            }
+            if (k == WXK_TAB) { HandleAsNavigationKey(e); return; }
+            e.Skip();
+        });
+        auto* acc = new SimpleAccessible(this);
+        acc->name = [this](int) {
+            return count > 0 ? wxString::Format("Attach a receipt, %d file%s will be attached when saved", count, count == 1 ? "" : "s")
+                             : wxString("Attach a receipt (Ctrl+Shift+A)");
+        };
+        acc->role = [](int) { return wxROLE_SYSTEM_PUSHBUTTON; };
+        acc->action = [this](int) { if (onClick) onClick(); };
+        SetAccessible(acc);
+    }
+    bool AcceptsFocusFromKeyboard() const override { return true; }
+    std::function<void()> onClick, onEnter;
+    int count = 0;
+
+private:
+    bool hover_ = false;
+};
+
+namespace {
+class EntryDrop : public wxFileDropTarget {
+public:
+    explicit EntryDrop(RegisterEntryRow* r) : r_(r) {}
+    bool OnDropFiles(wxCoord, wxCoord, const wxArrayString& files) override {
+        r_->CallAfter([r = r_, files] { r->AddPending(files); });
+        return true;
+    }
+
+private:
+    RegisterEntryRow* r_;
+};
+}  // namespace
+
 // ---------------------------------------------------------------- entry row
 
 RegisterEntryRow::RegisterEntryRow(wxWindow* parent, RegisterView* view, AppContext& ctx)
@@ -577,6 +654,11 @@ RegisterEntryRow::RegisterEntryRow(wxWindow* parent, RegisterView* view, AppCont
     cancel_->onClick = [this] { Clear(); };
     save_ = new FlatButton(this, "Add", ButtonStyle::Primary);
     save_->onClick = [this] { Commit(); };
+    clip_ = new EntryClipButton(this);
+    clip_->MoveAfterInTabOrder(f_[FIn]);
+    clip_->onClick = [this] { AttachClicked(); };
+    clip_->onEnter = [this] { Commit(); };
+    SetDropTarget(new EntryDrop(this));
 
     for (int i = 0; i < FCount; ++i) {
         auto* t = f_[i];
@@ -670,6 +752,11 @@ void RegisterEntryRow::Reset() {
 
 void RegisterEntryRow::Clear() {
     editing_ = tf::kNoId;
+    pending_.clear();
+    if (clip_) {
+        clip_->count = 0;
+        clip_->Refresh();
+    }
     HidePopup();
     suppress_ = true;
     f_[FDate]->ChangeValue(theme::date(ctx_.screenshotMode ? ctx_.today : tf::Date::today()));
@@ -686,6 +773,11 @@ void RegisterEntryRow::Clear() {
 void RegisterEntryRow::Load(const tf::Transaction& t) {
     HidePopup();
     editing_ = t.id;
+    pending_.clear();
+    if (clip_) {
+        clip_->count = static_cast<int>(tf::attachmentsFor(*ctx_.ledger, t.id).size());
+        clip_->Refresh();
+    }
     editTxn_ = t;
     suppress_ = true;
     f_[FDate]->ChangeValue(theme::date(t.date));
@@ -1211,6 +1303,10 @@ void RegisterEntryRow::UpdateAssist() {
     assist_.clear();
     balanceAfter_.clear();
     if (view_->AccountId() == tf::kNoId) return;
+    if (!pending_.empty()) {
+        wxString what = pending_.size() == 1 ? theme::u8(pending_.front().a.name) : wxString::Format("%d FILES", static_cast<int>(pending_.size()));
+        assist_.push_back({"ATTACHING " + what.Upper().Left(28), Font::SmallBold, c.accent, true, c.accentSoft});
+    }
     tf::Money amt = PreviewAmount();
     tf::Id cat = PreviewCategory();
     bool ghost = ghostPayee_ >= 0 && (f_[FCat]->GetValue().Trim().empty() || !TypedAmount());
@@ -1327,6 +1423,10 @@ void RegisterEntryRow::Place() {
     save_->SetSize(right - sw, by, sw, 28);
     auto cb = cancel_->GetBestSize();
     cancel_->SetSize(right - sw - 8 - cb.x, by, cb.x, 28);
+    {
+        int ax = cols.x[RegisterColumns::Attach], aw = cols.w[RegisterColumns::Attach];
+        clip_->SetSize(ax + (aw - 34) / 2, kFieldTop, 34, kFieldH);
+    }
     RepositionPopup();
 }
 
@@ -1486,6 +1586,53 @@ void RegisterEntryRow::Fail(const wxString& m) {
     wxBell();
 }
 
+void RegisterEntryRow::AttachClicked() {
+    if (editing_ != tf::kNoId) {
+        tf::Id t = editing_;
+        view_->OpenAttachments(t);
+        if (clip_ && editing_ == t) {
+            clip_->count = static_cast<int>(tf::attachmentsFor(*ctx_.ledger, t).size());
+            clip_->Refresh();
+        }
+        return;
+    }
+    wxArrayString paths;
+    if (attachui::ChooseFiles(this, paths)) AddPending(paths);
+}
+
+void RegisterEntryRow::AddPending(const wxArrayString& paths) {
+    if (editing_ != tf::kNoId) {
+        attachui::AddPaths(ctx_, editing_, paths);
+        return;
+    }
+    wxString err;
+    auto recs = attachui::RecordsFromPaths(ctx_, tf::kNoId, paths, &err);
+    if (recs.empty()) {
+        if (!err.empty()) Fail(err);
+        return;
+    }
+    for (auto& r : recs) pending_.push_back(std::move(r));
+    clip_->count = static_cast<int>(pending_.size());
+    clip_->Refresh();
+    UpdateAssist();
+    Refresh();
+    if (ctx_.setStatus)
+        ctx_.setStatus(wxString::Format("%d file%s will be attached when you save this transaction (Enter).", static_cast<int>(pending_.size()),
+                                        pending_.size() == 1 ? "" : "s"));
+}
+
+void RegisterEntryRow::PasteForNew() {
+    wxString what;
+    auto recs = attachui::RecordsFromClipboard(ctx_, tf::kNoId, &what);
+    if (recs.empty()) return Fail(what);
+    for (auto& r : recs) pending_.push_back(std::move(r));
+    clip_->count = static_cast<int>(pending_.size());
+    clip_->Refresh();
+    UpdateAssist();
+    Refresh();
+    if (ctx_.setStatus) ctx_.setStatus("The pasted image will be attached when you save this transaction (Enter).");
+}
+
 void RegisterEntryRow::Commit() {
     if (popup_->IsShown()) HidePopup();
     auto d = tf::Date::parse(theme::s8(f_[FDate]->GetValue()));
@@ -1548,6 +1695,10 @@ void RegisterEntryRow::Commit() {
             tx.splits = {tf::Split{0, 0, self, amt}, tf::Split{0, 0, cat, -amt}};
         }
     };
+    // files chosen for a new transaction are attached right after it is saved (the reload that
+    // follows clears the row, so keep them here)
+    std::vector<tf::AttachmentRecord> pending = isEdit ? std::vector<tf::AttachmentRecord>() : std::move(pending_);
+    pending_.clear();
     if (!newCategory.empty() || newPayee) {
         ctx_.run(tf::makeSnapshot(isEdit ? "Edit Transaction" : "Add Transaction",
                                   [t, fill, counter, newCategory, newCategoryType, isEdit](tf::Ledger& L) mutable {
@@ -1565,6 +1716,11 @@ void RegisterEntryRow::Commit() {
         ctx_.run(tf::makeAddTransaction(t));
     }
     if (ctx_.setStatus) ctx_.setStatus("Saved " + payee + " " + theme::moneySigned(amt) + "  (Ctrl+Z to undo)");
+    if (!pending.empty()) {
+        // the new transaction has the highest id (rows are never reused while it exists)
+        auto st = ctx_.ledger->db().prepare("SELECT MAX(id) FROM transactions");
+        if (st.step()) attachui::Commit(ctx_, st.i64(0), std::move(pending));
+    }
     // ctx_.run reloads the view (and this row); keep the date for rapid entry and go to the payee
     Clear();
     f_[FDate]->ChangeValue(theme::date(*d));

@@ -29,6 +29,13 @@ public:
     // The account the user is looking at (register) or has selected (account tree), for the
     // shell's Edit / Close / Delete Account commands. kNoId when none.
     virtual tf::Id SelectedAccount() const { return tf::kNoId; }
+    // The transaction the user is looking at (selected in a register, find results, holdings or
+    // the attachments list), for Edit > Attach File / Paste as Attachment. kNoId when none.
+    virtual tf::Id SelectedTransaction() const { return tf::kNoId; }
+    // Something outside the book may have changed (the app was re-activated, the view shown
+    // again): re-check what depends on it, e.g. whether linked attachment files still exist.
+    // Must not disturb what the user is doing (no reload of entry fields).
+    virtual void RefreshExternal() {}
     // What File > Export / Print (Ctrl+E / Ctrl+P) and the view's Export button work on: the
     // table on screen as a printable / exportable document. False when the view has none.
     virtual bool BuildExportDoc(tf::TableDoc& out) const { (void)out; return false; }

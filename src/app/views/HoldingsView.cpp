@@ -14,6 +14,8 @@
 #include <map>
 #include <memory>
 
+#include "Attach.h"
+#include "Attachments.h"
 #include "InvestDialogs.h"
 #include "Theme.h"
 #include "Widgets.h"
@@ -892,11 +894,19 @@ HoldingsView::HoldingsView(wxWindow* parent, AppContext& ctx) : ViewBase(parent,
         m.Append(1, "&Edit transaction...\tEnter")->Enable(row != nullptr);
         m.Append(2, "&Delete transaction\tDel")->Enable(row != nullptr);
         m.AppendSeparator();
+        int nAtt = row ? static_cast<int>(tf::attachmentsFor(*ctx_.ledger, row->txnId).size()) : 0;
+        m.Append(4, nAtt ? wxString::Format(L"View &attachments (%d)\x2026\tCtrl+Shift+A", nAtt) : wxString(L"Attach &file\x2026\tCtrl+Shift+A"))
+            ->Enable(row != nullptr);
+        m.Append(5, "&Paste as attachment\tCtrl+Shift+V")->Enable(row != nullptr);
+        m.AppendSeparator();
         m.Append(3, "&New transaction...\tIns");
+        tf::Id txn = row ? row->txnId : tf::kNoId;
         int id = txns_->GetPopupMenuSelectionFromUser(m, pt);
-        if (id == 1 && row) EditTxn(row->txnId);
-        else if (id == 2 && row) DeleteTxn(row->txnId);
+        if (id == 1 && row) EditTxn(txn);
+        else if (id == 2 && row) DeleteTxn(txn);
         else if (id == 3) StartAction(tf::InvAction::Buy);
+        else if (id == 4 && txn) attachui::Attachments(this, ctx_, txn);
+        else if (id == 5 && txn) attachui::Paste(ctx_, txn);
     };
     Bind(wxEVT_CHAR_HOOK, [this](wxKeyEvent& e) {
         if (!HandleKey(e)) e.Skip();
@@ -905,6 +915,11 @@ HoldingsView::HoldingsView(wxWindow* parent, AppContext& ctx) : ViewBase(parent,
         e.Skip();
         CallAfter([this] { Layout_(); });
     });
+}
+
+tf::Id HoldingsView::SelectedTransaction() const {
+    const auto* row = txns_ ? txns_->Row(txns_->Selection()) : nullptr;
+    return row ? row->txnId : tf::kNoId;
 }
 
 bool HoldingsView::HandleKey(wxKeyEvent& e) {
