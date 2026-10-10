@@ -35,6 +35,7 @@
 #include "ScheduleDialogs.h"
 #include "Theme.h"
 #include "ViewBase.h"
+#include "views/LotsView.h"
 #include "views/ReportView.h"
 
 namespace shot {
@@ -178,6 +179,55 @@ bool resolve(const std::string& view, const std::string& stateOverride, AppConte
         if (view == "quotes_update" && stateOverride == "kept")
             if (auto vti = tf::findSecurity(*ctx.ledger, "VTI")) tf::setPrice(*ctx.ledger, vti->id, tf::Date(20260930), 3020000);
         quoteui::AddShotQuotes(*ctx.ledger, ctx);
+    }
+    else if (view == "lots" || view == "lots_reassign") {
+        // MSFT in the fixture's Brokerage with (in memory only) two more lots: 6 shares brought in
+        // from another broker on 11/18/2024 (cost basis 2,250.00, long term now) and 8 bought at
+        // 445.20 + 4.95 on 05/14/2026; the fixture's 09/12/2026 sale of 4 then takes, first in first
+        // out, 4 of the 2024 lot (partially sold). lots_reassign opens the sale's lots card with the
+        // newest lot used instead.
+        auto& L = *ctx.ledger;
+        auto* found = L.findAccount("Assets:Brokerage");
+        auto msft = tf::findSecurity(L, "MSFT");
+        if (!found || !msft) return false;
+        const tf::Id acct = found->id;
+        auto h = tf::findHoldingAccount(L, acct, msft->id);
+        if (!h) return false;
+        if (tf::holdingLots(L, *h).lots.size() < 2) {
+            tf::InvTxn add;
+            add.accountId = acct;
+            add.action = tf::InvAction::AddShares;
+            add.securityId = msft->id;
+            add.qty = *tf::parseQty("6");
+            add.amount = tf::Money(225000);
+            add.date = tf::Date(20241118);
+            add.memo = "Moved from the old broker";
+            tf::recordInvTxn(L, add, true);
+            tf::InvTxn buy;
+            buy.accountId = acct;
+            buy.action = tf::InvAction::Buy;
+            buy.securityId = msft->id;
+            buy.qty = *tf::parseQty("8");
+            buy.price = *tf::parsePrice("445.20");
+            buy.commission = tf::Money(495);
+            buy.date = tf::Date(20260514);
+            tf::recordInvTxn(L, buy, true);
+        }
+        r.view = ViewId::Lots;
+        r.accountId = *h;
+        r.state = "default";
+    }
+    else if (view == "journal") {
+        // Tools > General Journal for September 2026, the mid-month paycheck selected
+        r.view = ViewId::Journal;
+        r.state = "month=202609,select=Northwind Analytics";
+    }
+    else if (view == "register_journal" || view == "register_autosplit") {
+        // Checking as a transaction journal with the latest paycheck (7 lines) edited inline;
+        // register_autosplit: auto-split with that paycheck selected and open
+        r.view = ViewId::Register;
+        r.state = view == "register_journal" ? "journal" : "autosplit";
+        if (auto* chk = ctx.ledger->findAccount("Assets:Checking")) r.accountId = chk->id;
     }
     else if (view == "find" || view == "find_results") {
         // the reference search: "insurance", 10.00 to 200.00, 2026 to date, all accounts
@@ -485,6 +535,15 @@ void run(MainFrame* frame, AppContext& ctx, const std::string& view, const std::
             return checkui::ShowForShot(frame, ctx, chk ? chk->id : tf::kNoId);
         };
         t->StartOnce(450);
+        return;
+    }
+    if (view == "lots_reassign") {
+        t->pre = [frame] { return static_cast<LotsView*>(frame->View(ViewId::Lots))->ShowForShot("use_last"); };
+        t->StartOnce(450);
+        return;
+    }
+    if (view == "register_journal" || view == "journal") {
+        t->StartOnce(800);  // the inline editor is placed after layout
         return;
     }
     if (view == "report_drill" || view == "report_save") {

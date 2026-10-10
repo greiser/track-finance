@@ -199,6 +199,15 @@ CREATE TABLE IF NOT EXISTS inv_txn(
   lot_txn_id INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS inv_acct ON inv_txn(account_id);
 )SQL");
+        // Lot choice of a sale (Invest.h): the method used when no lot is picked (0 = first in,
+        // first out, which is what every older sale used) and the shares picked lot by lot. Older
+        // books gain both columns with those defaults, so no basis or gain changes.
+        if (!hasCol("inv_txn", "lot_method") || !hasCol("inv_txn", "lot_picks")) {
+            DbTxn tx(db_);
+            if (!hasCol("inv_txn", "lot_method")) db_.exec("ALTER TABLE inv_txn ADD COLUMN lot_method INTEGER NOT NULL DEFAULT 0");
+            if (!hasCol("inv_txn", "lot_picks")) db_.exec("ALTER TABLE inv_txn ADD COLUMN lot_picks TEXT NOT NULL DEFAULT ''");
+            tx.commit();
+        }
         // Online price quotes (Quotes.h). Books made before them gain, in one transaction, the
         // per-security quote settings (on for stocks, ETFs and funds; off for bonds and "other",
         // which have no public quote), the source of each price ('' = typed by hand, so every

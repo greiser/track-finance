@@ -272,6 +272,41 @@ SegmentedControl::SegmentedControl(wxWindow* parent, std::vector<wxString> items
             if (onChange) onChange(sel_);
         }
     });
+    // keyboard: Left / Right (Home / End) pick the neighbouring segment while it has the focus
+    auto pick = [this](int i) {
+        int n = static_cast<int>(items_.size());
+        if (i < 0 || i >= n || i == sel_) return;
+        sel_ = i;
+        Refresh();
+        if (onChange) onChange(sel_);
+    };
+    Bind(wxEVT_KEY_DOWN, [this, pick](wxKeyEvent& e) {
+        int n = static_cast<int>(items_.size());
+        switch (e.GetKeyCode()) {
+            case WXK_LEFT: pick(sel_ <= 0 ? 0 : sel_ - 1); return;
+            case WXK_RIGHT: pick(sel_ < 0 ? 0 : std::min(n - 1, sel_ + 1)); return;
+            case WXK_HOME: pick(0); return;
+            case WXK_END: pick(n - 1); return;
+            default: e.Skip();
+        }
+    });
+    Bind(wxEVT_SET_FOCUS, [this](wxFocusEvent& e) { Refresh(); e.Skip(); });
+    Bind(wxEVT_KILL_FOCUS, [this](wxFocusEvent& e) { Refresh(); e.Skip(); });
+    // screen readers see the segments as radio buttons, the selected one checked
+    auto* acc = new SimpleAccessible(this);
+    acc->count = [this] { return static_cast<int>(items_.size()); };
+    acc->name = [this](int id) { return id == 0 ? GetName() : items_[static_cast<size_t>(id - 1)]; };
+    acc->role = [](int id) { return id == 0 ? wxROLE_SYSTEM_GROUPING : wxROLE_SYSTEM_RADIOBUTTON; };
+    acc->state = [this](int id) { return id > 0 && id - 1 == sel_ ? static_cast<long>(wxACC_STATE_SYSTEM_CHECKED) : 0L; };
+    acc->rect = [this](int id) {
+        int x = 2;
+        for (int i = 0; i < id - 1 && i < static_cast<int>(widths_.size()); ++i) x += widths_[static_cast<size_t>(i)];
+        int w = id >= 1 && id - 1 < static_cast<int>(widths_.size()) ? widths_[static_cast<size_t>(id - 1)] : 0;
+        return wxRect(x, 2, w, GetClientSize().y - 4);
+    };
+    acc->action = [this, pick](int id) { if (id > 0) pick(id - 1); };
+    acc->actionName = [](int) { return wxString("Select"); };
+    SetAccessible(acc);
     SetInitialSize(DoGetBestClientSize());
 }
 
@@ -309,7 +344,7 @@ void SegmentedControl::OnPaint(wxPaintEvent&) {
     dc.SetBackground(wxBrush(GetParent()->GetBackgroundColour()));
     dc.Clear();
     wxRect r = GetClientRect();
-    theme::fillRoundRect(dc, r, theme::kRadius + 1, c.surfaceAlt, c.border);
+    theme::fillRoundRect(dc, r, theme::kRadius + 1, c.surfaceAlt, HasFocus() && theme::focusRings() ? c.accent : c.border);
     dc.SetFont(theme::font(theme::Font::BodyBold));
     int x = 2;
     for (size_t i = 0; i < items_.size(); ++i) {

@@ -66,6 +66,7 @@ add_library(ledger_core STATIC
   src/core/Attachments.cpp
   src/core/Json.cpp
   src/core/Quotes.cpp
+  src/core/Journal.cpp
 )
 target_include_directories(ledger_core PUBLIC src/core)
 target_link_libraries(ledger_core PUBLIC unofficial::sqlite3::sqlite3)
@@ -111,6 +112,9 @@ set(TF_APP_SOURCES
   src/app/Attach.cpp
   src/app/PdfRender.cpp
   src/app/views/AttachmentsView.cpp
+  src/app/views/LotsView.cpp
+  src/app/views/JournalView.cpp
+  src/app/views/SplitEditor.cpp
   src/app/Http.cpp
   src/app/QuoteDialogs.cpp
 )
@@ -144,6 +148,7 @@ add_executable(ledger_tests
   tests/test_export.cpp
   tests/test_attachments.cpp
   tests/test_quotes.cpp
+  tests/test_views.cpp
 )
 target_link_libraries(ledger_tests PRIVATE ledger_core Catch2::Catch2WithMain)
 target_compile_definitions(ledger_tests PRIVATE TF_DATA_DIR="${CMAKE_SOURCE_DIR}/data" TF_TEST_DATA_DIR="${CMAKE_SOURCE_DIR}/tests/data")

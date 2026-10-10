@@ -46,6 +46,10 @@ public:
     void ShowPriceHistory();     // the selected holding's chart and prices (Enter, H)
     void ShowQuoteSettings();
     void EditSelectedSecurity();
+    // The lots of the selected holding (L, the Lots button, Investments > Lots).
+    void ShowLots();
+    // The lots screen with this sale selected and its lots card open.
+    void ChangeLotsOfSale(tf::Id saleTxnId);
     void EditTxn(tf::Id txnId);
     void DeleteTxn(tf::Id txnId);
     tf::Id SelectedSecurity() const;

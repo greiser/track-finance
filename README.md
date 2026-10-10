@@ -34,6 +34,10 @@ src/core/            ledger_core: UI-independent static library (no wx)
                      rename / edit / move, merge, hide / unhide, delete with a mandatory replacement (splits and
                      budget amounts move), tax summary by form line
   TaxLines.h         US tax form lines a category maps to (W-2 boxes, 1040, Schedules 1/A/B/C/D/E, 2441)
+  Invest.h           (lots) lot methods FIFO / LIFO / highest cost / lowest cost / specific (per account for new sales,
+                     stored with each sale), hand-picked lots per sale (specific identification), the lot report of a
+                     holding (open and closed lots, sales per lot, short / long term at more than a year), reassigning
+                     a past sale's lots with a preview and re-derived splits
   Invest.h           investments: securities (offline ticker names), manual price history, holding sub-accounts
                      with share quantities, buy / sell (FIFO or a chosen lot) / dividend / reinvest / interest / fee /
                      transfer / add and remove shares / split, lots replayed from history, market value, portfolio
@@ -43,6 +47,9 @@ src/core/            ledger_core: UI-independent static library (no wx)
                      unreachable provider is skipped for the rest of a run), merging (manual prices kept, one row per
                      security and date), last result per security
   Json.h             minimal JSON reader for provider responses (numbers kept as text)
+  Journal.h          general journal (period, accounts with their sub-accounts, words; debits first; totals with
+                     debits = credits) and split editing checks (an account per line, two lines, no holdings,
+                     balanced) with balance-to-an-account
   Find.h             find across all accounts: criteria (words, amount range, date presets, accounts, categories
                      split-level, status, kind, all/any), refine stages, in-memory index, saved searches, bulk changes
   Schedule.h         scheduled & recurring transactions: recurrence rules (once, daily, weekly / every N weeks,
@@ -94,7 +101,14 @@ src/app/             track-finance.exe (wxWidgets)
   views/AccountsView.*   chart of accounts tree
   views/CategoriesView.* category list (Tools > Category List, Ctrl+Shift+C): tree, usage, actions panel
   views/HoldingsView.*   investment account: summary, holdings table (cash and total rows), investment transactions
-  views/RegisterView.*   register + inline entry row
+  views/RegisterView.*   register + inline entry row; view modes Basic ledger / Auto-split / Transaction journal (View
+                         menu Ctrl+Shift+1/2/3, the toolbar toggle; remembered per account)
+  views/SplitEditor.*    inline split editor: every line of a transaction (account, memo, credit, debit), the remainder
+                         filled in, live balance, refusal to save unbalanced, Balance to an account, new categories
+  views/LotsView.*       lots of a holding (Investments > Lots, Ctrl+L, L on the holdings): open and closed lots with
+                         holding period, sales with their lots, the account's lot method, the reassign card
+  views/JournalView.*    General Journal (Tools, Ctrl+J): every transaction with all its splits, period / accounts /
+                         search filters, totals debits = credits, export and print
   views/BudgetView.*     envelope budget month
   views/ReportsView.*    charts (spending, income vs expense, net worth) via wxGraphicsContext
   views/ImportView.*     import flow (OFX / CSV review and match, QIF, the register after an import)
@@ -255,6 +269,11 @@ track-finance.exe --update-prices --db <file>
 | `quotes_update`     | Update prices online over the Brokerage holdings, after a fixed update on 09/30/2026 (in memory; no network): 5 of 6 updated (BND 73.55, MSFT 511.26, NVDA 186.05, VTI 303.42 from Yahoo Finance, VXUS 58.07 from Nasdaq, each with its day change, 4:00 PM time, "was ... manual" and the change in the holding's value), the added "Acme 401(k) Stable Value Fund" (ACMESV) failing with Unknown symbol; holdings 17,865.29 -> 18,004.32 (+139.03), net worth 64,513.29 -> 64,652.32 | `kept`: VTI's 09/30 price was typed (302.00) before the update; its row shows 302.00 "your price, kept", holding 0.00, headline 4 of 6 |
 | `price_history`     | VTI's price history card after the same update plus (in memory) a year of daily closes: latest 303.42, +2.27 since the previous price, +43.62 (+16.79%) over a year, 52-week range 252.30 - 304.35, average cost 268.47 (+1,052.14); the 1-year chart with the two prices typed by hand and the buy / reinvest marked; the list with sources | |
 | `quote_settings`    | the Online quotes card after the same update: provider order, update on open, back-fill; every security's on/off, quote symbol, provider and last result (ACMESV: Unknown symbol, focused) | |
+| `lots`              | MSFT lots in the fixture's Brokerage with (in memory) 6 shares added 11/18/2024 at a 2,250.00 basis and 8 bought 05/14/2026 at 445.20 + 4.95: 3 open lots (2 left of the 2024 lot, long term, held 681 days; 12 and 8 short term with their long-term dates), 22 shares, basis 9,269.10, value 11,162.80 at 507.40, unrealized +1,893.70 (short +1,628.90, long +264.80); the 09/12/2026 sale of 4 at 498.00 less 4.95 from the 2024 lot (FIFO): proceeds 1,987.05, basis 1,500.00, realized +487.05 long term | |
+| `lots_reassign`     | the same sale's lots card with the newest lot used instead: 4 of 4 chosen, basis 1,783.28 (was 1,500.00), realized +203.77 short term (was +487.05), cash unchanged | |
+| `journal`           | General Journal for September 2026: 58 transactions, 128 lines, debits = credits = 20,389.02; the 09/15 paycheck selected with its 7 lines | `month=yyyymm`, `select=<payee>` (comma separated) |
+| `register_journal`  | Checking as a transaction journal (every transaction with its lines as debits and credits) with the 09/30 paycheck edited inline: 7 lines, 4,807.69 = 4,807.69 balanced, the Social Security amount focused | |
+| `register_autosplit`| Checking in auto-split: the 09/30 paycheck selected and open with all 7 lines, the new split transaction row above | |
 | `check_print`       | Print checks from Checking with two checks marked "Print" (added in memory): 1,234.56 to ACME Plumbing (address on the check) and 87.05 to Pacific Power & Light, numbers 1052-1053, standard style, the sheet preview with the words "One thousand two hundred thirty-four and 56/100" / "Eighty-seven and 05/100" | |
 
 Capture every view:
