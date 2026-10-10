@@ -491,13 +491,40 @@ void Ledger::loadAccounts() {
         a.securityId = st.i64(11);
         byId[a.id] = a;
     }
-    std::function<std::string(Id)> full = [&](Id id) -> std::string {
-        auto& a = byId[id];
-        if (!a.fullName.empty()) return a.fullName;
-        a.fullName = a.parentId == kNoId ? a.name : full(a.parentId) + ":" + a.name;
-        return a.fullName;
-    };
-    for (auto& [id, a] : byId) full(id);
+    // The parent links come from the file: a missing parent, a cycle (A -> B -> A, or an account
+    // its own parent) or an absurdly deep chain would recurse or loop forever below and in every
+    // walk up the tree (rollUp, Find). Such a link is cut here (in memory: the account shows as a
+    // top-level one), so every parent chain is finite and ends at a root.
+    constexpr size_t kMaxDepth = 256;
+    for (auto& [id, a] : byId) {
+        std::vector<Id> path{id};
+        Id cur = id;
+        while (true) {
+            Id p = byId.find(cur)->second.parentId;
+            if (p == kNoId) break;
+            auto it = byId.find(p);
+            bool loop = std::find(path.begin(), path.end(), p) != path.end();
+            if (it == byId.end() || loop || path.size() >= kMaxDepth) {
+                byId.find(cur)->second.parentId = kNoId;
+                break;
+            }
+            path.push_back(p);
+            cur = p;
+        }
+    }
+    // full names, roots first (iteratively: chains are finite now)
+    for (auto& [id, a] : byId) {
+        if (!a.fullName.empty()) continue;
+        std::vector<Account*> chain;
+        for (Account* x = &a; x && x->fullName.empty();) {
+            chain.push_back(x);
+            x = x->parentId == kNoId ? nullptr : &byId.find(x->parentId)->second;
+        }
+        for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
+            Account* x = *it;
+            x->fullName = x->parentId == kNoId ? x->name : byId.find(x->parentId)->second.fullName + ":" + x->name;
+        }
+    }
     for (auto& [id, a] : byId) accounts_.push_back(a);
     // Sort key: root type order, then path segments (':' sorts before any char).
     std::sort(accounts_.begin(), accounts_.end(), [](const Account& x, const Account& y) {

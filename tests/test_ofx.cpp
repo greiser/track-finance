@@ -1,5 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include <chrono>
+
 #include "OfxImport.h"
 #include "QifImport.h"
 
@@ -105,4 +107,35 @@ TEST_CASE("OFX never matches a bank item to an already reconciled register split
     auto plan = planOfxImport(l, chk, st);
     REQUIRE(plan.items.size() == 1);
     CHECK(plan.items[0].action == OfxAction::New);
+}
+
+TEST_CASE("OFX: impossible dates are not dates; a transaction without one is skipped") {
+    std::string ofx = "<OFX><BANKMSGSRSV1><STMTTRNRS><STMTRS><BANKACCTFROM><ACCTID>1</BANKACCTFROM><BANKTRANLIST>"
+                      "<STMTTRN><TRNAMT>-1.00<DTPOSTED>20255001<FITID>a<NAME>Month fifty</STMTTRN>"
+                      "<STMTTRN><TRNAMT>-2.00<DTPOSTED>20261399<FITID>b<NAME>Month thirteen</STMTTRN>"
+                      "<STMTTRN><TRNAMT>-3.00<DTPOSTED>00000000<FITID>c<NAME>Year zero</STMTTRN>"
+                      "<STMTTRN><TRNAMT>-4.00<DTPOSTED>20260231<FITID>d<NAME>Feb 31</STMTTRN>"
+                      "<STMTTRN><TRNAMT>-5.00<DTPOSTED>20260931<DTUSER>20260930<FITID>e<NAME>User date</STMTTRN>"
+                      "<STMTTRN><TRNAMT>-6.00<DTPOSTED>20260915120000<FITID>f<NAME>Fine</STMTTRN>"
+                      "</BANKTRANLIST></STMTRS></STMTTRNRS></BANKMSGSRSV1></OFX>";
+    auto st = parseOfxText(ofx).at(0);
+    REQUIRE(st.txns.size() == 2);
+    CHECK(st.txns[0].user == Date(20260930));
+    CHECK(st.txns[1].posted == Date(20260915));
+}
+
+TEST_CASE("OFX: long values full of entities and deep nesting stay linear") {
+    std::string amp;
+    for (int i = 0; i < 400000; ++i) amp += "&amp;";
+    std::string ofx = "<OFX><BANKMSGSRSV1><STMTTRNRS><STMTRS><BANKTRANLIST><STMTTRN><TRNAMT>-1.00<DTPOSTED>20260105<FITID>a<NAME>" + amp +
+                      "</STMTTRN></BANKTRANLIST></STMTRS></STMTTRNRS></BANKMSGSRSV1>";
+    for (int i = 0; i < 200000; ++i) ofx += "<A>";
+    for (int i = 0; i < 200000; ++i) ofx += "</B>";
+    ofx += "</OFX>";
+    auto t0 = std::chrono::steady_clock::now();
+    auto st = parseOfxText(ofx).at(0);
+    double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    REQUIRE(st.txns.size() == 1);
+    CHECK(st.txns[0].name == std::string(400000, '&'));
+    CHECK(secs < 5.0);
 }

@@ -36,19 +36,29 @@ Date ofxDate(const std::string& v) {
         if (!std::isdigit(static_cast<unsigned char>(v[i]))) return Date();
         ymd = ymd * 10 + (v[i] - '0');
     }
-    return Date(ymd);
+    // a real date only: month 0 or 13, day 99 or year 0000 would reach every month table
+    return Date(ymd).plausible() ? Date(ymd) : Date();
 }
 
-std::string decodeEntities(std::string s) {
-    static const std::pair<const char*, const char*> ents[] = {{"&amp;", "&"}, {"&lt;", "<"}, {"&gt;", ">"}, {"&quot;", "\""}, {"&apos;", "'"}};
-    for (auto& [e, r] : ents) {
-        size_t pos = 0;
-        while ((pos = s.find(e, pos)) != std::string::npos) {
-            s.replace(pos, std::strlen(e), r);
-            pos += std::strlen(r);
-        }
+// One pass into a new string (replacing in place shifted the rest of the value for every entity:
+// quadratic on a long value full of them).
+std::string decodeEntities(const std::string& s) {
+    static const std::pair<const char*, char> ents[] = {{"&amp;", '&'}, {"&lt;", '<'}, {"&gt;", '>'}, {"&quot;", '"'}, {"&apos;", '\''}};
+    std::string out;
+    out.reserve(s.size());
+    for (size_t i = 0; i < s.size();) {
+        bool hit = false;
+        if (s[i] == '&')
+            for (auto& [e, r] : ents)
+                if (s.compare(i, std::strlen(e), e) == 0) {
+                    out += r;
+                    i += std::strlen(e);
+                    hit = true;
+                    break;
+                }
+        if (!hit) out += s[i++];
     }
-    return s;
+    return out;
 }
 
 const std::set<std::string>& noiseWords() {
@@ -182,7 +192,8 @@ std::vector<OfxStatement> parseOfxText(const std::string& text) {
         if (tag[0] == '/') {
             std::string name = tag.substr(1);
             if (name == "STMTTRN" && inTxn && st) {
-                st->txns.push_back(curTxn);
+                // a transaction without a real date is not one the book can hold
+                if (curTxn.posted.valid() || curTxn.user.valid()) st->txns.push_back(curTxn);
                 inTxn = false;
             }
             // pop up to and including name
@@ -193,8 +204,9 @@ std::vector<OfxStatement> parseOfxText(const std::string& text) {
         size_t next = text.find('<', pos);
         std::string value = trim(text.substr(pos, (next == std::string::npos ? text.size() : next) - pos));
         if (value.empty()) {
-            // aggregate open
-            path.push_back(tag);
+            // aggregate open (OFX nests a few levels; a file nesting deeper is not tracked further,
+            // so finding a close tag never scans an unbounded path)
+            if (path.size() < 64) path.push_back(tag);
             if (tag == "STMTRS" || tag == "CCSTMTRS") {
                 out.emplace_back();
                 st = &out.back();

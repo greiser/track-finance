@@ -24,8 +24,14 @@ BudgetInfo readRow(Stmt& st) {
     BudgetInfo b;
     b.id = st.i64(0);
     b.name = st.str(1);
+    // from the book: a month outside Jan..Dec or an absurd year / length would index month tables
+    // and loop over years; a damaged row shows as a 12-month budget starting in January
     b.startMonth = st.i32(2);
-    b.months = std::max(1, st.i32(3));
+    b.months = std::clamp(st.i32(3), 1, 120);
+    if (b.startMonth % 100 < 1 || b.startMonth % 100 > 12 || b.startMonth / 100 < 1900 || b.startMonth / 100 > 2200) {
+        b.startMonth = std::clamp(b.startMonth / 100, 1900, 2200) * 100 + 1;
+        b.months = 12;
+    }
     b.notes = st.str(4);
     b.created = st.i32(5);
     b.sortOrder = st.i32(6);
@@ -276,7 +282,7 @@ std::string periodLabel(int startMonth, int months) {
     static const char* kMon[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
     int end = monthKeyAdd(startMonth, std::max(1, months) - 1);
     const std::string dash = " \xE2\x80\x93 ";
-    auto mon = [&](int k) { return std::string(kMon[(k % 100) - 1]); };
+    auto mon = [&](int k) { return std::string(k % 100 >= 1 && k % 100 <= 12 ? kMon[(k % 100) - 1] : "?"); };
     if (months == 1) return mon(startMonth) + " " + std::to_string(startMonth / 100);
     if (startMonth / 100 == end / 100) return mon(startMonth) + dash + mon(end) + " " + std::to_string(end / 100);
     return mon(startMonth) + " " + std::to_string(startMonth / 100) + dash + mon(end) + " " + std::to_string(end / 100);

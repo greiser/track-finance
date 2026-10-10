@@ -163,8 +163,10 @@ Model buildModel(const tf::Ledger& L, tf::Date today, SpendingReport::Period p, 
 
 wxString rangeLabel(tf::Date a, tf::Date b) {
     if (!a.valid() || !b.valid()) return {};
-    wxString left = wxString::Format("%s %d", kMonShort[a.month() - 1], a.day());
-    wxString right = wxString::Format("%s %d, %d", kMonShort[b.month() - 1], b.day(), b.year());
+    // dates can come from a damaged book: never index outside the table
+    auto mon = [](tf::Date d) { return d.month() >= 1 && d.month() <= 12 ? kMonShort[d.month() - 1] : "?"; };
+    wxString left = wxString::Format("%s %d", mon(a), a.day());
+    wxString right = wxString::Format("%s %d, %d", mon(b), b.day(), b.year());
     if (a.year() != b.year()) left += wxString::Format(", %d", a.year());
     return left + wxString(L" \x2013 ") + right;
 }

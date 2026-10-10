@@ -38,7 +38,9 @@ const wchar_t* kMonthShort[] = {L"Jan", L"Feb", L"Mar", L"Apr", L"May", L"Jun",
 const wchar_t* kMonthLong[] = {L"January", L"February", L"March",     L"April",   L"May",      L"June",
                                L"July",    L"August",   L"September", L"October", L"November", L"December"};
 
-wxString monthName(int key) { return kMonthLong[(key % 100) - 1]; }
+// month keys can come from a damaged book: never index outside the tables
+int monthIndex(int key) { return std::clamp(key % 100, 1, 12) - 1; }
+wxString monthName(int key) { return kMonthLong[monthIndex(key)]; }
 
 // Budget entry: "250", "1,200.50", "100+40-15" (arithmetic), "+25" / "-25" (adjust the current value).
 std::optional<tf::Money> evalEntry(const wxString& raw, tf::Money current) {
@@ -839,7 +841,7 @@ private:
             dc.SetFont(theme::font(sel ? Font::SmallBold : Font::Small));
             wxColour fg = sel ? c.accentText : (first != 0 && key < first) ? c.textFaint : (key > todayKey ? c.textMuted : c.text);
             dc.SetTextForeground(fg);
-            wxString s = kMonthShort[m - 1];
+            wxString s = kMonthShort[std::clamp(m, 1, 12) - 1];
             auto sz = dc.GetTextExtent(s);
             dc.DrawText(s, r.x + (r.width - sz.x) / 2, r.y + (r.height - sz.y) / 2 - (key == todayKey ? 2 : 0));
             if (key == todayKey) {
@@ -1154,7 +1156,7 @@ private:
         int month = view_->Month();
         int prevKey = tf::monthKeyAdd(month, -1);
         wxString mName = monthName(month), pName = monthName(prevKey);
-        wxString mShort = kMonthShort[(month % 100) - 1];
+        wxString mShort = kMonthShort[monthIndex(month)];
         tf::Money dt = editCat_ != tf::kNoId ? delta_ : tf::Money();
         int bottom = rail.GetBottom();
         auto divider = [&](int yy) {

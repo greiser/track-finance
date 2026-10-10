@@ -23,6 +23,8 @@ struct Date {
     constexpr int month() const { return (ymd / 100) % 100; }
     constexpr int day() const { return ymd % 100; }
     constexpr bool valid() const { return ymd != 0; }
+    // A real calendar date in 1900..2200 (dates from files and books are checked with this).
+    bool plausible() const { return year() >= 1900 && year() <= 2200 && month() >= 1 && month() <= 12 && day() >= 1 && day() <= daysInMonth(year(), month()); }
     // yyyymm month key used by budgets
     constexpr int monthKey() const { return ymd / 100; }
 

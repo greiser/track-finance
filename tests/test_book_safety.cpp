@@ -9,6 +9,7 @@
 
 #include "BookSchema.h"
 #include "Db.h"
+#include "Budgets.h"
 #include "Fixture.h"
 #include "Ledger.h"
 
@@ -284,4 +285,33 @@ TEST_CASE("Crafted book: an old-version book is cleaned too") {
     CHECK(l.transactionCount() == before.txns);
     CHECK(digest(l.db()).budgetSum == before.budgetSum);
     CHECK(digest(l.db()).splitSum == before.splitSum);
+}
+
+TEST_CASE("Crafted book: account parent cycles and damaged budget months open safely") {
+    auto path = freshBook("cycle");
+    {
+        Ledger l(path);
+        Id a = l.ensureAccount("Expenses:Food:Groceries", AccountType::Expense);
+        Id b = l.findAccount("Expenses:Food")->id;
+        Id c = l.ensureAccount("Expenses:Loop", AccountType::Expense);
+        l.db().exec("PRAGMA foreign_keys=OFF");
+        // Food -> Groceries -> Food, Loop its own parent, and a parent that does not exist
+        l.db().exec("UPDATE accounts SET parent_id=" + std::to_string(a) + " WHERE id=" + std::to_string(b));
+        l.db().exec("UPDATE accounts SET parent_id=id WHERE id=" + std::to_string(c));
+        l.db().exec("INSERT INTO accounts(parent_id,name,type,placeholder) VALUES(99999,'Orphan',3,0)");
+        l.db().exec("UPDATE budgets SET start_month=202650, months=100000");
+    }
+    Ledger l(path);  // used to recurse until the stack overflowed
+    CHECK(l.accounts().size() >= 8);
+    for (auto& acc : l.accounts()) {
+        CHECK(acc.fullName.size() < 200);
+        int steps = 0;
+        for (Id cur = acc.id; cur != kNoId && steps < 1000; ++steps) cur = l.account(cur)->parentId;
+        CHECK(steps < 1000);
+    }
+    auto bs = listBudgets(l);
+    REQUIRE_FALSE(bs.empty());
+    CHECK(bs[0].startMonth == 202601);
+    CHECK(bs[0].months == 12);
+    CHECK(periodLabel(202650, 1) == "? 2026");
 }
