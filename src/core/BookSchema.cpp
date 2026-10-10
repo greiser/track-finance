@@ -1,7 +1,8 @@
 #include "BookSchema.h"
 
-#include <cctype>
-#include <map>
+#include <sqlite3.h>
+
+#include <filesystem>
 #include <optional>
 #include <set>
 #include <tuple>
@@ -13,170 +14,54 @@ namespace tf {
 
 namespace {
 
-std::string upper(std::string s) {
-    for (auto& c : s) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-    return s;
-}
-
-// Whitespace collapsed, upper case outside quotes: two spellings of the same statement compare equal.
-std::string normalizeSql(const std::string& s) {
-    std::string o;
-    char q = 0;
-    for (char c : s) {
-        if (q) {
-            o += c;
-            if (c == q) q = 0;
-            continue;
-        }
-        if (c == '\'' || c == '"' || c == '`' || c == '[') {
-            q = c == '[' ? ']' : c;
-            o += c;
-            continue;
-        }
-        if (std::isspace(static_cast<unsigned char>(c))) {
-            if (!o.empty() && o.back() != ' ') o += ' ';
-            continue;
-        }
-        o += static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-    }
-    while (!o.empty() && o.back() == ' ') o.pop_back();
-    return o;
-}
-
-// Keywords outside quotes and identifiers in brackets: the words a table's SQL is made of.
-std::set<std::string> sqlWords(const std::string& s) {
-    std::set<std::string> out;
-    std::string w;
-    char q = 0;
-    for (char c : s) {
-        if (q) {
-            if (c == q) q = 0;
-            continue;
-        }
-        if (c == '\'' || c == '"' || c == '`' || c == '[') {
-            if (!w.empty()) out.insert(upper(w));
-            w.clear();
-            q = c == '[' ? ']' : c;
-            continue;
-        }
-        if (std::isalnum(static_cast<unsigned char>(c)) || c == '_') {
-            w += c;
-        } else {
-            if (!w.empty()) out.insert(upper(w));
-            w.clear();
-        }
-    }
-    if (!w.empty()) out.insert(upper(w));
-    return out;
-}
-
-struct Column {
-    std::optional<std::string> dflt;
-    bool operator==(const Column&) const = default;
+struct KnownRow {
+    const char* type;
+    const char* name;
+    const char* table;
+    const char* sql;  // nullptr: SQLite's automatic index (sql is NULL)
 };
-using Fk = std::tuple<std::string, std::string, std::string, std::string, std::string>;  // from, table, to, on_update, on_delete
-
-struct Schema {
-    std::map<std::string, std::map<std::string, Column>> tables;  // lower-case names
-    std::map<std::string, std::string> indexSql;                  // name -> normalized SQL
-    std::set<std::pair<std::string, Fk>> fks;                     // (table, fk)
+const KnownRow kKnown[] = {
+#include "BookSchemaKnown.inc"
 };
 
-std::string lowerName(std::string s) {
-    for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return s;
+// SQLite's own statistics tables, exactly as ANALYZE creates them.
+const KnownRow kStatistics[] = {
+    {"table", "sqlite_stat1", "sqlite_stat1", "CREATE TABLE sqlite_stat1(tbl,idx,stat)"},
+    {"table", "sqlite_stat4", "sqlite_stat4", "CREATE TABLE sqlite_stat4(tbl,idx,neq,nlt,ndlt,sample)"},
+};
+
+using Row = std::tuple<std::string, std::string, std::string, std::optional<std::string>>;
+
+Row rowOf(const KnownRow& k) {
+    return {k.type, k.name, k.table, k.sql ? std::optional<std::string>(k.sql) : std::nullopt};
 }
 
-std::map<std::string, Column> columnsOf(Db& db, const std::string& table, std::string* problem) {
-    std::map<std::string, Column> out;
-    auto st = db.prepare("SELECT name, dflt_value, hidden FROM pragma_table_xinfo(?)");
-    st.bind(1, table);
-    while (st.step()) {
-        if (problem && st.i64(2) != 0) *problem = "generated or hidden column \"" + st.str(0) + "\" in table \"" + table + "\"";
-        Column c;
-        if (!st.isNull(1)) c.dflt = st.str(1);
-        out[lowerName(st.str(0))] = c;
-    }
-    return out;
-}
-
-std::vector<Fk> fksOf(Db& db, const std::string& table) {
-    std::vector<Fk> out;
-    auto st = db.prepare("SELECT \"from\", \"table\", COALESCE(\"to\",''), on_update, on_delete FROM pragma_foreign_key_list(?)");
-    st.bind(1, table);
-    while (st.step()) out.emplace_back(lowerName(st.str(0)), lowerName(st.str(1)), lowerName(st.str(2)), upper(st.str(3)), upper(st.str(4)));
-    return out;
-}
-
-// What the app creates: a brand-new book, read back once.
-const Schema& reference() {
-    static const Schema ref = [] {
-        Schema s;
-        Ledger l(":memory:");
-        Db& db = l.db();
-        auto st = db.prepare("SELECT type, name, sql FROM sqlite_schema");
-        while (st.step()) {
-            std::string type = st.str(0), name = st.str(1);
-            if (type == "table") {
-                s.tables[lowerName(name)] = columnsOf(db, name, nullptr);
-                for (auto& fk : fksOf(db, name)) s.fks.insert({lowerName(name), fk});
-            } else if (type == "index" && !st.isNull(2)) {
-                s.indexSql[lowerName(name)] = normalizeSql(st.str(2));
-            }
-        }
-        return s;
+const std::set<Row>& known() {
+    static const std::set<Row> s = [] {
+        std::set<Row> out;
+        for (auto& k : kKnown) out.insert(rowOf(k));
+        for (auto& k : kStatistics) out.insert(rowOf(k));
+        return out;
     }();
-    return ref;
+    return s;
+}
+
+std::string quoteId(const std::string& s) {
+    std::string o = "\"";
+    for (char c : s) o += c == '"' ? std::string("\"\"") : std::string(1, c);
+    return o + "\"";
 }
 
 }  // namespace
 
 std::string bookSchemaProblem(Db& db) {
-    struct Obj {
-        std::string type, name, table, sql;
-        bool hasSql;
-    };
-    std::vector<Obj> objs;
-    {
-        auto st = db.prepare("SELECT type, name, tbl_name, sql FROM sqlite_schema");
-        while (st.step()) objs.push_back({st.str(0), st.str(1), st.str(2), st.str(3), !st.isNull(3)});
-    }
-    if (objs.empty()) return {};  // a new book
-    const Schema& ref = reference();
-    for (auto& o : objs) {
-        std::string lname = lowerName(o.name);
-        if (o.type == "trigger") return "trigger \"" + o.name + "\"";
-        if (o.type == "view") return "view \"" + o.name + "\"";
-        if (o.type == "index") {
-            if (!o.hasSql && lname.rfind("sqlite_autoindex_", 0) == 0) continue;  // a UNIQUE / PRIMARY KEY index
-            auto it = ref.indexSql.find(lname);
-            if (it == ref.indexSql.end() || it->second != normalizeSql(o.sql)) return "index \"" + o.name + "\"";
-            continue;
-        }
-        if (o.type != "table") return o.type + " \"" + o.name + "\"";
-        if (lname.rfind("sqlite_", 0) == 0) {
-            if (lname == "sqlite_sequence" || lname == "sqlite_stat1" || lname == "sqlite_stat4") continue;
-            return "table \"" + o.name + "\"";
-        }
-        auto t = ref.tables.find(lname);
-        if (t == ref.tables.end()) return "table \"" + o.name + "\"";
-        auto words = sqlWords(o.sql);
-        for (const char* bad : {"VIRTUAL", "CHECK", "GENERATED", "AS"})
-            if (words.count(bad)) return "table \"" + o.name + "\" (" + std::string(bad) + ")";
-        std::string problem;
-        auto cols = columnsOf(db, o.name, &problem);
-        if (!problem.empty()) return problem;
-        for (auto& [cname, c] : cols) {
-            auto rc = t->second.find(cname);
-            if (rc == t->second.end()) return "column \"" + cname + "\" in table \"" + o.name + "\"";
-            if (!(rc->second == c)) return "default of column \"" + cname + "\" in table \"" + o.name + "\"";
-        }
-        for (auto& fk : fksOf(db, o.name)) {
-            const auto& [from, table, to, onUpdate, onDelete] = fk;
-            bool inert = (onUpdate == "NO ACTION" || onUpdate == "RESTRICT") && (onDelete == "NO ACTION" || onDelete == "RESTRICT");
-            if (inert && ref.tables.count(table)) continue;
-            if (!ref.fks.count({lname, fk})) return "foreign key " + o.name + "." + from + " (ON UPDATE " + onUpdate + ", ON DELETE " + onDelete + ")";
-        }
+    // Only sqlite_schema is read: no statement here touches a table of the book. (Reading it
+    // makes SQLite parse the stored definitions; parsing runs nothing.)
+    auto st = db.prepare("SELECT type, name, tbl_name, sql FROM sqlite_schema");
+    const auto& ok = known();
+    while (st.step()) {
+        Row r{st.str(0), st.str(1), st.str(2), st.isNull(3) ? std::nullopt : std::optional<std::string>(st.str(3))};
+        if (!ok.count(r)) return std::get<0>(r) + " \"" + std::get<1>(r) + "\"";
     }
     return {};
 }
@@ -185,8 +70,132 @@ void checkBookSchema(Db& db) {
     std::string p = bookSchemaProblem(db);
     if (!p.empty())
         throw UntrustedBookError("This book contains database objects Track Finance did not create (" + p +
-                                 "), so it was not opened. Someone may have edited the file to make the app run something; ask "
-                                 "whoever sent it for a copy saved by Track Finance.");
+                                 "), so it was not opened. Someone may have edited the file to make the app run something.");
+}
+
+void dropBookStatistics(Db& db) {
+    std::vector<std::string> present;
+    {
+        auto st = db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('sqlite_stat1','sqlite_stat4')");
+        while (st.step()) present.push_back(st.str(0));
+    }
+    for (auto& n : present) db.exec("DROP TABLE " + n);
+}
+
+CleanCopyResult writeCleanCopy(const std::string& srcPath, const std::string& dstPath) {
+    CleanCopyResult res;
+    {
+        std::error_code ec;
+        if (std::filesystem::exists(std::filesystem::u8path(dstPath), ec)) throw DbError("The cleaned copy's file already exists: " + dstPath);
+    }
+    // The untrusted file: read-only, query_only, triggers / views off, untrusted schema, defensive.
+    Db src(srcPath, Db::ReadOnly);
+    {
+        // what is not copied, for the message (names only; nothing of it is read)
+        auto st = src.prepare("SELECT type, name FROM sqlite_schema");
+        std::set<std::string> appTables;
+        for (auto& k : kKnown)
+            if (std::string(k.type) == "table") appTables.insert(k.name);
+        while (st.step()) {
+            std::string type = st.str(0), name = st.str(1);
+            bool kept = type == "index" || (type == "table" && appTables.count(name));
+            if (!kept && name.rfind("sqlite_", 0) != 0) res.skipped += (res.skipped.empty() ? "" : ", ") + type + " \"" + name + "\"";
+        }
+    }
+    // A brand-new book made by the app: its schema is the app's own.
+    {
+        Ledger fresh(dstPath);
+    }
+    Db dst(dstPath);
+    std::vector<std::string> tables;
+    {
+        auto st = dst.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY name");
+        while (st.step()) tables.push_back(st.str(0));
+    }
+    dst.exec("PRAGMA foreign_keys=OFF");
+    DbTxn tx(dst);
+    for (auto& t : tables) {
+        dst.exec("DELETE FROM " + quoteId(t));  // the new book's own starting rows (root accounts, a budget)
+        // only a plain table of that name in the source; a view, virtual or shadow table is not read
+        std::string kind;
+        {
+            auto k = src.prepare("SELECT type FROM pragma_table_list WHERE schema='main' AND name=?");
+            k.bind(1, t);
+            if (k.step()) kind = k.str(0);
+        }
+        if (kind != "table") continue;
+        // the source's stored columns (no generated or hidden ones: reading those evaluates them)
+        std::set<std::string> srcCols;
+        {
+            auto c = src.prepare("SELECT name FROM pragma_table_xinfo(?) WHERE hidden=0");
+            c.bind(1, t);
+            while (c.step()) srcCols.insert(c.str(0));
+            auto g = src.prepare("SELECT COUNT(*) FROM pragma_table_xinfo(?) WHERE hidden<>0");
+            g.bind(1, t);
+            if (g.step() && g.i64(0) > 0) res.skipped += std::string(res.skipped.empty() ? "" : ", ") + "computed columns of \"" + t + "\"";
+        }
+        std::vector<std::string> cols;
+        std::string selectList;
+        bool budgetFromOld = false;
+        {
+            auto c = dst.prepare("SELECT name FROM pragma_table_info(?)");
+            c.bind(1, t);
+            while (c.step()) {
+                std::string col = c.str(0);
+                if (srcCols.count(col)) {
+                    cols.push_back(col);
+                    selectList += (selectList.empty() ? "" : ",") + quoteId(col);
+                } else if (t == "budget" && col == "budget_id") {
+                    budgetFromOld = true;  // a book from before named budgets: its one budget (1)
+                }
+            }
+        }
+        if (cols.empty()) continue;
+        if (budgetFromOld) {
+            cols.push_back("budget_id");
+            selectList += ",1";
+        }
+        std::string insert = "INSERT OR IGNORE INTO " + quoteId(t) + "(";
+        std::string marks;
+        for (size_t i = 0; i < cols.size(); ++i) {
+            insert += (i ? "," : "") + quoteId(cols[i]);
+            marks += i ? ",?" : "?";
+        }
+        insert += ") VALUES(" + marks + ")";
+        sqlite3_stmt* r = nullptr;
+        // raw values, bound as they are (integers, text, blobs, nulls): nothing is evaluated
+        sqlite3_prepare_v2(src.handle(), ("SELECT " + selectList + " FROM main." + quoteId(t)).c_str(), -1, &r, nullptr);
+        sqlite3_stmt* w = nullptr;
+        sqlite3_prepare_v2(dst.handle(), insert.c_str(), -1, &w, nullptr);
+        if (!r || !w) {
+            sqlite3_finalize(r);
+            sqlite3_finalize(w);
+            throw DbError("Could not copy table " + t);
+        }
+        int rc;
+        while ((rc = sqlite3_step(r)) == SQLITE_ROW) {
+            for (int i = 0; i < static_cast<int>(cols.size()); ++i) sqlite3_bind_value(w, i + 1, sqlite3_column_value(r, i));
+            int wrc = sqlite3_step(w);
+            sqlite3_reset(w);
+            sqlite3_clear_bindings(w);
+            if (wrc != SQLITE_DONE) {
+                std::string m = sqlite3_errmsg(dst.handle());
+                sqlite3_finalize(r);
+                sqlite3_finalize(w);
+                throw DbError("Could not copy a row of " + t + ": " + m);
+            }
+            ++res.rows;
+        }
+        std::string err = rc == SQLITE_DONE ? std::string() : sqlite3_errmsg(src.handle());
+        sqlite3_finalize(r);
+        sqlite3_finalize(w);
+        if (!err.empty()) throw DbError("Could not read table " + t + ": " + err);
+        ++res.tables;
+    }
+    tx.commit();
+    dst.exec("PRAGMA foreign_keys=ON");
+    dst.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    return res;
 }
 
 }  // namespace tf

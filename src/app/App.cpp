@@ -5,6 +5,8 @@
 #include <wx/app.h>
 #include <wx/filename.h>
 #include <wx/image.h>
+#include <wx/filedlg.h>
+#include <wx/log.h>
 #include <wx/msgdlg.h>
 #include <wx/stdpaths.h>
 
@@ -12,6 +14,7 @@
 #include <memory>
 
 #include "Attach.h"
+#include "BookSchema.h"
 #include "Cli.h"
 #include "Prefs.h"
 #include "MainFrame.h"
@@ -49,7 +52,11 @@ public:
                 ledger_->db().restoreFrom(src);
                 ledger_->upgradeAndReload();  // an older book gains the current schema in memory
             } else {
-                ledger_ = std::make_unique<tf::Ledger>(g_opts.db.empty() ? defaultBookPath() : g_opts.db);
+                ledger_ = openBook(g_opts.db.empty() ? defaultBookPath() : g_opts.db);
+                if (!ledger_) {
+                    exitCode_ = 1;
+                    return false;
+                }
             }
         } catch (const std::exception& e) {
             std::fprintf(stderr, "cannot open book: %s\n", e.what());
@@ -62,7 +69,8 @@ public:
         ctx_.cmds = cmds_.get();
         ctx_.openLedger = [this](const std::string& path) {
             try {
-                auto l = std::make_unique<tf::Ledger>(path);
+                auto l = openBook(path);
+                if (!l) return false;
                 auto c = std::make_unique<tf::CommandStack>(*l);
                 c->onChange = cmds_->onChange;
                 ledger_.swap(l);
@@ -110,6 +118,49 @@ public:
     }
 
     int ExitCode() const { return exitCode_; }
+
+private:
+    // Opens a book file. One whose database holds objects Track Finance did not create is not
+    // opened (BookSchema.h); the user may open a cleaned copy instead: a new book with only that
+    // book's plain data. nullptr when nothing was opened (the reason was shown).
+    std::unique_ptr<tf::Ledger> openBook(const std::string& path) {
+        try {
+            return std::make_unique<tf::Ledger>(path);
+        } catch (const tf::UntrustedBookError& e) {
+            wxMessageDialog dlg(nullptr,
+                                theme::u8(e.what()) +
+                                    "\n\nTrack Finance can make a cleaned copy instead: a new book with this book's accounts, transactions, "
+                                    "budgets and attachments, and none of its database objects. The original file is not changed.",
+                                "Book not opened", wxYES_NO | wxNO_DEFAULT | wxICON_WARNING);
+            dlg.SetYesNoLabels(L"Open a &cleaned copy\x2026", "Cancel");
+            if (dlg.ShowModal() != wxID_YES) return nullptr;
+            wxFileName src(theme::u8(path));
+            wxFileDialog save(nullptr, "Save the cleaned copy as", src.GetPath(), src.GetName() + " (cleaned).tfdb",
+                              "Track Finance books (*.tfdb)|*.tfdb", wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
+            if (save.ShowModal() != wxID_OK) return nullptr;
+            std::string dst = theme::s8(save.GetPath());
+            if (dst == path) {
+                wxMessageBox("Choose a different file for the cleaned copy.", "Book not opened", wxICON_ERROR);
+                return nullptr;
+            }
+            try {
+                if (wxFileExists(save.GetPath())) {
+                    wxLogNull quiet;
+                    wxRemoveFile(save.GetPath());  // the overwrite prompt confirmed it
+                }
+                tf::writeCleanCopy(path, dst);
+                return std::make_unique<tf::Ledger>(dst);
+            } catch (const std::exception& e2) {
+                wxMessageBox(theme::u8(e2.what()), "Could not make a cleaned copy", wxICON_ERROR);
+                return nullptr;
+            }
+        } catch (const std::exception& e) {
+            wxMessageBox(theme::u8(e.what()), "Cannot open book", wxICON_ERROR);
+            return nullptr;
+        }
+    }
+
+public:
 
 private:
     AppContext ctx_;

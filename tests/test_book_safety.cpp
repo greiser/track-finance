@@ -34,6 +34,13 @@ void craft(const std::string& path, const char* sql) {
     sqlite3_close(db);
     REQUIRE(rc == SQLITE_OK);
 }
+// A virtual table as a book written by another SQLite build would hold one (this build has no
+// virtual-table modules to create one with): its row written straight into sqlite_schema.
+std::string virtualTableSql() {
+    return "PRAGMA writable_schema=ON;"
+           "INSERT INTO sqlite_schema(type,name,tbl_name,rootpage,sql) VALUES('table','vt','vt',0,'CREATE VIRTUAL TABLE vt USING fts5(x)');"
+           "PRAGMA writable_schema=OFF;";
+}
 int count(Db& db, const std::string& sql) {
     auto st = db.prepare(sql);
     return st.step() ? st.i32(0) : -1;
@@ -68,13 +75,28 @@ TEST_CASE("Crafted book: objects the app did not create are refused") {
          "DROP TABLE budget_category; CREATE TABLE budget_category(account_id INTEGER PRIMARY KEY REFERENCES accounts(id), "
          "carry_negative INTEGER NOT NULL DEFAULT 0, g INTEGER AS (account_id * 2));"},
         {"extra column", "ALTER TABLE meta ADD COLUMN extra TEXT;"},
+        {"ON CONFLICT REPLACE on a UNIQUE constraint",
+         "DROP TABLE payees; CREATE TABLE payees(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE ON CONFLICT REPLACE COLLATE NOCASE);"},
+        {"ON CONFLICT IGNORE on NOT NULL",
+         "DROP TABLE payees; CREATE TABLE payees(id INTEGER PRIMARY KEY, name TEXT NOT NULL ON CONFLICT IGNORE UNIQUE COLLATE NOCASE);"},
+        {"PRIMARY KEY conflict clause",
+         "DROP TABLE meta; CREATE TABLE meta(key TEXT PRIMARY KEY ON CONFLICT REPLACE, value TEXT NOT NULL);"},
+        {"AUTOINCREMENT added", "DROP TABLE payees; CREATE TABLE payees(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE COLLATE NOCASE);"},
+        {"type affinity changed", "DROP TABLE payees; CREATE TABLE payees(id INTEGER PRIMARY KEY, name BLOB NOT NULL UNIQUE COLLATE NOCASE);"},
+        {"collation changed", "DROP TABLE payees; CREATE TABLE payees(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE RTRIM);"},
+        {"a comment inside the app's definition",
+         "DROP TABLE payees; CREATE TABLE payees(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE /* CHECK */);"},
+        {"the app's table name, quoted", "DROP TABLE payees; CREATE TABLE \"payees\"(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE);"},
+        {"partial index", "DROP INDEX sp_acct; CREATE INDEX sp_acct ON splits(account_id) WHERE amount > 0;"},
+        {"WITHOUT ROWID", "DROP TABLE meta; CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;"},
+        {"virtual table", nullptr},  // made with a module this SQLite has (below)
         {"unknown table", "CREATE TABLE pwned(n INTEGER);"},
     };
     for (auto& c : cases) {
         INFO(c.what);
         auto path = freshBook("crafted");
         { Ledger l(path); }
-        craft(path, c.sql);
+        craft(path, c.sql ? c.sql : virtualTableSql().c_str());
         auto size = std::filesystem::file_size(path);
         CHECK_THROWS_AS(Ledger(path), UntrustedBookError);
         {
@@ -184,11 +206,82 @@ TEST_CASE("Books made by every earlier version still open, their data unchanged"
     }
 }
 
-TEST_CASE("Books: the current fixture passes the schema check") {
+TEST_CASE("Books: the current fixture passes; SQLite statistics are allowed and dropped on open") {
     auto path = freshBook("fixture");
     buildFixture(path, TF_DATA_DIR);
-    Db raw(path);
-    CHECK(bookSchemaProblem(raw) == "");
-    raw.exec("ANALYZE");  // SQLite's own statistics tables are allowed
-    CHECK(bookSchemaProblem(raw) == "");
+    {
+        Db raw(path);
+        CHECK(bookSchemaProblem(raw) == "");
+        raw.exec("ANALYZE");  // planner statistics: data, never code
+        CHECK(bookSchemaProblem(raw) == "");
+        CHECK(count(raw, "SELECT COUNT(*) FROM sqlite_schema WHERE name='sqlite_stat1'") == 1);
+    }
+    {
+        Ledger l(path);
+        CHECK(count(l.db(), "SELECT COUNT(*) FROM sqlite_schema WHERE name LIKE 'sqlite_stat%'") == 0);
+    }
+}
+
+TEST_CASE("Books: a brand-new book holds only known rows (BookSchemaKnown.inc is current)") {
+    Ledger l(":memory:");
+    Id chk = l.ensureAccount("Assets:Checking", AccountType::Asset);
+    (void)chk;
+    CHECK(bookSchemaProblem(l.db()) == "");
+}
+
+TEST_CASE("Crafted book: a cleaned copy keeps the plain data and nothing else") {
+    auto path = freshBook("clean_src");
+    buildFixture(path, TF_DATA_DIR);
+    Digest before;
+    {
+        Db raw(path);
+        before = digest(raw);
+    }
+    craft(path,
+          "CREATE TRIGGER t_meta AFTER INSERT ON meta BEGIN DELETE FROM accounts; END;"
+          "CREATE VIEW v AS SELECT 1;"
+          "CREATE TABLE pwned(n INTEGER);"
+          "DROP TABLE budget_category;"
+          "CREATE TABLE budget_category(account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE, "
+          "carry_negative INTEGER NOT NULL DEFAULT (random()), g INTEGER AS (abs(account_id)));"
+          "INSERT INTO budget_category(account_id, carry_negative) VALUES(7, 1);");
+    craft(path, virtualTableSql().c_str());
+    CHECK_THROWS_AS(Ledger(path), UntrustedBookError);
+    auto dst = freshBook("clean_dst");
+    auto r = writeCleanCopy(path, dst);
+    CHECK(r.tables > 10);
+    CHECK(r.skipped.find("trigger \"t_meta\"") != std::string::npos);
+    CHECK(r.skipped.find("view \"v\"") != std::string::npos);
+    CHECK(r.skipped.find("table \"pwned\"") != std::string::npos);
+    CHECK(r.skipped.find("computed columns of \"budget_category\"") != std::string::npos);
+    {
+        Db raw(dst);
+        CHECK(bookSchemaProblem(raw) == "");
+        CHECK(digest(raw) == before);
+        CHECK(count(raw, "SELECT COUNT(*) FROM budget_category WHERE account_id=7 AND carry_negative=1") == 1);
+        CHECK(count(raw, "SELECT COUNT(*) FROM sqlite_schema WHERE name IN ('pwned','v','t_meta','vt')") == 0);
+    }
+    Ledger l(dst);
+    CHECK(l.transactionCount() == before.txns);
+    // the source was only read
+    CHECK_THROWS_AS(Ledger(path), UntrustedBookError);
+    // never over an existing file
+    CHECK_THROWS(writeCleanCopy(path, dst));
+}
+
+TEST_CASE("Crafted book: an old-version book is cleaned too") {
+    auto path = freshBook("clean_old");
+    std::filesystem::copy_file(std::string(TF_TEST_DATA_DIR) + "/old_books/book_28525e3.tfdb", path);
+    Digest before;
+    {
+        Db raw(path);
+        before = digest(raw);
+    }
+    craft(path, "CREATE VIEW v AS SELECT 1;");
+    auto dst = freshBook("clean_old_dst");
+    writeCleanCopy(path, dst);
+    Ledger l(dst);
+    CHECK(l.transactionCount() == before.txns);
+    CHECK(digest(l.db()).budgetSum == before.budgetSum);
+    CHECK(digest(l.db()).splitSum == before.splitSum);
 }

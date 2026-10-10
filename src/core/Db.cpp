@@ -10,25 +10,38 @@ namespace {
 }
 }  // namespace
 
-Db::Db(const std::string& path) {
-    if (sqlite3_open_v2(path.c_str(), &db_, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_URI, nullptr) != SQLITE_OK) {
-        std::string msg = db_ ? sqlite3_errmsg(db_) : "open failed";
-        sqlite3_close(db_);
-        db_ = nullptr;
+namespace {
+// A book is untrusted (books are shared): its schema may carry triggers, views, CHECK or index
+// expressions written by someone else. Before any statement runs: no trigger or view of a book
+// ever runs or resolves (the app defines none, and BookSchema.h refuses books that hold any),
+// schema expressions may only call harmless functions, no extension can be loaded, shadow
+// tables and the schema itself cannot be written directly, a damaged b-tree page is detected.
+sqlite3* openHardened(const std::string& path, int flags) {
+    sqlite3* db = nullptr;
+    if (sqlite3_open_v2(path.c_str(), &db, flags, nullptr) != SQLITE_OK) {
+        std::string msg = db ? sqlite3_errmsg(db) : "open failed";
+        sqlite3_close(db);
         throw DbError("open " + path + ": " + msg);
     }
-    // A book is untrusted (books are shared): its schema may carry triggers, views, CHECK or
-    // index expressions written by someone else. The app defines no triggers or views of its
-    // own, so none in a book ever run or resolve; schema expressions may only call harmless
-    // functions; no extension can be loaded; shadow tables and the schema itself cannot be
-    // written directly; a damaged b-tree page is detected instead of being trusted.
-    sqlite3_db_config(db_, SQLITE_DBCONFIG_ENABLE_TRIGGER, 0, nullptr);
-    sqlite3_db_config(db_, SQLITE_DBCONFIG_ENABLE_VIEW, 0, nullptr);
-    sqlite3_db_config(db_, SQLITE_DBCONFIG_TRUSTED_SCHEMA, 0, nullptr);
-    sqlite3_db_config(db_, SQLITE_DBCONFIG_ENABLE_LOAD_EXTENSION, 0, nullptr);
-    sqlite3_db_config(db_, SQLITE_DBCONFIG_DEFENSIVE, 1, nullptr);
+    sqlite3_db_config(db, SQLITE_DBCONFIG_ENABLE_TRIGGER, 0, nullptr);
+    sqlite3_db_config(db, SQLITE_DBCONFIG_ENABLE_VIEW, 0, nullptr);
+    sqlite3_db_config(db, SQLITE_DBCONFIG_TRUSTED_SCHEMA, 0, nullptr);
+    sqlite3_db_config(db, SQLITE_DBCONFIG_ENABLE_LOAD_EXTENSION, 0, nullptr);
+    sqlite3_db_config(db, SQLITE_DBCONFIG_DEFENSIVE, 1, nullptr);
+    return db;
+}
+}  // namespace
+
+Db::Db(const std::string& path) {
+    db_ = openHardened(path, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_URI);
     exec("PRAGMA cell_size_check=ON");
     exec("PRAGMA foreign_keys=ON");
+}
+
+Db::Db(const std::string& path, Mode) {
+    db_ = openHardened(path, SQLITE_OPEN_READONLY);
+    exec("PRAGMA cell_size_check=ON");
+    exec("PRAGMA query_only=ON");
 }
 
 Db::~Db() {

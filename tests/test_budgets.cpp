@@ -45,10 +45,13 @@ Figures figures(const Ledger& l, int monthKey, Id budget = kNoId) {
 // Turns a book back into the single-budget schema of earlier versions (what users' files hold).
 void downgradeToSingleBudget(const std::string& path) {
     Db db(path);
-    db.exec("CREATE TABLE budget_old(account_id INTEGER NOT NULL, month INTEGER NOT NULL, assigned INTEGER NOT NULL, PRIMARY KEY(account_id, month))");
-    db.exec("INSERT INTO budget_old SELECT account_id, month, assigned FROM budget");
+    // exactly the table books made before named budgets hold (books are checked against it)
+    db.exec("CREATE TEMP TABLE budget_old AS SELECT account_id, month, assigned FROM budget");
     db.exec("DROP TABLE budget");
-    db.exec("ALTER TABLE budget_old RENAME TO budget");
+    db.exec("CREATE TABLE budget(\n  account_id INTEGER NOT NULL REFERENCES accounts(id),\n  month INTEGER NOT NULL,\n  assigned INTEGER NOT NULL,\n"
+            "  PRIMARY KEY(account_id, month))");
+    db.exec("INSERT INTO budget SELECT account_id, month, assigned FROM budget_old");
+    db.exec("DROP TABLE budget_old");
     db.exec("DROP TABLE budgets");
     db.exec("DELETE FROM meta WHERE key IN ('active_budget','default_budget')");
 }

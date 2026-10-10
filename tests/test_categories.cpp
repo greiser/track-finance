@@ -613,7 +613,8 @@ TEST_CASE("Books from before tax lines gain the column on open") {
     {
         Ledger l(path);
         l.db().exec("DROP TABLE category_meta");
-        l.db().exec("CREATE TABLE category_meta(account_id INTEGER PRIMARY KEY REFERENCES accounts(id), tax_related INTEGER NOT NULL DEFAULT 0)");
+        // exactly the table books made before tax lines hold (books are checked against it)
+        l.db().exec("CREATE TABLE category_meta(\n  account_id INTEGER PRIMARY KEY REFERENCES accounts(id),\n  tax_related INTEGER NOT NULL DEFAULT 0)");
         Id d = l.addAccount([&] {
             Account a;
             a.parentId = l.findAccount("Expenses")->id;

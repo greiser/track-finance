@@ -1,17 +1,23 @@
 // A book file is untrusted (books are shared, and attached to bug reports). Before the app reads
-// or writes one, its schema is checked against what Track Finance itself creates: anything else
-// in the file could run on the app's own writes (a trigger, a cascading or SET NULL foreign key,
-// a CHECK / DEFAULT / generated-column / index expression) or change what a query returns (a
-// view). Such a book is refused, never opened and never rewritten.
+// or writes one, its schema must be one Track Finance itself produced: anything else in the file
+// could run on the app's own writes (a trigger, a cascading or SET NULL foreign key, ON CONFLICT
+// REPLACE / IGNORE, a CHECK / DEFAULT / generated-column / index expression, a collation) or
+// change what a query returns (a view, a virtual table).
 //
-// Allowed: the app's tables, each holding only the app's columns (every column an older version
-// had still exists, so older books pass; their missing columns and tables are added on open) with
-// the app's defaults; the app's indexes, with exactly the app's definition; SQLite's automatic
-// indexes and its sqlite_sequence / sqlite_stat1 / sqlite_stat4 tables; foreign keys that are the
-// app's own, or that take no action (they can only make a write fail, never change data).
-// Refused: triggers, views, virtual tables, unknown tables or indexes, unknown or generated
-// columns, CHECK constraints, defaults other than the app's, and foreign-key actions other than
-// the app's (ON DELETE CASCADE on splits.txn_id).
+// The check does not interpret SQL. Every row of sqlite_schema (type, name, tbl_name, sql) must
+// equal, byte for byte, a row some version of the app has produced (BookSchemaKnown.inc, collected
+// from books made by every version that changed the schema, raw and migrated). SQLite's
+// sqlite_stat1 / sqlite_stat4 tables (from ANALYZE; planner statistics, never code) are allowed
+// with SQLite's own definition and dropped when the book is opened. Nothing else is: the app uses
+// no AUTOINCREMENT, so not even sqlite_sequence.
+//
+// A book that fails is not opened. writeCleanCopy can then make a new book, with the app's own
+// schema, holding only the plain column values of the app's tables read from the untrusted file
+// (opened read-only, query_only, with the same protections); its schema, views, triggers,
+// virtual tables, generated columns and unknown tables are never copied or evaluated.
+//
+// When the app's schema changes, the new rows must be added to BookSchemaKnown.inc (a test that
+// opens a brand-new book fails until they are).
 #pragma once
 #include <string>
 
@@ -23,9 +29,19 @@ struct UntrustedBookError : DbError {
     using DbError::DbError;
 };
 
-// Throws UntrustedBookError naming the first object Track Finance did not create.
-void checkBookSchema(Db& db);
-// "" when the schema is the app's; otherwise what is wrong (for tests and messages).
+// "" when every object is one the app created; otherwise the first one that is not.
 std::string bookSchemaProblem(Db& db);
+// Throws UntrustedBookError naming it.
+void checkBookSchema(Db& db);
+// Drops SQLite's statistics tables (allowed by the check, never kept).
+void dropBookStatistics(Db& db);
+
+struct CleanCopyResult {
+    int tables = 0;          // app tables copied
+    int64_t rows = 0;
+    std::string skipped;     // objects of the source that were not copied (for the message)
+};
+// Builds dst (which must not exist) from the plain values of src's app tables. Throws DbError.
+CleanCopyResult writeCleanCopy(const std::string& src, const std::string& dst);
 
 }  // namespace tf

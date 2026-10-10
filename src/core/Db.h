@@ -20,6 +20,9 @@ class Db {
 public:
     Db() = default;
     explicit Db(const std::string& path);  // ":memory:" for in-memory
+    enum Mode { ReadOnly };
+    // Opened read-only and query_only (an untrusted file read for a cleaned copy).
+    Db(const std::string& path, Mode);
     ~Db();
     Db(const Db&) = delete;
     Db& operator=(const Db&) = delete;

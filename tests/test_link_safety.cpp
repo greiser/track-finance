@@ -311,7 +311,7 @@ std::string shownHost(const std::string& link) { return openLink(link).host; }
 
 TEST_CASE("Web links: parsed strictly, rebuilt, and the rebuilt string is what the browser gets") {
     // spoofed hosts: user-info in any spelling, backslashes, encoded separators, whitespace
-    for (const char* l : {"https://bank.com\@evil.com", "https://bank.com@evil.com", "https://bank.com%2F@evil.com",
+    for (const char* l : {"https://bank.com\\@evil.com", "https://bank.com@evil.com", "https://bank.com%2F@evil.com",
                           "https://bank.com%2f.evil.com/", "https://ba\tnk.com/", "https://bank.com\n.evil.com/", "https://bank .com/",
                           "https://b\xD0\xB0nk.com/",  // Cyrillic a
                           "https://127.0.0.1/", "https://0x7f.0.0.1/", "https://2130706433/", "https://[::1]/", "https://localhost/",
