@@ -151,6 +151,7 @@ add_executable(ledger_tests
   tests/test_quotes.cpp
   tests/test_views.cpp
   tests/test_link_safety.cpp
+  tests/test_book_safety.cpp
 )
 target_link_libraries(ledger_tests PRIVATE ledger_core Catch2::Catch2WithMain)
 target_compile_definitions(ledger_tests PRIVATE TF_DATA_DIR="${CMAKE_SOURCE_DIR}/data" TF_TEST_DATA_DIR="${CMAKE_SOURCE_DIR}/tests/data")
