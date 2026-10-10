@@ -6,13 +6,17 @@
 //    truncated first: a failure part way leaves it exactly as it was, and the temporary file is
 //    removed.
 //  - permissions (decideOutputAcl): the destination is opened once (not following links) and its
-//    kind, identity, owner and DACL are read through that one handle. If the owner SID equals the
-//    current token's user SID, that captured DACL (protected or not, as it was) is set on the
-//    temporary file through its handle before any data is written. Otherwise (another owner, an
-//    owner that cannot be read) or for a new file, the output keeps the folder's default inherited
-//    ACL; for another owner the returned note says so, for the status message. A swap after the
-//    capture only means someone else's file is replaced by ours carrying the user's own DACL.
-//    Attributes other than read-only (refused) are not carried over, nor is EFS encryption.
+//    kind, identity, attributes, owner and DACL are read through that one handle. If the owner SID
+//    equals the current token's user SID, its DACL is set on the temporary file through its handle
+//    before any data is written: a protected DACL whole (PROTECTED_DACL_SECURITY_INFORMATION), an
+//    inheriting one as its explicit ACEs only (UNPROTECTED_DACL_SECURITY_INFORMATION, so Windows
+//    adds the folder's inherited ACEs again and the file keeps following its folder). If that file
+//    was encrypted (EFS), the temporary file is created encrypted and checked; if it cannot be, the
+//    save fails rather than write plaintext. Otherwise (another owner, an owner that cannot be
+//    read) or for a new file, the output keeps the folder's default inherited ACL (an encrypted
+//    folder encrypts it by itself); for another owner the returned note says so, for the status
+//    message. A swap after the capture only means someone else's file is replaced by ours carrying
+//    the user's own DACL. Attributes other than read-only (refused) and encryption are not carried over.
 //  - after the move the destination is opened again: it must be the very file written (volume
 //    serial and file index) with the DACL intended, or SafeWriteError says what changed.
 //  - the destination must be a plain file or nothing: a folder, a symlink or junction (checked

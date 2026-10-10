@@ -236,6 +236,20 @@ TEST_CASE("Safe write: my own file's DACL is captured and applied; a new file ge
     REQUIRE(extra.find("(A;;FR;;;BU)") != std::string::npos);
     writeFileSafely(plain, std::string("3"));
     CHECK(daclOf(plain) == extra);
+    // the folder's ACEs are still inherited (ID), not copied as explicit ones; the one explicit ACE once
+    auto after = daclOf(plain);
+    CHECK(after.find("D:P") == std::string::npos);
+    CHECK(after.find(";ID;") != std::string::npos);
+    size_t explicitAces = 0;
+    for (size_t at = after.find("(A;;"); at != std::string::npos; at = after.find("(A;;", at + 1)) ++explicitAces;
+    CHECK(explicitAces == 1);
+    // and a protected DACL stays protected, whole, with no inherited ACEs
+    restrictToMe(plain);
+    auto prot = daclOf(plain);
+    writeFileSafely(plain, std::string("4"));
+    CHECK(daclOf(plain) == prot);
+    CHECK(daclOf(plain).rfind("D:P", 0) == 0);
+    CHECK(daclOf(plain).find(";ID;") == std::string::npos);
     // a new file next to it: the folder default, not a temporary file
     auto fresh = dir + "\\fresh.csv";
     CHECK(writeFileSafely(fresh, std::string("x")).empty());
@@ -328,4 +342,23 @@ TEST_CASE("Safe write: after the move the destination must be the file written, 
     CHECK(writeFileSafely(dst, std::string("fine")).empty());
     CHECK(slurp(dst) == "fine");
     CHECK(partials(dir) == 0);
+}
+
+TEST_CASE("Safe write: my own encrypted file stays encrypted") {
+    auto dir = dirFor("efs");
+    auto dst = dir + "/secret.csv";
+    writeFileSafely(dst, std::string("plain"));
+    const auto w = fs::path(dst).wstring();
+    if (!::EncryptFileW(w.c_str())) {
+        DWORD e = ::GetLastError();
+        if (e == ERROR_NOT_SUPPORTED || e == ERROR_ACCESS_DENIED || e == ERROR_INVALID_FUNCTION || e == ERROR_FILE_READ_ONLY)
+            SKIP("EFS is not available here (error " << e << ")");
+        FAIL("EncryptFileW failed with " << e);
+    }
+    REQUIRE((::GetFileAttributesW(w.c_str()) & FILE_ATTRIBUTE_ENCRYPTED) != 0);
+    writeFileSafely(dst, std::string("new secret"));
+    CHECK((::GetFileAttributesW(w.c_str()) & FILE_ATTRIBUTE_ENCRYPTED) != 0);
+    CHECK(slurp(dst) == "new secret");
+    CHECK(partials(dir) == 0);
+    ::DecryptFileW(w.c_str(), 0);
 }

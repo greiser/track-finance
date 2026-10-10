@@ -99,8 +99,10 @@ std::string currentUserSid() {
 struct Destination {
     bool exists = false;
     std::string ownerSid;      // "" when there is none or it cannot be read
-    std::vector<BYTE> dacl;    // its DACL, captured through the same handle (empty: none / NULL DACL)
+    std::vector<BYTE> dacl;    // to apply: the whole DACL if protected, else its explicit ACEs (empty: nothing)
     bool daclProtected = false;
+    bool daclUnusable = false;  // the explicit ACEs could not be rebuilt into an ACL
+    bool encrypted = false;     // FILE_ATTRIBUTE_ENCRYPTED (EFS)
 };
 
 // Owner and DACL of an open file, read together through the handle that was checked.
@@ -115,16 +117,33 @@ void securityOf(const Handle& h, Destination& out) {
     SECURITY_DESCRIPTOR_CONTROL control = 0;
     DWORD revision = 0;
     if (::GetSecurityDescriptorControl(sd, &control, &revision)) out.daclProtected = (control & SE_DACL_PROTECTED) != 0;
-    // An unprotected DACL made only of inherited ACEs is exactly the folder default: nothing to
-    // apply (applying it would only add the auto-inherited flag).
-    bool anyExplicit = out.daclProtected;
-    for (DWORD i = 0; dacl && !anyExplicit && i < dacl->AceCount; ++i) {
-        void* ace = nullptr;
-        if (::GetAce(dacl, i, &ace) && !(static_cast<ACE_HEADER*>(ace)->AceFlags & INHERITED_ACE)) anyExplicit = true;
-    }
-    if (dacl && anyExplicit) {
+    if (dacl && out.daclProtected) {
+        // protected: the whole DACL, applied with PROTECTED_DACL_SECURITY_INFORMATION
         auto* p = reinterpret_cast<const BYTE*>(dacl);
         out.dacl.assign(p, p + dacl->AclSize);
+    } else if (dacl) {
+        // inheriting: only the explicit ACEs (no INHERITED_ACE), applied with
+        // UNPROTECTED_DACL_SECURITY_INFORMATION so Windows adds the folder's inherited ACEs again
+        // and the file keeps following its folder. None: exactly the folder default, nothing applied.
+        std::vector<ACE_HEADER*> explicitAces;
+        DWORD size = sizeof(ACL);
+        for (DWORD i = 0; i < dacl->AceCount; ++i) {
+            void* ace = nullptr;
+            if (!::GetAce(dacl, i, &ace)) continue;
+            auto* hdr = static_cast<ACE_HEADER*>(ace);
+            if (hdr->AceFlags & INHERITED_ACE) continue;
+            explicitAces.push_back(hdr);
+            size += hdr->AceSize;
+        }
+        if (!explicitAces.empty()) {
+            size = (size + 3) & ~3u;  // DWORD aligned
+            std::vector<BYTE> buf(size);
+            auto* acl = reinterpret_cast<PACL>(buf.data());
+            bool ok = ::InitializeAcl(acl, size, ACL_REVISION_DS) != FALSE;
+            for (auto* hdr : explicitAces) ok = ok && ::AddAce(acl, ACL_REVISION_DS, MAXDWORD, hdr, hdr->AceSize);
+            if (ok) out.dacl = std::move(buf);
+            else out.daclUnusable = true;
+        }
     }
     ::LocalFree(sd);
 }
@@ -175,6 +194,7 @@ Destination checkDestination(const std::string& utf8Path, const std::wstring& ds
         FileId d{info->dwVolumeSerialNumber, info->nFileIndexHigh, info->nFileIndexLow};
         for (auto& p : protect)
             if (auto q = fileId(wide(p)); q && *q == d) refuse(utf8Path, "it is the file being read or the open book. Choose another file.");
+        out.encrypted = (info->dwFileAttributes & FILE_ATTRIBUTE_ENCRYPTED) != 0;
         if (canReadOwner) securityOf(h, out);
     }
     return out;
@@ -214,32 +234,48 @@ std::function<void(const std::string&)> safeWriteAfterMoveHook;
 std::string writeFileSafely(const std::string& utf8Path, const WriteProducer& produce, const std::vector<std::string>& protect) {
     const std::wstring dst = wide(utf8Path);
     if (dst.empty()) throw SafeWriteError("No file name to write to.");
-    // 1-2. The destination, opened once (not following links): its kind, identity, owner and DACL.
-    // My own file: the output gets its captured DACL (protected or not, as it was). Anyone else's,
-    // an unreadable owner, or a new file: the folder default (nothing applied). A swap after this
-    // point only means someone else's file is replaced by ours carrying my own DACL. Attributes
-    // (hidden, ...) are not carried over, and neither is EFS encryption: the output is a new file.
+    // 1-2. The destination, opened once (not following links): its kind, identity, attributes,
+    // owner and DACL. My own file: the output gets its DACL (a protected DACL whole; an inheriting
+    // one as its explicit ACEs, so the folder's inherited ACEs are added again) and, if it was
+    // encrypted (EFS), is encrypted too. Anyone else's, an unreadable owner, or a new file: the
+    // folder default (nothing applied; an encrypted folder encrypts new files by itself). A swap
+    // after this point only means someone else's file is replaced by ours carrying my own DACL.
+    // Other attributes (hidden, ...) are not carried over; read-only is refused.
     const Destination before = checkDestination(utf8Path, dst, protect);
     const AclDecision decision = decideOutputAcl(before.exists, before.ownerSid, currentUserSid());
-    const bool applyDacl = decision.acl == OutputAcl::KeepDestination && !before.dacl.empty();
-    // 3. The temporary file next to it; the DACL is set through its handle before any data is written.
+    const bool mine = decision.acl == OutputAcl::KeepDestination;
+    if (mine && before.daclUnusable) refuse(utf8Path, "its permissions could not be copied to the new contents, so nothing was written.");
+    const bool applyDacl = mine && !before.dacl.empty();
+    const bool encrypt = mine && before.encrypted;
+    // 3. The temporary file next to it; encryption from creation, and the DACL set through its
+    // handle, before any data is written.
     const std::wstring tmp = dst + L".tf-partial-" + randomSuffix();
     bool ok;
     FileId written{};
     std::string intendedDacl;
     {
-        Handle h(::CreateFileW(tmp.c_str(), GENERIC_WRITE | READ_CONTROL | WRITE_DAC, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY, nullptr));
-        if (!h.ok()) refuse(utf8Path, "the folder cannot be written to.");
-        ok = true;
-        if (applyDacl) {
+        Handle h(::CreateFileW(tmp.c_str(), GENERIC_WRITE | READ_CONTROL | WRITE_DAC, 0, nullptr, CREATE_NEW,
+                               FILE_ATTRIBUTE_TEMPORARY | (encrypt ? FILE_ATTRIBUTE_ENCRYPTED : 0), nullptr));
+        if (!h.ok()) {
+            if (encrypt) refuse(utf8Path, "it is encrypted and the new contents could not be encrypted, so nothing was written.");
+            refuse(utf8Path, "the folder cannot be written to.");
+        }
+        auto info = infoOf(h);
+        if (encrypt && (!info || !(info->dwFileAttributes & FILE_ATTRIBUTE_ENCRYPTED))) {
+            ::CloseHandle(h.h);
+            h.h = INVALID_HANDLE_VALUE;
+            ::DeleteFileW(tmp.c_str());
+            refuse(utf8Path, "it is encrypted and the new contents could not be encrypted, so nothing was written.");
+        }
+        ok = info.has_value();
+        if (info) written = FileId{info->dwVolumeSerialNumber, info->nFileIndexHigh, info->nFileIndexLow};
+        if (ok && applyDacl) {
             std::vector<BYTE> acl = before.dacl;  // SetSecurityInfo takes a non-const ACL
             SECURITY_INFORMATION si = DACL_SECURITY_INFORMATION |
                                       (before.daclProtected ? PROTECTED_DACL_SECURITY_INFORMATION : UNPROTECTED_DACL_SECURITY_INFORMATION);
             ok = ::SetSecurityInfo(h.h, SE_FILE_OBJECT, si, nullptr, nullptr, reinterpret_cast<PACL>(acl.data()), nullptr) == ERROR_SUCCESS;
         }
-        if (auto info = infoOf(h)) written = FileId{info->dwVolumeSerialNumber, info->nFileIndexHigh, info->nFileIndexLow};
-        else ok = false;
-        intendedDacl = daclText(h.h);
+        if (ok) intendedDacl = daclText(h.h);
         ok = ok && !intendedDacl.empty() && produce([&](const char* data, size_t size) {
             while (size > 0) {
                 DWORD n = static_cast<DWORD>(std::min<size_t>(size, 1u << 20)), done = 0;
