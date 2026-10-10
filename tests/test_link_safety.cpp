@@ -1,6 +1,7 @@
 // Links stored in a book are untrusted (books are shared): what "Open" may do with them.
 #include <catch2/catch_test_macros.hpp>
 
+#include <filesystem>
 #include <string>
 
 #include "Attachments.h"
@@ -256,4 +257,81 @@ TEST_CASE("Quotes: a book cannot choose the host a quote request goes to") {
     CHECK(e.find_first_of("@:/?#\\") == std::string::npos);
     // the provider override stored per security is one of the built-in providers or nothing
     CHECK_FALSE(quoteSourceFromKey("https://evil.example").has_value());
+}
+
+namespace {
+std::string be32s(uint32_t v) { return {char(v >> 24), char(v >> 16), char(v >> 8), char(v)}; }
+std::string le16s(uint32_t v) { return {char(v), char(v >> 8)}; }
+std::string pngHeader(uint32_t w, uint32_t h) {
+    return std::string("\x89PNG\r\n\x1a\n", 8) + be32s(13) + "IHDR" + be32s(w) + be32s(h) + std::string("\x08\x02\0\0\0", 5) + be32s(0);
+}
+std::string gifFrames(uint16_t sw, uint16_t sh, int frames, uint16_t fw, uint16_t fh) {
+    std::string g = "GIF89a" + le16s(sw) + le16s(sh) + std::string("\0\0\0", 3);
+    for (int i = 0; i < frames; ++i) g += "\x2C" + le16s(0) + le16s(0) + le16s(fw) + le16s(fh) + std::string("\0\x02\x01\x00\x00", 5);
+    return g + ";";
+}
+}  // namespace
+
+TEST_CASE("Image previews: format by signature, pixel count from the headers") {
+    auto p = probeImage(pngHeader(640, 480));
+    REQUIRE(p);
+    CHECK(p->format == ImageFormat::Png);
+    CHECK(p->pixels == 640 * 480);
+    CHECK(previewDecodeAllowed(*p));
+    // a PNG bomb: 1 MB on disk, 20000 x 20000 claimed
+    p = probeImage(pngHeader(20000, 20000));
+    REQUIRE(p);
+    CHECK_FALSE(previewDecodeAllowed(*p));
+    CHECK_FALSE(previewDecodeAllowed(*probeImage(pngHeader(40000, 10))));  // side too long
+    CHECK_FALSE(previewDecodeAllowed(*probeImage(pngHeader(0, 10))));
+    // every GIF frame counts: 2000 frames of 300 x 300 is 180 megapixels
+    p = probeImage(gifFrames(300, 300, 2000, 300, 300));
+    REQUIRE(p);
+    CHECK(p->pixels == 2000LL * 300 * 300);
+    CHECK_FALSE(previewDecodeAllowed(*p));
+    CHECK(previewDecodeAllowed(*probeImage(gifFrames(300, 300, 3, 10, 10))));
+    // JPEG: the frame header after other segments
+    std::string jpg = std::string("\xFF\xD8\xFF\xE0\x00\x04\x00\x00\xFF\xC0\x00\x11\x08", 13) + std::string("\x9C\x40\x9C\x40", 4) + "\x03";
+    p = probeImage(jpg);
+    REQUIRE(p);
+    CHECK(p->width == 40000);
+    CHECK_FALSE(previewDecodeAllowed(*p));
+    // BMP (top-down: negative height)
+    std::string bmp = "BM" + std::string(12, '\0') + std::string("\x28\0\0\0", 4) + std::string("\x10\0\0\0", 4) + std::string("\xF0\xFF\xFF\xFF", 4);
+    p = probeImage(bmp);
+    REQUIRE(p);
+    CHECK(p->width == 16);
+    CHECK(p->height == 16);
+    // TIFF: width / height tags of the first directory
+    std::string tif = std::string("II*\0\x08\0\0\0", 8) + le16s(2) + le16s(256) + le16s(4) + std::string("\x01\0\0\0", 4) + std::string("\x00\x00\x01\x00", 4) +
+                      le16s(257) + le16s(3) + std::string("\x01\0\0\0", 4) + le16s(100) + le16s(0);
+    p = probeImage(tif);
+    REQUIRE(p);
+    CHECK(p->width == 65536);
+    CHECK(p->height == 100);
+    CHECK_FALSE(previewDecodeAllowed(*p));
+    // anything else (TGA, PCX, IFF, ICO, XPM, truncated headers) is never handed to a decoder
+    CHECK_FALSE(probeImage("P6\n20000 20000\n255\n"));
+    CHECK_FALSE(probeImage(std::string("\0\0\x02\0\0\0\0\0", 8)));
+    CHECK_FALSE(probeImage("\x89PNG\r\n\x1a\n"));
+    CHECK_FALSE(probeImage("GIF89a"));
+    CHECK_FALSE(probeImage(std::string("\xFF\xD8\xFF\xDA", 4)));
+    CHECK_FALSE(probeImage(std::string("II*\0\xFF\xFF\xFF\xFF", 8)));
+    CHECK_FALSE(probeImage("RIFF\0\0\0\0WEBPVP8 "));
+}
+
+TEST_CASE("Image previews: the sample receipts still decode") {
+    int n = 0;
+    for (auto& e : std::filesystem::directory_iterator(std::string(TF_DATA_DIR) + "/receipts")) {
+        auto ext = e.path().extension().string();
+        if (ext != ".png" && ext != ".jpg" && ext != ".jpeg") continue;
+        auto b = readFileBytes(e.path().string());
+        REQUIRE(b);
+        auto p = probeImage(*b);
+        INFO(e.path().string());
+        REQUIRE(p);
+        CHECK(previewDecodeAllowed(*p));
+        ++n;
+    }
+    CHECK(n > 0);
 }

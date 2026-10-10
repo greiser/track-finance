@@ -137,12 +137,26 @@ void CleanTempCopies() {
 
 namespace {
 
+// Untrusted bytes (a book's attachment, a linked file): only the decoder the signature names,
+// never every handler wx has (TGA, PCX, IFF, ICO/ANI, XPM, ...), and only when the headers say
+// the pixels fit (a 1 MB PNG can claim 20000 x 20000 and gigabytes of memory).
 wxImage decodeImage(const std::string& bytes) {
     if (bytes.empty()) return {};
+    auto probe = tf::probeImage(bytes);
+    if (!probe || !tf::previewDecodeAllowed(*probe)) return {};
+    wxBitmapType type = wxBITMAP_TYPE_INVALID;
+    switch (probe->format) {
+        case tf::ImageFormat::Png: type = wxBITMAP_TYPE_PNG; break;
+        case tf::ImageFormat::Jpeg: type = wxBITMAP_TYPE_JPEG; break;
+        case tf::ImageFormat::Gif: type = wxBITMAP_TYPE_GIF; break;
+        case tf::ImageFormat::Bmp: type = wxBITMAP_TYPE_BMP; break;
+        case tf::ImageFormat::Tiff: type = wxBITMAP_TYPE_TIFF; break;
+        case tf::ImageFormat::WebP: type = wxBITMAP_TYPE_WEBP; break;
+    }
     wxLogNull quiet;
     wxMemoryInputStream in(bytes.data(), bytes.size());
     wxImage img;
-    if (!img.LoadFile(in, wxBITMAP_TYPE_ANY)) return {};
+    if (!img.LoadFile(in, type)) return {};
     return img;
 }
 
@@ -232,7 +246,7 @@ Rendered Render(AppContext& ctx, const tf::Attachment& a, int page) {
     if (a.linked()) {
         const auto t = tf::resolveLink(a.link);
         if (t.place != tf::LinkPlace::LocalFile) return out;
-        auto b = tf::linkBroken(a) ? std::nullopt : tf::readFileBytes(t.path);
+        auto b = tf::linkBroken(a) ? std::nullopt : tf::readFileBytes(t.path, tf::kMaxPreviewFileBytes);
         if (!b) return out;  // broken links are not cached: they may come back
         bytes = std::move(*b);
     } else {

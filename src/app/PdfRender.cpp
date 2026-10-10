@@ -1,5 +1,7 @@
 #include "PdfRender.h"
 
+#include <algorithm>
+#include <cmath>
 #include <thread>
 
 #include <winrt/base.h>
@@ -42,8 +44,17 @@ Page renderNow(const std::string& bytes, int widthPx, int index) {
     g_stage = "render";
     InMemoryRandomAccessStream png;
     PdfPageRenderOptions opts;
-    opts.DestinationWidth(static_cast<uint32_t>(widthPx));
-    if (size.Width > 0) opts.DestinationHeight(static_cast<uint32_t>(widthPx * size.Height / size.Width + 0.5));
+    // The page box comes from the file: a 1 x 14400 pt page would ask for a bitmap millions of
+    // pixels tall (and an out-of-range float -> uint32 cast). Keep the aspect, cap the long side.
+    constexpr double kMaxSide = 8192;
+    double w = widthPx, h = widthPx;
+    if (size.Width > 0 && size.Height > 0 && std::isfinite(size.Width) && std::isfinite(size.Height)) h = widthPx * size.Height / size.Width;
+    if (h > kMaxSide) {
+        w = std::max(1.0, w * kMaxSide / h);
+        h = kMaxSide;
+    }
+    opts.DestinationWidth(static_cast<uint32_t>(w + 0.5));
+    opts.DestinationHeight(static_cast<uint32_t>(std::max(1.0, h + 0.5)));
     page.RenderToStreamAsync(png, opts).get();
     g_stage = "read";
     auto n = static_cast<uint32_t>(png.Size());
