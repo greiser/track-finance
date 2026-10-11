@@ -589,3 +589,55 @@ TEST_CASE("OFX statements find their account by the account number (full or last
     CHECK_FALSE(statementRefusal(l, chk, st).empty());
     CHECK(statementRefusal(l, card, st).empty());
 }
+
+namespace {
+Id craftedCard(Ledger& l, const char* name) {
+    NewAccountSpec s;
+    s.name = name;
+    s.type = AccountType::Liability;
+    s.kind = AccountKind::CreditCard;
+    return createAccount(l, s);
+}
+}  // namespace
+
+TEST_CASE("A crafted book's APR, credit limit and number display safely") {
+    Ledger l(":memory:");
+    Id card = craftedCard(l, "Visa");
+    Id card2 = craftedCard(l, "Visa 2");
+    l.db().exec("INSERT OR REPLACE INTO account_info(account_id,number,apr,apr_date,credit_limit) VALUES(" + std::to_string(card) +
+                ",'40001234\xE2\x80\xAE" "3391',1000000000,0,-5)");
+    l.db().exec("INSERT OR REPLACE INTO account_info(account_id,number,apr,apr_date,credit_limit) VALUES(" + std::to_string(card2) +
+                ",'3391',-7,0,9000000000000000000)");
+    l.reload();
+    auto* a = l.account(card);
+    CHECK_FALSE(a->aprMilli);
+    CHECK_FALSE(a->creditLimit);
+    CHECK(a->number.empty());  // not letters and digits: not shown at all
+    auto* b2 = l.account(card2);
+    CHECK_FALSE(b2->aprMilli);
+    CHECK_FALSE(b2->creditLimit);
+    CHECK(b2->number == "3391");
+
+    CHECK(formatApr(1000000000) == "100%");
+    CHECK(formatApr(-5) == "0%");
+    // a tiny limit against a vast balance, and the most negative balance there is
+    Account x = *a;
+    x.creditLimit = Money(1);
+    x.aprMilli = 24990;
+    CreditStatus s;
+    CHECK_NOTHROW(s = creditStatus(x, Money(INT64_MIN)));
+    CHECK(s.owed.cents == INT64_MAX);
+    CHECK(s.utilizationBp == 1000000);
+    CHECK(s.overLimit);
+    CHECK_NOTHROW(s = creditStatus(x, Money(INT64_MAX)));
+    CHECK(s.available.cents == INT64_MAX);  // a vast credit balance, saturated
+    // the core refuses what the dialog would
+    AccountEdit e = currentEdit(l, card2);
+    e.creditLimit = Money(kMaxCreditLimitCents + 1);
+    CHECK(checkAccountEdit(l, card2, e) == "That credit limit is too large.");
+    e.creditLimit = Money(-1);
+    CHECK(checkAccountEdit(l, card2, e) == "The credit limit can't be negative.");
+    e.creditLimit.reset();
+    e.aprMilli = 100001;
+    CHECK_FALSE(checkAccountEdit(l, card2, e).empty());
+}

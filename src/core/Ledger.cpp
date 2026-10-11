@@ -511,10 +511,12 @@ void Ledger::loadAccounts() {
             Account& a = it->second;
             // values from the file: kept only when they are ones the app could have written
             std::string num = info.str(1);
-            if (num.size() <= 64) a.number = num;
+            bool plain = num.size() <= 64;
+            for (char c : num) plain = plain && std::isalnum(static_cast<unsigned char>(c)) && static_cast<unsigned char>(c) < 0x80;
+            if (plain) a.number = num;
             if (!info.isNull(2) && info.i64(2) >= 0 && info.i64(2) <= 100000) a.aprMilli = static_cast<int>(info.i64(2));
             if (Date d(info.i32(3)); d.plausible()) a.aprDate = d;
-            if (!info.isNull(4) && info.i64(4) >= 0) a.creditLimit = Money(info.i64(4));
+            if (!info.isNull(4) && info.i64(4) >= 0 && info.i64(4) <= kMaxCreditLimitCents) a.creditLimit = Money(info.i64(4));
         }
     }
     // The parent links come from the file: a missing parent, a cycle (A -> B -> A, or an account

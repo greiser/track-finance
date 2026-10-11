@@ -56,6 +56,7 @@ std::string checkAccountDetails(AccountType t, AccountKind k, const std::string&
     // an APR or limit on a type that has none is dropped when stored (a retyped account), not refused
     if (apr && accountHasApr(t, k) && (*apr < 0 || *apr > 100000)) return "Enter the APR as a percentage from 0 to 100, e.g. 24.99.";
     if (limit && accountHasCreditLimit(t, k) && limit->isNegative()) return "The credit limit can't be negative.";
+    if (limit && accountHasCreditLimit(t, k) && limit->cents > kMaxCreditLimitCents) return "That credit limit is too large.";
     return {};
 }
 
@@ -131,6 +132,7 @@ std::optional<int> parseApr(const std::string& typed, std::string* why) {
 }
 
 std::string formatApr(int aprMilli) {
+    aprMilli = std::clamp(aprMilli, 0, 100000);  // a crafted value displays as the nearest real one
     int whole = aprMilli / 1000, frac = aprMilli % 1000;
     std::string s = std::to_string(whole);
     if (frac) {
@@ -153,23 +155,30 @@ bool accountHasCreditLimit(AccountType t, AccountKind k) { return t == AccountTy
 
 Money estimatedMonthlyInterest(Money owed, int aprMilli) {
     if (owed.cents <= 0 || aprMilli <= 0) return Money();
+    aprMilli = std::min(aprMilli, 100000);  // 100%: a larger rate is not one the book can hold
     return Money(mulDivRound(owed.cents, aprMilli, 100000LL * 12));
 }
 
 CreditStatus creditStatus(const Account& a, Money rawBalance) {
     CreditStatus s;
-    s.owed = displayBalance(a.type, rawBalance);
-    if (a.creditLimit && accountHasCreditLimit(a.type, a.kind)) {
+    // The balance and the account's details come from the book, which may be crafted: everything
+    // here saturates instead of overflowing (an INT64_MIN balance, a limit of 1 cent, APR 10^9).
+    auto neg = [](int64_t v) { return v == INT64_MIN ? INT64_MAX : -v; };
+    s.owed = Money(isDebitNormal(a.type) ? (rawBalance.cents == INT64_MIN ? -INT64_MAX : rawBalance.cents) : neg(rawBalance.cents));
+    if (a.creditLimit && accountHasCreditLimit(a.type, a.kind) && !a.creditLimit->isNegative() && a.creditLimit->cents <= kMaxCreditLimitCents) {
         s.hasLimit = true;
         s.limit = *a.creditLimit;
-        s.available = s.limit - s.owed;
+        // limit - owed, saturating (owed may be a huge credit balance)
+        s.available = s.owed.cents < s.limit.cents - INT64_MAX ? Money(INT64_MAX) : s.limit - s.owed;
         s.overLimit = s.owed > s.limit;
-        if (s.owed.cents > 0) s.utilizationBp = s.limit.cents > 0 ? static_cast<int>(std::min<int64_t>(mulDivRound(s.owed.cents, 10000, s.limit.cents), 1000000))
-                                                                  : 1000000;
+        if (s.owed.cents > 0) {
+            if (s.limit.cents <= 0 || s.owed.cents / s.limit.cents >= 100) s.utilizationBp = 1000000;
+            else s.utilizationBp = static_cast<int>(mulDivRound(s.owed.cents, 10000, s.limit.cents));
+        }
         if (s.overLimit || s.utilizationBp > 9000) s.level = CreditStatus::Level::High;
         else if (s.utilizationBp > 3000) s.level = CreditStatus::Level::Warn;
     }
-    if (a.aprMilli && accountHasApr(a.type, a.kind)) {
+    if (a.aprMilli && accountHasApr(a.type, a.kind) && *a.aprMilli >= 0 && *a.aprMilli <= 100000) {
         s.hasApr = true;
         s.aprMilli = *a.aprMilli;
         s.monthlyInterest = estimatedMonthlyInterest(s.owed, s.aprMilli);

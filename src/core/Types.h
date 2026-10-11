@@ -56,8 +56,11 @@ struct Account {
     std::string number;        // account number: optional, letters and digits, up to 34 (IBAN); shown masked
     std::optional<int> aprMilli;       // APR in thousandths of a percent (24.99% = 24990); nullopt = not set
     Date aprDate;                      // when that APR took effect (optional)
-    std::optional<Money> creditLimit;  // credit limit / line of credit (>= 0); nullopt = not set
+    std::optional<Money> creditLimit;  // credit limit / line of credit (0 to kMaxCreditLimit); nullopt = not set
 };
+// The largest credit limit an account may carry (10 trillion): a book holding more (or a negative
+// one) reads as "not set", so no limit arithmetic can overflow.
+constexpr int64_t kMaxCreditLimitCents = 1'000'000'000'000'000LL;
 
 struct Split {
     Id id = kNoId;
