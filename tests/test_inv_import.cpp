@@ -312,7 +312,7 @@ TEST_CASE("Investment OFX: a dividend entered by hand is a duplicate") {
     CHECK(portfolio(l, inv).cash == Money(481970));
 }
 
-TEST_CASE("Investment OFX: a remembered CUSIP matches a renamed security") {
+TEST_CASE("Investment OFX: a remembered CUSIP of a renamed security asks the user, then matches") {
     Ledger l(":memory:");
     newChecking(l);
     Id inv = newBrokerage(l);
@@ -326,9 +326,14 @@ TEST_CASE("Investment OFX: a remembered CUSIP matches a renamed security") {
     for (auto& ps : plan.securities)
         if (ps.key == "037833100") aapl = &ps;
     REQUIRE(aapl);
-    CHECK(aapl->securityId == id);
-    CHECK(aapl->matchedBy == "CUSIP");
-    CHECK(aapl->symbol == "APPLE-OLD");
+    // the file's ticker (AAPL) is not the remembered security's symbol: the id never wins on its own
+    CHECK(aapl->securityId == kNoId);
+    CHECK(aapl->candidates == std::vector<Id>{id});
+    int k = static_cast<int>(aapl - plan.securities.data());
+    CHECK(chooseInvSecurity(l, plan, k, id).empty());
+    CHECK(plan.securities[static_cast<size_t>(k)].securityId == id);
+    CHECK(plan.securities[static_cast<size_t>(k)].symbol == "APPLE-OLD");
+    CHECK(plan.securities[static_cast<size_t>(k)].uidMemory == InvUidMemory::Known);
 }
 
 TEST_CASE("Investment OFX: a transfer already entered from checking is matched") {

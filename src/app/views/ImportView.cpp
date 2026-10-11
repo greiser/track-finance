@@ -67,7 +67,7 @@ const wxFont& capsFont() {
 }
 
 // Hot zones recorded during paint, hit-tested on click / motion.
-enum class Hot { Toggle, Section, Category, Account, Filter, More, InvToggle, InvSection, InvOther, InvSec };
+enum class Hot { Toggle, Section, Category, Account, Filter, More, InvToggle, InvSection, InvOther, InvSec, InvRemember };
 struct HotZone {
     wxRect r;
     Hot what;
@@ -410,6 +410,7 @@ private:
             }
             case Hot::InvOther: view_->PickInvOther(hit.item, below); break;
             case Hot::InvSec: view_->EditInvSecurity(hit.item); break;
+            case Hot::InvRemember: view_->ToggleInvRemember(hit.item); break;
         }
     }
 
@@ -862,11 +863,17 @@ private:
         }
         return out;
     }
+    // a matched security whose statement id (CUSIP) the import remembers only if the user ticks it
+    static bool AsksToRemember(const tf::InvPlan& p, int k) {
+        auto& s = p.securities[static_cast<size_t>(k)];
+        return s.securityId != tf::kNoId && s.uidMemory == tf::InvUidMemory::Ask && tf::invSecurityInUse(p, k);
+    }
     int NewSecurityCount() const {
         auto* p = view_->InvPlan();
         int n = 0;
         if (p)
-            for (auto& s : p->securities) n += s.securityId == tf::kNoId;
+            for (int k = 0; k < static_cast<int>(p->securities.size()); ++k)
+                n += p->securities[static_cast<size_t>(k)].securityId == tf::kNoId || AsksToRemember(*p, k);
         return n;
     }
     int InvContentHeight() const {
@@ -1147,22 +1154,53 @@ private:
             wxRect sc(left, y, right - left, kSectionH + ns * kRowH + 8);
             theme::fillRoundRect(dc, sc, 8, c.surface, c.border);
             int scy = y + kSectionH / 2;
-            int conflicts = 0;
-            for (auto& ps : p->securities) conflicts += ps.securityId == tf::kNoId && !ps.candidates.empty();
-            wxString secHead = conflicts ? (conflicts == static_cast<int>(ns) ? wxString("Security conflicts") : wxString("New securities and conflicts"))
-                                      : wxString("New securities");
+            int conflicts = 0, asks = 0;
+            for (int k = 0; k < static_cast<int>(p->securities.size()); ++k) {
+                auto& ps = p->securities[static_cast<size_t>(k)];
+                conflicts += ps.securityId == tf::kNoId && !ps.candidates.empty();
+                asks += AsksToRemember(*p, k);
+            }
+            wxString secHead = conflicts ? (conflicts == static_cast<int>(ns) ? wxString("Security conflicts") : wxString("Securities to check"))
+                                         : asks == static_cast<int>(ns) ? wxString("Statement ids") : asks ? wxString("Securities to check")
+                                                                                                         : wxString("New securities");
             Text(dc, secHead, xDate, scy - 9, theme::font(Font::BodyBold), conflicts ? c.warning : c.text);
             dc.SetFont(theme::font(Font::Small));
             dc.SetTextForeground(c.textMuted);
-            dc.DrawText(conflicts ? wxString("The file's identifiers name two different securities: choose which one it is. Nothing is renamed.")
-                                  : wxString("Created when you import, with the symbol and name from the file. Click one to change them."),
+            dc.DrawText(conflicts ? wxString("The file's identifiers don't agree with your book: choose which security it is. Nothing is renamed.")
+                        : asks ? wxString("A statement id is remembered only when you tick it: later files with that id then go to that security.")
+                               : wxString("Created when you import, with the symbol and name from the file. Click one to change them."),
                         xDate + TextW(dc, secHead, theme::font(Font::BodyBold)) + 14, scy - dc.GetTextExtent("Ag").y / 2);
             int yy = y + kSectionH;
             for (int k = 0; k < static_cast<int>(p->securities.size()); ++k) {
                 auto& ps = p->securities[k];
-                if (ps.securityId != tf::kNoId) continue;
                 wxRect rr(sc.x + 1, yy, sc.width - 2, kRowH);
                 int cy = yy + kRowH / 2;
+                if (AsksToRemember(*p, k)) {
+                    // remember the file's id for the security it was matched to? (off until ticked)
+                    wxRect box(xChk, cy - 8, 16, 16);
+                    drawCheckbox(dc, box, ps.rememberUid ? 1 : 0);
+                    auto sec = tf::security(L, ps.securityId);
+                    std::string sym = sec ? sec->symbol : std::string("?");
+                    std::string idt = (ps.info.uniqueIdType.empty() ? std::string("CUSIP") : ps.info.uniqueIdType) + " " + ps.info.uniqueId;
+                    dc.SetFont(theme::font(Font::Body));
+                    dc.SetTextForeground(c.text);
+                    int ry = cy - dc.GetTextExtent("Ag").y / 2;
+                    std::string what = "Remember " + idt + " for " + sym;
+                    std::string why;
+                    if (ps.uidRememberedFor != tf::kNoId && ps.uidRememberedFor != ps.securityId) {
+                        auto was = tf::security(L, ps.uidRememberedFor);
+                        why = "  (now remembered for " + (was ? was->symbol : std::string("?")) + ")";
+                    } else if (!ps.info.ticker.empty()) {
+                        why = "  (the file calls it " + ps.info.ticker + ")";
+                    } else {
+                        why = "  (the file gives no ticker" + (ps.info.name.empty() ? std::string() : ", only the name " + ps.info.name) + ")";
+                    }
+                    theme::drawTextEllipsized(dc, theme::u8(what + why), xDate, ry, xCash - xDate);
+                    hot_.push_back({rr, Hot::InvRemember, k});
+                    yy += kRowH;
+                    continue;
+                }
+                if (ps.securityId != tf::kNoId) continue;
                 if (!ps.candidates.empty()) {
                     // a conflict: what the file says against what the book knows, and the choice
                     dc.SetFont(theme::font(Font::BodyBold));
@@ -2741,6 +2779,10 @@ void ImportView::ReplanInv(tf::Id account) {
     // keep what the user set: symbols of new securities, transfer accounts, left-out rows
     tf::InvPlan old = *invPlan_;
     invPlan_ = std::make_unique<tf::InvPlan>(tf::planInvImport(*ctx_.ledger, account, old.stmt));
+    for (int i = 0; i < static_cast<int>(invPlan_->securities.size()); ++i)
+        for (auto& o : old.securities)
+            if (o.key == invPlan_->securities[i].key && o.chosenNew && !invPlan_->securities[i].candidates.empty())
+                tf::chooseInvSecurity(*ctx_.ledger, *invPlan_, i, tf::kNoId);
     for (auto& s : invPlan_->securities)
         for (auto& o : old.securities)
             if (o.key == s.key && s.securityId == tf::kNoId && o.securityId == tf::kNoId && s.candidates.empty()) {
@@ -2752,6 +2794,10 @@ void ImportView::ReplanInv(tf::Id account) {
         for (auto& o : old.securities)
             if (o.key == invPlan_->securities[i].key && o.matchedBy == "your choice" && invPlan_->securities[i].securityId == tf::kNoId)
                 tf::chooseInvSecurity(*ctx_.ledger, *invPlan_, i, o.securityId);
+    // the user's "remember" ticks, where the same choice is still asked
+    for (auto& s : invPlan_->securities)
+        for (auto& o : old.securities)
+            if (o.key == s.key && o.rememberUid && s.uidMemory == tf::InvUidMemory::Ask && s.securityId == o.securityId) s.rememberUid = true;
     for (size_t i = 0; i < invPlan_->items.size() && i < old.items.size(); ++i) {
         auto& n = invPlan_->items[i];
         auto& o = old.items[i];
@@ -2836,6 +2882,14 @@ void ImportView::BuildInvModel() {
     }
 }
 
+void ImportView::ToggleInvRemember(int sec) {
+    if (!invPlan_ || sec < 0 || sec >= static_cast<int>(invPlan_->securities.size())) return;
+    auto& s = invPlan_->securities[static_cast<size_t>(sec)];
+    if (s.uidMemory != tf::InvUidMemory::Ask) return;
+    s.rememberUid = !s.rememberUid;
+    UpdateChrome();
+}
+
 void ImportView::ToggleInvInclude(int item) {
     if (!invPlan_ || item < 0 || item >= static_cast<int>(invPlan_->items.size())) return;
     auto& it = invPlan_->items[item];
@@ -2888,7 +2942,20 @@ void ImportView::EditInvSecurity(int sec) {
         std::vector<tf::Id> ids = s.candidates;
         for (size_t i = 0; i < ids.size(); ++i)
             if (auto x = tf::security(L, ids[i])) menu.Append(1000 + static_cast<int>(i), theme::u8(x->symbol + "  " + x->name));
+        // or none of them: a new security as the file describes it (when no security has its ticker)
+        const std::string fileSym = s.info.ticker;
+        const bool newOk = !fileSym.empty() && !tf::findSecurity(L, fileSym);
+        if (newOk) {
+            menu.AppendSeparator();
+            menu.Append(999, theme::u8("A new security, " + fileSym + (s.info.name.empty() ? std::string() : "  " + s.info.name)));
+        }
         int chosen = GetPopupMenuSelectionFromUser(menu, ScreenToClient(wxGetMousePosition()));
+        if (chosen == 999 && newOk) {
+            if (auto why = tf::chooseInvSecurity(L, *invPlan_, sec, tf::kNoId); !why.empty())
+                wxMessageBox(theme::u8(why), "Import", wxICON_INFORMATION | wxOK, this);
+            UpdateChrome();
+            return;
+        }
         if (chosen < 1000 || chosen >= 1000 + static_cast<int>(ids.size())) return;
         if (auto why = tf::chooseInvSecurity(L, *invPlan_, sec, ids[chosen - 1000]); !why.empty())
             wxMessageBox(theme::u8(why), "Import", wxICON_INFORMATION | wxOK, this);

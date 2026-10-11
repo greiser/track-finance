@@ -139,6 +139,7 @@ public:
     const tf::InvPlan* InvPlan() const { return invPlan_.get(); }
     const InvSummary& InvSum() const { return invSum_; }
     void ToggleInvInclude(int item);
+    void ToggleInvRemember(int sec);  // the "remember this statement id" tick of a matched security
     void SetInvSectionIncluded(tf::InvImportAction a, bool on);
     void PickInvOther(int item, const wxPoint& screenPos);
     void EditInvSecurity(int sec);

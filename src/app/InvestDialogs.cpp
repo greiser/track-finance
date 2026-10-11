@@ -22,6 +22,7 @@
 #include "Commands.h"
 #include "DateField.h"
 #include "Forms.h"
+#include "InvImport.h"
 #include "Theme.h"
 #include "Widgets.h"
 
@@ -1390,6 +1391,32 @@ public:
         type_->SetItems(types, static_cast<int>(s->type));
         type_->SetMinSize(wxSize(160, 36));
         grid->Add(type_, 0);
+        // statement ids (CUSIPs) remembered from imports: later statements with this id come here;
+        // Forget (applied on Save, undoable) when one was remembered for the wrong security
+        for (auto& rid : tf::rememberedSecurityIds(L, secId)) {
+            label("Statement id");
+            auto* row = new wxBoxSizer(wxHORIZONTAL);
+            auto* t = B->AddLabel(theme::u8(rid.id + "  (" + rid.type + ")"));
+            t->SetName("Statement id (" + theme::u8(rid.type) + ")");
+            row->Add(t, 0, wxALIGN_CENTER_VERTICAL);
+            auto* forget = new FlatButton(B, "Forget", ButtonStyle::Secondary);
+            forget->SetName("Forget statement id " + theme::u8(rid.id));
+            row->Add(forget, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, 12);
+            auto* note = B->AddNote("Forgotten when you save: the next statement with this id asks which security it is.", c.textMuted);
+            note->Hide();
+            row->Add(note, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, 12);
+            grid->Add(row, 0, wxTOP | wxBOTTOM, 4);
+            size_t idx = ids_.size();
+            ids_.push_back(rid);
+            forget_.push_back(false);
+            forget->onClick = [this, idx, forget, note] {
+                forget_[idx] = !forget_[idx];
+                forget->SetLabelText(forget_[idx] ? "Keep" : "Forget");
+                note->Show(forget_[idx]);
+                Body()->Layout();
+                Refit();
+            };
+        }
         Content()->Add(grid, 0, wxEXPAND);
 
         // price history
@@ -1500,11 +1527,15 @@ private:
         auto added = added_;
         auto removed = removed_;
         tf::Id id = sec_;
+        std::vector<tf::RememberedSecurityId> forget;
+        for (size_t i = 0; i < ids_.size(); ++i)
+            if (forget_[i]) forget.push_back(ids_[i]);
         wxString err;
-        if (!runOp(this, ctx_, "Edit Security", [s, added, removed, id](tf::Ledger& l) {
+        if (!runOp(this, ctx_, "Edit Security", [s, added, removed, id, forget](tf::Ledger& l) {
                 tf::updateSecurity(l, s);
                 for (int d : removed) tf::deletePrice(l, id, tf::Date(d));
                 for (auto& [d, p] : added) tf::setPrice(l, id, tf::Date(d), p);
+                for (auto& f : forget) tf::forgetSecurityId(l, id, f);
             }, &err))
             return Fail(err);
         if (lastAdded_.valid() && added_.count(lastAdded_.ymd)) ctx_.lastInvDate = lastAdded_;
@@ -1527,6 +1558,8 @@ private:
     std::map<int, int64_t> added_;
     std::set<int> removed_;
     tf::Date lastAdded_;
+    std::vector<tf::RememberedSecurityId> ids_;  // remembered statement ids
+    std::vector<bool> forget_;                   // ...forgotten on Save
 };
 
 }  // namespace

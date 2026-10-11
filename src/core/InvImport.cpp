@@ -898,13 +898,20 @@ void matchSecurity(const Ledger& l, const std::vector<Security>& existing, InvPl
         std::string v = l.meta(uidMetaKey(in));
         if (!v.empty()) byUid = security(l, std::strtoll(v.c_str(), nullptr, 10));
     }
-    if (byTicker && byUid && byTicker->id != byUid->id) {
-        // the file's two identifiers name two different securities: the review shows it, the user picks
+    if (byUid && !in.ticker.empty() && !iequals(trim(in.ticker), trim(byUid->symbol))) {
+        // The remembered id names one security and the file's ticker says another (or one the book
+        // doesn't have): the remembered id never wins on its own. The review shows it, the user picks.
         ps.securityId = kNoId;
         ps.matchedBy.clear();
-        ps.candidates = {byUid->id, byTicker->id};
-        ps.conflict = idType + " " + in.uniqueId + " is " + byUid->symbol + " in your book, but the file calls it " + in.ticker +
-                      ", which is another security (" + byTicker->name + ")";
+        ps.candidates = {byUid->id};
+        if (byTicker && byTicker->id != byUid->id) {
+            ps.candidates.push_back(byTicker->id);
+            ps.conflict = idType + " " + in.uniqueId + " is " + byUid->symbol + " in your book, but the file calls it " + in.ticker +
+                          ", which is another security (" + byTicker->name + ")";
+        } else {
+            ps.conflict = idType + " " + in.uniqueId + " is remembered for " + byUid->symbol + " in your book, but the file calls it " +
+                          in.ticker;
+        }
         ps.symbol = in.ticker;
         ps.name = in.name;
         ps.type = in.type;
@@ -946,6 +953,40 @@ void matchSecurity(const Ledger& l, const std::vector<Security>& existing, InvPl
     if (!in.name.empty() && !(qifTicker && known)) ps.name = in.name;
     else if (known) ps.name = known->name;
     else ps.name = in.name.empty() ? sym : in.name;
+}
+
+Id rememberedFor(const Ledger& l, const InvSecurityInfo& info) {
+    if (info.uniqueId.empty()) return kNoId;
+    std::string v = l.meta(uidMetaKey(info));
+    if (v.empty()) return kNoId;
+    auto s = security(l, std::strtoll(v.c_str(), nullptr, 10));
+    return s ? s->id : kNoId;
+}
+
+// See InvUidMemory: a file's id is remembered on its own only for a security this import creates,
+// or one whose symbol is the file's ticker, and never in place of what the book remembers.
+void updateUidMemory(const Ledger& l, InvPlanSecurity& ps) {
+    ps.uidRememberedFor = rememberedFor(l, ps.info);
+    if (ps.info.uniqueId.empty() || (ps.securityId == kNoId && !ps.candidates.empty())) {
+        ps.uidMemory = InvUidMemory::None;
+        return;
+    }
+    if (ps.securityId != kNoId && ps.uidRememberedFor == ps.securityId) {
+        ps.uidMemory = InvUidMemory::Known;
+        return;
+    }
+    if (ps.uidRememberedFor == kNoId) {
+        if (ps.securityId == kNoId) {  // created by this import
+            ps.uidMemory = InvUidMemory::Auto;
+            return;
+        }
+        auto s = security(l, ps.securityId);
+        if (s && !trim(ps.info.ticker).empty() && iequals(trim(ps.info.ticker), trim(s->symbol))) {
+            ps.uidMemory = InvUidMemory::Auto;
+            return;
+        }
+    }
+    ps.uidMemory = InvUidMemory::Ask;
 }
 
 std::string symbolOfPlan(const Ledger& l, const InvPlan& plan, int idx) {
@@ -1146,8 +1187,15 @@ InvPlan planInvImport(const Ledger& l, Id accountId, const InvStatement& st) {
     return plan;
 }
 
+bool invSecurityInUse(const InvPlan& plan, int sec) {
+    for (auto& it : plan.items)
+        if (it.action == InvImportAction::New && it.include && it.security == sec) return true;
+    return false;
+}
+
 void revalidateInvPlan(const Ledger& l, InvPlan& plan) {
     auto mine = subtreeOf(l, plan.accountId);
+    for (auto& ps : plan.securities) updateUidMemory(l, ps);
     // new securities in use, and symbols two of them would share
     std::vector<bool> used(plan.securities.size(), false);
     for (auto& it : plan.items)
@@ -1240,6 +1288,20 @@ void revalidateInvPlan(const Ledger& l, InvPlan& plan) {
 std::string chooseInvSecurity(const Ledger& l, InvPlan& plan, int sec, Id securityId) {
     if (sec < 0 || sec >= static_cast<int>(plan.securities.size())) return "That security is not in this file.";
     auto& ps = plan.securities[static_cast<size_t>(sec)];
+    if (securityId == kNoId) {
+        // a conflict the user says is a new security: created with the file's ticker and name
+        if (ps.candidates.empty() && !ps.chosenNew) return "Choose one of the securities the file's identifiers name.";
+        ps.securityId = kNoId;
+        ps.matchedBy.clear();
+        ps.symbol = upper(trim(ps.info.ticker));
+        ps.name = !trim(ps.info.name).empty() ? trim(ps.info.name) : ps.symbol;
+        ps.type = ps.info.type;
+        ps.conflict.clear();
+        ps.candidates.clear();
+        ps.chosenNew = true;
+        revalidateInvPlan(l, plan);
+        return {};
+    }
     auto s = security(l, securityId);
     if (!s) return "That security no longer exists.";
     if (!ps.candidates.empty() && std::find(ps.candidates.begin(), ps.candidates.end(), securityId) == ps.candidates.end())
@@ -1251,8 +1313,33 @@ std::string chooseInvSecurity(const Ledger& l, InvPlan& plan, int sec, Id securi
     ps.type = s->type;
     ps.conflict.clear();
     ps.candidates.clear();
+    ps.chosenNew = false;
     revalidateInvPlan(l, plan);
     return {};
+}
+
+// ---------------------------------------------------------------- remembered ids
+
+std::vector<RememberedSecurityId> rememberedSecurityIds(const Ledger& l, Id securityId) {
+    std::vector<RememberedSecurityId> out;
+    auto q = l.db().prepare("SELECT key,value FROM meta WHERE key LIKE 'sec_uid:%' ORDER BY key");
+    while (q.step()) {
+        if (std::strtoll(q.str(1).c_str(), nullptr, 10) != securityId) continue;
+        std::string rest = q.str(0).substr(8);  // "<type>:<id>"
+        auto colon = rest.find(':');
+        if (colon == std::string::npos) continue;
+        out.push_back({rest.substr(0, colon), rest.substr(colon + 1)});
+    }
+    return out;
+}
+
+void forgetSecurityId(Ledger& l, Id securityId, const RememberedSecurityId& id) {
+    std::string key = "sec_uid:" + id.type + ":" + id.id;
+    if (std::strtoll(l.meta(key).c_str(), nullptr, 10) != securityId) return;
+    auto q = l.db().prepare("DELETE FROM meta WHERE key=?");
+    q.bind(1, key);
+    q.run();
+    l.touch();
 }
 
 // ---------------------------------------------------------------- apply
@@ -1296,13 +1383,13 @@ InvApplyResult applyInvImport(Ledger& l, const InvPlan& planIn) {
                 ps.securityId = createSecurity(l, s);
                 ++r.securitiesCreated;
             }
-            // The file's CUSIP is remembered for the security its rows went to, only when nothing is
-            // remembered for it yet (or what was is gone): a file never re-points a known id.
-            if (used[i] && ps.securityId != kNoId && !ps.info.uniqueId.empty()) {
-                std::string cur = l.meta(uidMetaKey(ps.info));
-                if (cur.empty() || !security(l, std::strtoll(cur.c_str(), nullptr, 10)))
-                    l.setMeta(uidMetaKey(ps.info), std::to_string(ps.securityId));
-            }
+            // The file's CUSIP is remembered for the security its rows went to only as the plan says
+            // (InvUidMemory): on its own for a security this import created or whose symbol is the
+            // file's ticker, never in place of another; otherwise only when the user ticked it.
+            const bool remember = ps.uidMemory == InvUidMemory::Auto ? ps.uidRememberedFor == kNoId
+                                                                      : ps.uidMemory == InvUidMemory::Ask && ps.rememberUid;
+            if (used[i] && ps.securityId != kNoId && !ps.info.uniqueId.empty() && remember)
+                l.setMeta(uidMetaKey(ps.info), std::to_string(ps.securityId));
         }
 
         std::vector<size_t> order;

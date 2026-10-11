@@ -79,11 +79,26 @@ InvStatement parseQifInvestments(const std::string& text);
 
 enum class InvImportAction { New, Duplicate, Match };
 
+// What importing does with the file's statement id (OFX UNIQUEID, a CUSIP) for one security. The
+// book remembers "sec_uid:<type>:<id>" = security id, and a remembered id is how later files are
+// matched, so a file may plant one only where nothing can go wrong:
+enum class InvUidMemory {
+    None,   // the file gives no id, or the security is still a conflict the user must resolve
+    Known,  // the id is already remembered for this security
+    Auto,   // remembered on import: the import creates the security, or the file's ticker is its symbol
+            // (and nothing is remembered for the id yet)
+    Ask,    // anything else (matched by name or by the user's choice, the ticker differs or is
+            // missing, or the id is remembered for another security): remembered only when the user
+            // ticks "remember" in the review (InvPlanSecurity::rememberUid, unticked by default)
+};
+
 // Matching a file's security to the book's never trusts the file to rename anything: an existing
 // security is matched only by an exact identifier (the CUSIP remembered from an earlier import, else
 // the ticker; a security's name only when the file gives neither, as a QIF does), and nothing the
-// file says changes an existing security's symbol, name or CUSIP. When the CUSIP names one security
-// and the ticker another, it is a conflict: shown in the review, never resolved by the import.
+// file says changes an existing security's symbol, name or CUSIP. A remembered CUSIP never wins on
+// its own: when the file also gives a ticker that is not the remembered security's symbol (whether
+// or not another security has it), it is a conflict, shown in the review and never resolved by the
+// import. The user picks one of `candidates`, or a new security as the file describes it.
 struct InvPlanSecurity {
     std::string key;           // InvStmtItem::secKey
     InvSecurityInfo info;
@@ -96,6 +111,13 @@ struct InvPlanSecurity {
     // `candidates` in the review; its rows can't be imported before): plain words for the review.
     std::string conflict;
     std::vector<Id> candidates;
+    // The file's id (info.uniqueId): what applying does with it (recomputed by revalidateInvPlan),
+    // the user's "remember" tick for InvUidMemory::Ask, and the security the book remembers the id
+    // for now (kNoId when none).
+    InvUidMemory uidMemory = InvUidMemory::None;
+    bool rememberUid = false;
+    Id uidRememberedFor = kNoId;
+    bool chosenNew = false;  // the user said a conflict is a new security (chooseInvSecurity with kNoId)
 };
 
 struct InvPlanItem {
@@ -128,17 +150,31 @@ InvPlan planInvImport(const Ledger& l, Id accountId, const InvStatement& st);
 // or a transfer account); clears it on the others.
 void revalidateInvPlan(const Ledger& l, InvPlan& plan);
 // The user's pick in the review: an existing security for plan.securities[sec] (a conflict's
-// candidate, or the security a new one's typed symbol names). "" when done, else why not.
+// candidate, or the security a new one's typed symbol names), or kNoId for a conflict: a new
+// security with the file's ticker and name. "" when done, else why not.
 std::string chooseInvSecurity(const Ledger& l, InvPlan& plan, int sec, Id securityId);
+// True when an included New item of the plan uses plan.securities[sec].
+bool invSecurityInUse(const InvPlan& plan, int sec);
 
 struct InvApplyResult { int added = 0, matched = 0, duplicates = 0, securitiesCreated = 0; };
 // All or nothing in one DbTxn: creates the missing securities used by included New items, remembers
-// "sec_uid:<type>:<uniqueId>" = security id in meta when no security is remembered for that id yet
-// (an existing different mapping is never replaced), records every included New item (date order;
+// "sec_uid:<type>:<uniqueId>" = security id in meta for a security in use whose uidMemory is Auto,
+// or Ask with rememberUid ticked (only then is an existing different mapping replaced: the user said
+// so), records every included New item (date order;
 // on a day transfers in and acquisitions before disposals) and stamps its FITID (cash split, else
 // the holding split) marked Cleared; Match items: FITID + Cleared on the matched split. Throws
 // std::invalid_argument naming the item ("09/22/2026 Sell 12 AAPL: <reason>"); nothing is written then.
 InvApplyResult applyInvImport(Ledger& l, const InvPlan& plan);
+
+// The statement ids (CUSIPs) the book remembers for a security, so the user can see and forget them
+// (the security editor). Forgetting is a plain meta write: run it in an undoable command.
+struct RememberedSecurityId {
+    std::string type;  // "CUSIP", ...
+    std::string id;    // "037833100"
+};
+std::vector<RememberedSecurityId> rememberedSecurityIds(const Ledger& l, Id securityId);
+// Forgets `id` for securityId; nothing happens when the book remembers it for another security.
+void forgetSecurityId(Ledger& l, Id securityId, const RememberedSecurityId& id);
 
 // "09/22/2026 Sell 12 AAPL", "09/15/2026 Dividend AAPL 3.90" (for messages and the review list).
 std::string describeInvItem(const InvStmtItem& it, const std::string& symbol);

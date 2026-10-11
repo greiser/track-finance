@@ -6,6 +6,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <stdexcept>
 #include <string>
 
@@ -413,6 +414,170 @@ TEST_CASE("Securities: CUSIP and ticker naming two securities is a conflict the 
     // the remembered CUSIP still names MSFT: the file did not re-point it
     CHECK(b.l.meta("sec_uid:CUSIP:594918104") == std::to_string(b.msft));
     CHECK(security(b.l, b.msft)->name == "Microsoft Corporation");
+}
+
+namespace {
+// the holding (symbol -> shares) of the brokerage account
+std::map<std::string, int64_t> shares(const Ledger& l, Id inv) {
+    std::map<std::string, int64_t> out;
+    for (auto& h : portfolio(l, inv).holdings) out[h.security.symbol] = h.qty;
+    return out;
+}
+// the same statement with another FITID (a later file)
+std::string fitid(std::string ofx, const std::string& id) {
+    ofx.replace(ofx.find("<FITID>B1"), 9, "<FITID>" + id);
+    return ofx;
+}
+}  // namespace
+
+TEST_CASE("CUSIP memory: a crafted first file can't make a later genuine file post to the wrong security") {
+    SECTION("the book has no AAPL yet: the genuine file's AAPL is a conflict, never MSFT") {
+        Ledger l(":memory:");
+        Id inv = makeAccount(l, "Brokerage", AccountType::Asset, AccountKind::Investment, 0);
+        Security m;
+        m.symbol = "MSFT";
+        m.name = "Microsoft Corporation";
+        Id msft = createSecurity(l, m);
+        // the crafted file, imported first: ticker MSFT with Apple's CUSIP
+        auto crafted = parseOfxInvestments(invOfx("037833100", "MSFT", "Microsoft Corporation", "1", "100", "-100"))[0];
+        auto p1 = planInvImport(l, inv, crafted);
+        REQUIRE(p1.securities.size() == 1);
+        CHECK(p1.securities[0].securityId == msft);  // matched by its ticker
+        applyInvImport(l, p1);
+
+        // the genuine Apple statement
+        auto st = parseOfxInvestments(fitid(invOfx("037833100", "AAPL", "Apple Inc.", "10", "200", "-2000"), "G1"))[0];
+        auto plan = planInvImport(l, inv, st);
+        REQUIRE(plan.securities.size() == 1);
+        auto& ps = plan.securities[0];
+        CHECK(ps.securityId == kNoId);  // not MSFT
+        CHECK(ps.candidates == std::vector<Id>{msft});
+        CHECK(ps.conflict.find("037833100") != std::string::npos);
+        CHECK(ps.conflict.find("AAPL") != std::string::npos);
+        CHECK(plan.items[0].error.find("Security conflict") == 0);
+        CHECK_THROWS_AS(applyInvImport(l, plan), std::invalid_argument);
+        CHECK(shares(l, inv) == std::map<std::string, int64_t>{{"MSFT", 1 * kQtyScale}});
+
+        // the user says it is a new security: AAPL, as the file names it
+        CHECK(chooseInvSecurity(l, plan, 0, kNoId).empty());
+        CHECK(plan.securities[0].symbol == "AAPL");
+        CHECK(plan.securities[0].name == "Apple Inc.");
+        CHECK(plan.securities[0].uidMemory == InvUidMemory::Ask);  // remembered for MSFT: not re-pointed on its own
+        CHECK_FALSE(plan.securities[0].rememberUid);
+        CHECK(plan.items[0].error.empty());
+        applyInvImport(l, plan);
+        CHECK(shares(l, inv) == std::map<std::string, int64_t>{{"AAPL", 10 * kQtyScale}, {"MSFT", 1 * kQtyScale}});
+    }
+    SECTION("the book has both: the genuine file's conflict offers both, and the import waits for the user") {
+        InvBooks b;
+        auto crafted = parseOfxInvestments(invOfx("037833100", "MSFT", "Microsoft Corporation", "1", "100", "-100"))[0];
+        applyInvImport(b.l, planInvImport(b.l, b.inv, crafted));
+        auto st = parseOfxInvestments(fitid(invOfx("037833100", "AAPL", "Apple Inc.", "10", "200", "-2000"), "G1"))[0];
+        auto plan = planInvImport(b.l, b.inv, st);
+        CHECK(plan.securities[0].securityId == kNoId);
+        CHECK(plan.securities[0].candidates == std::vector<Id>{b.msft, b.aapl});
+        CHECK(chooseInvSecurity(b.l, plan, 0, b.aapl).empty());
+        CHECK(plan.securities[0].uidMemory == InvUidMemory::Ask);
+        applyInvImport(b.l, plan);
+        CHECK(shares(b.l, b.inv)["AAPL"] == 10 * kQtyScale);
+        CHECK(shares(b.l, b.inv)["MSFT"] == 1 * kQtyScale);
+    }
+    SECTION("a file without a ticker, matched by the user's choice, plants nothing unless the user ticks it") {
+        InvBooks b;
+        auto crafted = parseOfxInvestments(invOfx("037833100", "", "Totally Microsoft", "1", "100", "-100"))[0];
+        auto p1 = planInvImport(b.l, b.inv, crafted);
+        REQUIRE(p1.securities[0].securityId == kNoId);  // a new security: no ticker, no remembered id
+        CHECK(chooseInvSecurity(b.l, p1, 0, b.msft).empty());
+        CHECK(p1.securities[0].uidMemory == InvUidMemory::Ask);
+        applyInvImport(b.l, p1);
+        CHECK(b.l.meta("sec_uid:CUSIP:037833100").empty());
+        // the genuine file then matches Apple by its ticker
+        auto st = parseOfxInvestments(fitid(invOfx("037833100", "AAPL", "Apple Inc.", "10", "200", "-2000"), "G1"))[0];
+        auto plan = planInvImport(b.l, b.inv, st);
+        CHECK(plan.securities[0].securityId == b.aapl);
+        CHECK(plan.securities[0].uidMemory == InvUidMemory::Auto);
+        applyInvImport(b.l, plan);
+        CHECK(b.l.meta("sec_uid:CUSIP:037833100") == std::to_string(b.aapl));
+    }
+}
+
+TEST_CASE("CUSIP memory: a ticker that is not the remembered security's symbol is a conflict, never a silent match") {
+    InvBooks b;
+    b.l.setMeta("sec_uid:CUSIP:037833100", std::to_string(b.msft));  // planted earlier
+    // the ticker names no security in the book
+    auto st = parseOfxInvestments(invOfx("037833100", "AAPLX", "Apple Inc. class X"))[0];
+    auto plan = planInvImport(b.l, b.inv, st);
+    REQUIRE(plan.securities.size() == 1);
+    auto& ps = plan.securities[0];
+    CHECK(ps.securityId == kNoId);
+    CHECK(ps.matchedBy.empty());
+    CHECK(ps.candidates == std::vector<Id>{b.msft});
+    CHECK(ps.conflict == "CUSIP 037833100 is remembered for MSFT in your book, but the file calls it AAPLX");
+    CHECK(ps.uidMemory == InvUidMemory::None);
+    CHECK(plan.items[0].error.find("Security conflict") == 0);
+    CHECK_THROWS_AS(applyInvImport(b.l, plan), std::invalid_argument);
+    CHECK(portfolio(b.l, b.inv).holdings.empty());
+    // choosing the remembered one is the user's call; the file still re-points nothing
+    CHECK(chooseInvSecurity(b.l, plan, 0, b.msft).empty());
+    CHECK(plan.securities[0].uidMemory == InvUidMemory::Known);
+    // the same ticker as the remembered security (any case) matches it
+    auto same = parseOfxInvestments(invOfx("037833100", "msft", "Microsoft"))[0];
+    auto sp = planInvImport(b.l, b.inv, same);
+    CHECK(sp.securities[0].securityId == b.msft);
+    CHECK(sp.securities[0].matchedBy == "CUSIP");
+    // no ticker at all: the remembered id is the only identifier, and it matches
+    auto bare = parseOfxInvestments(invOfx("037833100", "", ""))[0];
+    CHECK(planInvImport(b.l, b.inv, bare).securities[0].securityId == b.msft);
+}
+
+TEST_CASE("CUSIP memory: a security the import creates remembers its CUSIP; a ticked choice is remembered, an unticked one not") {
+    InvBooks b;
+    auto st = parseOfxInvestments(invOfx("67066G104", "NVDA", "NVIDIA Corporation"))[0];
+    auto plan = planInvImport(b.l, b.inv, st);
+    REQUIRE(plan.securities[0].securityId == kNoId);
+    CHECK(plan.securities[0].uidMemory == InvUidMemory::Auto);
+    auto r = applyInvImport(b.l, plan);
+    CHECK(r.securitiesCreated == 1);
+    auto nvda = findSecurity(b.l, "NVDA");
+    REQUIRE(nvda);
+    CHECK(b.l.meta("sec_uid:CUSIP:67066G104") == std::to_string(nvda->id));
+    // the next statement matches it by the remembered CUSIP
+    auto again = planInvImport(b.l, b.inv, parseOfxInvestments(fitid(invOfx("67066G104", "NVDA", "NVIDIA Corporation", "2", "100", "-200"), "N2"))[0]);
+    CHECK(again.securities[0].securityId == nvda->id);
+    CHECK(again.securities[0].uidMemory == InvUidMemory::Known);
+
+    // matched by the user's choice: remembered only when ticked
+    auto other = parseOfxInvestments(fitid(invOfx("594918104", "", "Microsoft Corp"), "M1"))[0];
+    auto p2 = planInvImport(b.l, b.inv, other);
+    CHECK(chooseInvSecurity(b.l, p2, 0, b.msft).empty());
+    REQUIRE(p2.securities[0].uidMemory == InvUidMemory::Ask);
+    p2.securities[0].rememberUid = true;
+    applyInvImport(b.l, p2);
+    CHECK(b.l.meta("sec_uid:CUSIP:594918104") == std::to_string(b.msft));
+}
+
+TEST_CASE("CUSIP memory: remembered ids are listed per security, and Forget works and is undone") {
+    InvBooks b;
+    applyInvImport(b.l, planInvImport(b.l, b.inv, parseOfxInvestments(invOfx("037833100", "AAPL", "Apple Inc."))[0]));
+    auto ids = rememberedSecurityIds(b.l, b.aapl);
+    REQUIRE(ids.size() == 1);
+    CHECK(ids[0].type == "CUSIP");
+    CHECK(ids[0].id == "037833100");
+    CHECK(rememberedSecurityIds(b.l, b.msft).empty());
+
+    // forgetting it for another security does nothing
+    forgetSecurityId(b.l, b.msft, ids[0]);
+    CHECK(b.l.meta("sec_uid:CUSIP:037833100") == std::to_string(b.aapl));
+
+    CommandStack cmds(b.l);
+    cmds.run(makeSnapshot("Forget statement id", [&](Ledger& L) { forgetSecurityId(L, b.aapl, ids[0]); }));
+    CHECK(b.l.meta("sec_uid:CUSIP:037833100").empty());
+    CHECK(rememberedSecurityIds(b.l, b.aapl).empty());
+    cmds.undo();
+    CHECK(b.l.meta("sec_uid:CUSIP:037833100") == std::to_string(b.aapl));
+    REQUIRE(rememberedSecurityIds(b.l, b.aapl).size() == 1);
+    cmds.redo();
+    CHECK(rememberedSecurityIds(b.l, b.aapl).empty());
 }
 
 TEST_CASE("Securities: only exact identifiers match; a name alone matches only in a QIF, and only one") {
