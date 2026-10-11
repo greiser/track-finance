@@ -635,8 +635,9 @@ TEST_CASE("Investment numbers: negative buys, huge values and exponents are prob
     CHECK_FALSE(bigTotal.items[0].problem.empty());
     auto expo = parseOfxInvestments(invOfx("037833100", "AAPL", "Apple Inc.", "1E5"))[0];
     CHECK(expo.items[0].qty == 0);
+    CHECK(expo.items[0].problem == "The statement's numbers for this item can't be read.");
     auto plan = planInvImport(b.l, b.inv, expo);
-    CHECK(plan.items[0].error == "The statement gives no number of shares.");
+    CHECK(plan.items[0].error == "The statement's numbers for this item can't be read.");
     auto bigPlan = planInvImport(b.l, b.inv, big);
     CHECK_FALSE(bigPlan.items[0].error.empty());
     CHECK_THROWS_AS(applyInvImport(b.l, bigPlan), std::invalid_argument);

@@ -14,23 +14,11 @@
 #include <string>
 #include <vector>
 
+#include "ImportLimits.h"
 #include "Ledger.h"
 
 namespace tf {
 
-// ---- limits for files from outside (anyone can hand a user an OFX, QIF or CSV file) ----
-// A bank, card or brokerage export is kilobytes; a whole-book QIF a few megabytes.
-constexpr size_t kMaxImportBytes = 64u << 20;
-// Transactions (statement items, CSV rows, QIF records) one file may hold.
-constexpr size_t kMaxImportItems = 200000;
-// The largest amount one imported item may carry: 100 billion (in cents). At most kMaxImportItems
-// of them sum to far less than Money's range, so no statement total or balance can overflow.
-constexpr int64_t kMaxImportCents = 10'000'000'000'000LL;
-// Reads a file to import; throws std::runtime_error with a plain message when it can't be opened
-// or is larger than kMaxImportBytes.
-std::string readImportFile(const std::string& path);
-// Throws std::runtime_error when a file holds more than kMaxImportItems transactions.
-void checkImportItemCount(size_t n);
 // A bank's transaction id as stored (splits.fitid): kept as is when it is at most 255 bytes of
 // printable text (the OFX limit), else "h:" + the SHA-256 of what the file said, so a crafted id
 // (megabytes long, control characters) is stored at a fixed size and still never collides.

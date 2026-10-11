@@ -4,7 +4,9 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <set>
 #include <sstream>
+#include <stdexcept>
 #include <vector>
 
 #include "AccountOps.h"
@@ -273,25 +275,46 @@ void addSchedules(Ledger& l) {
 }
 }  // namespace
 
-int importBudgetCsv(Ledger& ledger, const std::string& path, int year) {
-    std::ifstream f(path);
-    if (!f) throw std::runtime_error("cannot open " + path);
-    std::string line;
-    std::getline(f, line);  // header
+int importBudgetCsv(Ledger& ledger, const std::string& path, int year, std::vector<std::string>* notes) {
+    if (year < 1900 || year > 2200) throw std::invalid_argument("A budget year is between 1900 and 2200.");
+    // a file from outside: the same limits as every import (ImportLimits.h)
+    const std::string text = readImportFile(path);
     int cells = 0;
+    size_t lineNo = 0, rows = 0;
+    std::set<size_t> cats;  // hashes of the category names: never the names themselves
+    ImportSkips skips;
     DbTxn tx(ledger.db());
-    while (std::getline(f, line)) {
+    for (size_t i = 0; i < text.size();) {
+        size_t e = text.find('\n', i);
+        if (e == std::string::npos) e = text.size();
+        checkImportLine(e - i, ++lineNo);
+        std::string line = text.substr(i, e - i);
+        i = e + 1;
+        if (lineNo == 1) continue;  // header
         auto cols = splitCsv(line);
+        checkImportCount(cols.size(), kMaxImportColumns, "columns in one row");
         if (cols.size() < 13 || cols[0].empty()) continue;
+        checkImportRecordCount(++rows);
+        if (std::count(cols[0].begin(), cols[0].end(), ':') + 1 > static_cast<long long>(kMaxImportDepth)) {
+            skips.add("the category has more than " + std::to_string(kMaxImportDepth) + " levels");
+            continue;
+        }
+        cats.insert(std::hash<std::string>{}(cols[0]));
+        checkImportCount(cats.size(), kMaxImportAccounts, "categories");
         Id cat = ledger.ensureAccount(cols[0], AccountType::Expense);
         for (int m = 1; m <= 12; ++m) {
-            auto v = Money::parse(cols[m]);
-            if (!v) continue;
-            ledger.setBudgetAssigned(cat, year * 100 + m, *v);
+            auto v = importAmount(cols[static_cast<size_t>(m)]);
+            if (v.status == ImportValue::Missing) continue;
+            if (!v.ok()) {
+                skips.amount(v.status);
+                continue;
+            }
+            ledger.setBudgetAssigned(cat, year * 100 + m, v.value);
             ++cells;
         }
     }
     tx.commit();
+    if (notes) *notes = skips.notes("budget amount");
     return cells;
 }
 

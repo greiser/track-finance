@@ -17,7 +17,14 @@ src/core/            ledger_core: UI-independent static library (no wx)
   Budgets.h          multiple named budgets: list / create (blank, copy with scaling, from actual spending: average of
                      the last N months or the same months last year, whole units, chosen categories) / rename /
                      duplicate / delete / default; the active budget is remembered in the book
-  QifImport.h        multi-account QIF, transfers paired, splits, category creation
+  ImportLimits.h     the one set of limits every import path reads a file from outside through: size (64 MB),
+                     transactions (200,000) and records (250,000), a line or value (64 KB), splits on one
+                     transaction (1,000), CSV columns (256), OFX statements (100) and elements (3,000,000),
+                     securities (10,000), accounts and categories one QIF creates (5,000), name depth (10);
+                     amounts (100 billion), shares and prices read once: unreadable ("1E5") or too large values
+                     are skipped and said ("Skipped 2 transactions: the amount can't be read."), never 0.00
+  QifImport.h        multi-account QIF, transfers paired, splits, category creation; scanQifBook refuses or notes
+                     what the import would skip before anything is written (the review shows it)
   OfxImport.h        OFX 1.x/2.x parse -> plan (Match / New / Duplicate by FITID) -> apply; finds the account by the
                      remembered OFX id, the account number (full or last four) or "...1234" in its notes, only when
                      exactly one open account fits; refuses a card statement into an asset account; a payment already
@@ -25,13 +32,15 @@ src/core/            ledger_core: UI-independent static library (no wx)
                      of that transaction (category only; ticked by default only for Uncategorized; reconciled, closed,
                      split and investment transactions are shown as possible matches and never changed); the file's
                      account id is remembered on commit, and a different remembered id is replaced only when the user
-                     ticks "remember". Files are untrusted: size (64 MB), item count (200,000), amounts (100 billion)
-                     and FITIDs (255 printable bytes, else hashed) are bounded
+                     ticks "remember". Files are untrusted: read through ImportLimits.h; FITIDs (255 printable
+                     bytes, else hashed) are bounded
   InvImport.h        investment statements: OFX INVSTMTRS (bank lines, buys, sells, income, reinvestments, share
                      transfers, splits, SECLIST) and QIF !Type:Invst (Buy ... MiscExp and the X variants) -> plan
-                     (securities by remembered CUSIP or ticker, a name only in a QIF, or created; a CUSIP and ticker
-                     naming two securities is a conflict the user resolves; a file never renames a security or
-                     re-points a remembered CUSIP; duplicates by FITID or date + action + security + shares + amount;
+                     (securities by remembered CUSIP or ticker, a name only in a QIF, or created; a remembered CUSIP
+                     whose security's symbol is not the file's ticker is a conflict the user resolves; a CUSIP is
+                     remembered on its own only for a security the import creates or whose symbol is the file's
+                     ticker, else only when the user ticks it, and can be forgotten in the security editor; a file
+                     never renames a security or re-points a remembered CUSIP; duplicates by FITID or date + action + security + shares + amount;
                      transfers already entered matched) -> apply as Invest.h transactions in one DbTxn
   CsvImport.h        CSV / delimited bank exports: encoding, delimiter, quoting, junk lines, header, column roles,
                      date order, number and negative styles detected; parse with per-cell errors and a running

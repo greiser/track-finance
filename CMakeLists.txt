@@ -44,6 +44,7 @@ add_library(ledger_core STATIC
   src/core/Budget.cpp
   src/core/Budgets.cpp
   src/core/QifImport.cpp
+  src/core/ImportLimits.cpp
   src/core/OfxImport.cpp
   src/core/Reconcile.cpp
   src/core/Commands.cpp
@@ -160,6 +161,7 @@ add_executable(ledger_tests
   tests/test_safe_write.cpp
   tests/test_inv_import.cpp
   tests/test_import_security.cpp
+  tests/test_import_limits.cpp
 )
 target_link_libraries(ledger_tests PRIVATE ledger_core Catch2::Catch2WithMain)
 target_compile_definitions(ledger_tests PRIVATE TF_DATA_DIR="${CMAKE_SOURCE_DIR}/data" TF_TEST_DATA_DIR="${CMAKE_SOURCE_DIR}/tests/data")

@@ -109,21 +109,23 @@ std::string Date::us() const {
 std::optional<Date> Date::parse(std::string_view s) {
     std::vector<int> nums;
     std::vector<int> widths;
-    std::vector<char> seps;
+    bool apostrophe = false;  // Quicken's 2000s: 1/5'26
     size_t i = 0;
     while (i < s.size()) {
         char c = s[i];
         if (std::isdigit(static_cast<unsigned char>(c))) {
             int v = 0, w = 0;
             while (i < s.size() && std::isdigit(static_cast<unsigned char>(s[i]))) {
-                v = v * 10 + (s[i] - '0');
+                if (w < 9) v = v * 10 + (s[i] - '0');  // a longer run is no date part (and never overflows)
                 ++w;
                 ++i;
             }
+            if (w > 8) return std::nullopt;
+            if (nums.size() == 3) return std::nullopt;  // more numbers than a date has (a file can say anything)
             nums.push_back(v);
             widths.push_back(w);
         } else {
-            if (c != ' ') seps.push_back(c);
+            if (c == '\'') apostrophe = true;
             ++i;
         }
     }
@@ -135,8 +137,6 @@ std::optional<Date> Date::parse(std::string_view s) {
             y = nums[0]; m = nums[1]; d = nums[2];
         } else {  // US m/d/y
             m = nums[0]; d = nums[1]; y = nums[2];
-            bool apostrophe = false;
-            for (char c : seps) apostrophe |= (c == '\'');
             if (widths[2] <= 2) {
                 // Quicken: '  => 2000s; plain 2-digit: pivot at 70
                 if (apostrophe) y += 2000;

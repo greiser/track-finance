@@ -14,27 +14,6 @@
 
 namespace tf {
 
-std::string readImportFile(const std::string& path) {
-    std::ifstream f(path, std::ios::binary | std::ios::ate);
-    if (!f) throw std::runtime_error("Cannot open the file.");
-    auto size = static_cast<std::streamoff>(f.tellg());
-    if (size < 0) throw std::runtime_error("Cannot read the file.");
-    if (static_cast<uint64_t>(size) > kMaxImportBytes)
-        throw std::runtime_error("This file is " + std::to_string(static_cast<uint64_t>(size) >> 20) +
-                                 " MB. Bank, card and brokerage files are far smaller; files over " +
-                                 std::to_string(kMaxImportBytes >> 20) + " MB are not imported.");
-    std::string bytes(static_cast<size_t>(size), '\0');
-    f.seekg(0);
-    if (size > 0 && !f.read(bytes.data(), size)) throw std::runtime_error("Cannot read the file.");
-    return bytes;
-}
-
-void checkImportItemCount(size_t n) {
-    if (n > kMaxImportItems)
-        throw std::runtime_error("This file holds more than " + std::to_string(kMaxImportItems) +
-                                 " transactions, more than any statement or export. It is not imported.");
-}
-
 std::string normalizeFitid(const std::string& raw) {
     bool ok = raw.size() <= 255;
     for (unsigned char c : raw)
@@ -43,8 +22,6 @@ std::string normalizeFitid(const std::string& raw) {
 }
 
 namespace {
-
-bool importableAmount(Money m) { return m.cents >= -kMaxImportCents && m.cents <= kMaxImportCents; }
 
 std::string trim(const std::string& s) {
     size_t a = 0, b = s.size();
@@ -215,14 +192,16 @@ std::vector<OfxStatement> parseOfxText(const std::string& text) {
     std::vector<std::string> path;
     OfxTxn curTxn;
     bool inTxn = false;
-    std::optional<Money> curAmt;  // TRNAMT as read: nullopt when missing or not a number
+    checkImportElements(text);
+    ImportAmount curAmt;  // TRNAMT as read
     size_t total = 0;
-    int badAmounts = 0, hugeAmounts = 0;
+    ImportSkips skips;
     while (pos < text.size()) {
         size_t lt = text.find('<', pos);
         if (lt == std::string::npos) break;
         size_t gt = text.find('>', lt);
         if (gt == std::string::npos) break;
+        checkImportLine(gt - lt, 0);
         std::string tag = upper(trim(text.substr(lt + 1, gt - lt - 1)));
         pos = gt + 1;
         if (tag.empty() || tag[0] == '?' || tag[0] == '!') continue;
@@ -233,10 +212,11 @@ std::vector<OfxStatement> parseOfxText(const std::string& text) {
                 // amount can't be read ("1E5", "12.3.4") or is beyond any real statement: those are
                 // skipped and said, never imported as 0.00
                 checkImportItemCount(++total);
-                if (!curAmt) ++badAmounts;
-                else if (!importableAmount(*curAmt)) ++hugeAmounts;
-                else if (curTxn.posted.valid() || curTxn.user.valid()) {
-                    curTxn.amount = *curAmt;
+                if (curAmt.status == ImportValue::Missing) skips.add("the amount can't be read");
+                else if (!curAmt.ok()) skips.amount(curAmt.status);
+                else if (!curTxn.posted.valid() && !curTxn.user.valid()) skips.add("it has no date");
+                else {
+                    curTxn.amount = curAmt.value;
                     st->txns.push_back(curTxn);
                 }
                 inTxn = false;
@@ -247,18 +227,20 @@ std::vector<OfxStatement> parseOfxText(const std::string& text) {
             continue;
         }
         size_t next = text.find('<', pos);
+        checkImportLine((next == std::string::npos ? text.size() : next) - pos, 0);
         std::string value = trim(text.substr(pos, (next == std::string::npos ? text.size() : next) - pos));
         if (value.empty()) {
             // aggregate open (OFX nests a few levels; a file nesting deeper is not tracked further,
             // so finding a close tag never scans an unbounded path)
             if (path.size() < 64) path.push_back(tag);
             if (tag == "STMTRS" || tag == "CCSTMTRS") {
+                checkImportCount(out.size() + 1, kMaxImportStatements, "statements");
                 out.emplace_back();
                 st = &out.back();
                 st->creditCard = (tag == "CCSTMTRS");
             } else if (tag == "STMTTRN") {
                 curTxn = OfxTxn();
-                curAmt.reset();
+                curAmt = ImportAmount();
                 inTxn = true;
             }
             continue;
@@ -274,7 +256,7 @@ std::vector<OfxStatement> parseOfxText(const std::string& text) {
             if (tag == "TRNTYPE") curTxn.type = value;
             else if (tag == "DTPOSTED") curTxn.posted = ofxDate(value);
             else if (tag == "DTUSER") curTxn.user = ofxDate(value);
-            else if (tag == "TRNAMT") curAmt = Money::parse(value);
+            else if (tag == "TRNAMT") curAmt = importAmount(value);
             else if (tag == "FITID") curTxn.fitid = normalizeFitid(value);
             else if (tag == "CHECKNUM") curTxn.checkNum = value;
             else if (tag == "NAME") curTxn.name = value;
@@ -286,8 +268,9 @@ std::vector<OfxStatement> parseOfxText(const std::string& text) {
             else if (tag == "ACCTTYPE") st->acctType = value;
         } else if (parent == "LEDGERBAL") {
             if (tag == "BALAMT") {
-                st->ledgerBalance = Money::parse(value);
-                if (st->ledgerBalance && !importableAmount(*st->ledgerBalance)) st->ledgerBalance.reset();
+                auto bal = importAmount(value);
+                if (bal.ok()) st->ledgerBalance = bal.value;
+                else st->ledgerBalance.reset();
             }
             else if (tag == "DTASOF") st->ledgerBalanceDate = ofxDate(value);
         } else if (parent == "BANKTRANLIST") {
@@ -301,9 +284,7 @@ std::vector<OfxStatement> parseOfxText(const std::string& text) {
     if (out.empty()) throw std::runtime_error("OFX file contains no bank or credit card statement");
     for (auto& s : out)
         if (s.creditCard && s.acctType.empty()) s.acctType = "CREDITCARD";
-    auto plural = [](int n, const char* what) { return std::to_string(n) + " " + what + (n == 1 ? "" : "s"); };
-    if (badAmounts) out.front().notes.push_back("Skipped " + plural(badAmounts, "transaction") + ": the amount can't be read.");
-    if (hugeAmounts) out.front().notes.push_back("Skipped " + plural(hugeAmounts, "transaction") + ": the amount is too large.");
+    for (auto& n : skips.notes()) out.front().notes.push_back(n);
     return out;
 }
 

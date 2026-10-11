@@ -229,7 +229,11 @@ std::vector<Record> parseRecords(std::string_view text, char delim, char quote) 
     std::string field;
     bool inQuotes = false, quoted = false, afterQuote = false;
     int line = 1, start = 1;
+    size_t recordAt = 0;  // where the current record starts: a record (with its quoted line breaks) is one line's worth at most
+    // a file from outside: columns, record length and records are bounded (ImportLimits.h), checked
+    // before anything grows past them
     auto endField = [&] {
+        checkImportCount(cur.fields.size() + 1, kMaxImportColumns, "columns in one row");
         cur.fields.push_back(quoted ? field : trim(field));
         field.clear();
         quoted = afterQuote = false;
@@ -240,6 +244,7 @@ std::vector<Record> parseRecords(std::string_view text, char delim, char quote) 
         for (auto& f : cur.fields)
             if (!isBlank(f)) blank = false;
         if (!blank) {
+            checkImportRecordCount(out.size() + 1);
             cur.line = start;
             out.push_back(std::move(cur));
         }
@@ -248,6 +253,7 @@ std::vector<Record> parseRecords(std::string_view text, char delim, char quote) 
     const size_t n = text.size();
     for (size_t i = 0; i < n; ++i) {
         char c = text[i];
+        if (i - recordAt > kMaxImportLineBytes) checkImportLine(i - recordAt, static_cast<size_t>(start));
         if (inQuotes) {
             if (c == quote) {
                 if (i + 1 < n && text[i + 1] == quote) {
@@ -273,6 +279,7 @@ std::vector<Record> parseRecords(std::string_view text, char delim, char quote) 
             endRecord();
             ++line;
             start = line;
+            recordAt = i + 1;
         } else if (c == quote && !quoted && isBlank(field)) {
             inQuotes = true;
             quoted = true;
@@ -1366,7 +1373,7 @@ Parsed parse(std::string_view bytes, const Mapping& m) {
             row.errors.push_back({-1, "No amount column chosen"});
         }
         if (m.flipSign) row.amount = -row.amount;
-        if (row.amount.cents > kMaxImportCents || row.amount.cents < -kMaxImportCents) {
+        if (!importableCents(row.amount)) {
             row.errors.push_back({cAmt >= 0 ? cAmt : cDeb >= 0 ? cDeb : cCred, "Amount too large"});
             row.amount = Money();
         }
@@ -1380,7 +1387,7 @@ Parsed parse(std::string_view bytes, const Mapping& m) {
         if (cBal >= 0)
             if (std::string v = get(cBal); !v.empty()) {
                 row.balance = parseAmount(v, m.numbers);
-                if (row.balance && (row.balance->cents > kMaxImportCents || row.balance->cents < -kMaxImportCents)) row.balance.reset();
+                if (row.balance && !importableCents(*row.balance)) row.balance.reset();
             }
         p.rows.push_back(std::move(row));
     }

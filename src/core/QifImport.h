@@ -10,6 +10,7 @@
 // Account placement: Bank/Cash/Oth A -> "Assets:<name>", CCard/Oth L -> "Liabilities:<name>",
 // categories -> "Income:<cat>" / "Expenses:<cat>", opening balances -> "Equity:Opening Balances".
 #pragma once
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -31,6 +32,10 @@ namespace tf {
 // never end a record, start a header or hide a control character.
 std::string qifValue(const std::string& s);
 std::vector<std::string> qifLines(const std::string& text);  // split at LF; each line through qifValue
+// The importers' reader: the same lines as qifLines, streamed one at a time (a file of millions of
+// empty lines is never held as millions of strings), each through qifValue. Throws
+// std::runtime_error, before copying it, for a line longer than kMaxImportLineBytes.
+void qifEachLine(const std::string& text, const std::function<void(std::string& line, size_t lineNo)>& fn);
 
 struct QifImportOptions {
     std::string defaultAccountName = "Imported";  // used if records appear before any !Account
@@ -46,7 +51,23 @@ struct QifImportResult {
     std::vector<std::string> warnings;
 };
 
-// Imports into `ledger` inside a single DB transaction. Throws on I/O errors.
+// A whole-book QIF read without a book, for the review before importing: throws
+// std::runtime_error with a plain sentence for whatever importQifText refuses (a line over
+// kMaxImportLineBytes, more than kMaxImportRecords records or kMaxImportItems transactions, more
+// than kMaxImportAccounts account and category names), and says what it would skip: a transaction
+// whose date or amount can't be read ("1E5"), whose amount or a split's is over kMaxImportCents,
+// with more than kMaxImportSplits splits, or naming a category or account deeper than
+// kMaxImportDepth levels ("Skipped 2 transactions: the amount is too large.").
+struct QifBookScan {
+    size_t records = 0;       // of any kind
+    size_t transactions = 0;  // in register sections
+    std::vector<std::string> notes;
+};
+QifBookScan scanQifBook(const std::string& text);
+
+// Imports into `ledger` inside a single DB transaction. Throws on I/O errors and on what
+// scanQifBook refuses (checked before anything is written). Skipped transactions are said first in
+// `warnings`, as scanQifBook says them.
 QifImportResult importQifFile(Ledger& ledger, const std::string& path, const QifImportOptions& opt = {});
 QifImportResult importQifText(Ledger& ledger, const std::string& text, const QifImportOptions& opt = {});
 

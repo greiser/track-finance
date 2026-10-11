@@ -130,6 +130,7 @@ const std::unordered_set<std::string>& leafTags() {
 class XTree {
 public:
     explicit XTree(const std::string& text) {
+        checkImportElements(text);  // every element costs a node: counted before any is built
         nodes_.push_back(XNode{});  // root
         std::vector<int> stack{0};
         size_t pos = 0;
@@ -138,6 +139,7 @@ public:
             if (lt == std::string::npos) break;
             size_t gt = text.find('>', lt);
             if (gt == std::string::npos) break;
+            checkImportLine(gt - lt, 0);  // a tag, and below a value, are bounded like a line
             std::string tag = upper(trim(text.substr(lt + 1, gt - lt - 1)));
             pos = gt + 1;
             if (tag.empty() || tag[0] == '?' || tag[0] == '!') continue;
@@ -155,6 +157,7 @@ public:
             if (auto sp = tag.find_first_of(" \t\r\n"); sp != std::string::npos) tag = tag.substr(0, sp);  // attributes
             if (tag.empty()) continue;
             size_t next = text.find('<', pos);
+            checkImportLine((next == std::string::npos ? text.size() : next) - pos, 0);
             std::string value = trim(text.substr(pos, (next == std::string::npos ? text.size() : next) - pos));
             XNode n;
             n.tag = tag;
@@ -211,14 +214,24 @@ private:
     std::vector<XNode> nodes_;
 };
 
-std::optional<Money> money(const std::string& v) {
-    if (trim(v).empty()) return std::nullopt;
-    return Money::parse(v);
+const char* kTooLarge = "The statement's numbers for this item are too large to be real.";
+const char* kUnreadable = "The statement's numbers for this item can't be read.";
+
+// An item's amount, shares or price, through the import bounds (ImportLimits.h): nullopt when the
+// file gives none; a value that can't be read ("1E5") or is beyond any real statement is nullopt
+// too, and says so in *problem (the item then can't be imported as is, never as 0.00).
+template <class V>
+std::optional<decltype(V::value)> bounded(const V& v, std::string* problem) {
+    if (v.ok()) return v.value;
+    if (problem && problem->empty()) {
+        if (v.status == ImportValue::Unreadable) *problem = kUnreadable;
+        else if (v.status == ImportValue::TooLarge) *problem = kTooLarge;
+    }
+    return std::nullopt;
 }
-std::optional<int64_t> fixed4(const std::string& v) {
-    if (trim(v).empty()) return std::nullopt;
-    return parseQty(v);
-}
+std::optional<Money> money(const std::string& v, std::string* problem = nullptr) { return bounded(importAmount(v), problem); }
+std::optional<int64_t> fixed4(const std::string& v, std::string* problem = nullptr) { return bounded(importQty(v), problem); }
+std::optional<int64_t> price4(const std::string& v, std::string* problem = nullptr) { return bounded(importPrice(v), problem); }
 
 const char* skippedWhat(const std::string& tag) {
     if (tag == "CLOSUREOPT") return "option exercise";
@@ -268,14 +281,11 @@ int64_t absQ(std::optional<int64_t> v) { return v ? (*v < 0 ? -*v : *v) : 0; }
 // The largest numbers one statement item may carry (a file can say anything): a billion shares, ten
 // million a share, and kMaxImportCents of money. Beyond them the item is a problem for the review,
 // never arithmetic that overflows.
-constexpr int64_t kMaxImportQty = 1'000'000'000LL * kQtyScale;
-constexpr int64_t kMaxImportPrice = 10'000'000LL * kPriceScale;
-bool hugeMoney(Money m) { return m.cents > kMaxImportCents || m.cents < -kMaxImportCents; }
+bool hugeMoney(Money m) { return !importableCents(m); }
 bool sizesOk(const InvStmtItem& it) {
     return it.qty >= 0 && it.qty <= kMaxImportQty && it.price >= 0 && it.price <= kMaxImportPrice && !hugeMoney(it.commission) &&
            !hugeMoney(it.amount) && !hugeMoney(it.total) && it.splitNum <= kMaxImportQty && it.splitDen <= kMaxImportQty;
 }
-const char* kTooLarge = "The statement's numbers for this item are too large to be real.";
 const char* kNegativeBuy = "The statement shows a purchase of a negative number of shares.";
 const char* kNegativePrice = "The statement shows a negative price per share.";
 
@@ -315,6 +325,7 @@ OfxKinds ofxKinds(const std::string& text) {
 std::vector<InvStatement> parseOfxInvestments(const std::string& text) {
     XTree x(text);
     auto stmts = x.all("INVSTMTRS");
+    checkImportCount(stmts.size(), kMaxImportStatements, "statements");
     if (stmts.empty()) {
         auto k = ofxKinds(text);
         if (k.bank || k.creditCard)
@@ -324,6 +335,7 @@ std::vector<InvStatement> parseOfxInvestments(const std::string& text) {
 
     // the security list is shared by every statement of the file
     std::vector<InvSecurityInfo> secList;
+    std::unordered_set<std::string> secKeys;
     for (int si : x.all("SECINFO")) {
         InvSecurityInfo s;
         auto [uid, type] = secIdOf(x, si);
@@ -333,11 +345,11 @@ std::vector<InvStatement> parseOfxInvestments(const std::string& text) {
         s.name = trim(x.text(si, "SECNAME"));
         int parent = x.node(si).parent;
         s.type = ofxSecType(parent >= 0 ? x.node(parent).tag : "");
-        if (auto p = fixed4(x.text(si, "UNITPRICE")); p && *p > 0) s.price = *p;
+        if (auto p = price4(x.text(si, "UNITPRICE")); p && *p > 0) s.price = *p;
         if (invSecurityKey(s).empty()) continue;
-        bool dup = false;
-        for (auto& o : secList) dup |= invSecurityKey(o) == invSecurityKey(s);
-        if (!dup) secList.push_back(std::move(s));
+        if (!secKeys.insert(invSecurityKey(s)).second) continue;  // listed twice
+        checkImportCount(secKeys.size(), kMaxImportSecurities, "securities");
+        secList.push_back(std::move(s));
     }
 
     std::vector<InvStatement> out;
@@ -350,6 +362,7 @@ std::vector<InvStatement> parseOfxInvestments(const std::string& text) {
         st.acctId = trim(x.text(from, "ACCTID"));
         if (int bal = x.child(sn, "INVBAL"); bal >= 0) st.availCash = money(x.text(bal, "AVAILCASH"));
         st.securities = secList;
+        std::unordered_set<std::string> stKeys = secKeys;
         std::map<std::string, std::pair<int, Date>> skipped;  // tag -> count, first date
         std::vector<std::string> skippedOrder;
         int list = x.child(sn, "INVTRANLIST");
@@ -367,12 +380,13 @@ std::vector<InvStatement> parseOfxInvestments(const std::string& text) {
                 it.date = ofxDate(x.text(tran, "DTTRADE"));
                 if (!it.date.valid()) it.date = ofxDate(x.text(tran, "DTSETTLE"));
                 auto [key, keyType] = secIdOf(x, k);
-                auto units = fixed4(x.text(k, "UNITS"));
-                auto price = fixed4(x.text(k, "UNITPRICE"));
-                auto total = money(x.text(k, "TOTAL"));
-                Money fees;
+                std::string numProblem;  // a number that can't be read or is too large: wins over the rest
+                auto units = fixed4(x.text(k, "UNITS"), &numProblem);
+                auto price = price4(x.text(k, "UNITPRICE"), &numProblem);
+                auto total = money(x.text(k, "TOTAL"), &numProblem);
+                Money fees;  // at most four bounded amounts: no overflow
                 for (const char* f : {"COMMISSION", "FEES", "TAXES", "LOAD"})
-                    if (auto m = money(x.text(k, f))) fees += m->abs();
+                    if (auto m = money(x.text(k, f), &numProblem)) fees += m->abs();
                 bool known = true, usesSec = false;
                 bool buy = tag == "BUYSTOCK" || tag == "BUYMF" || tag == "BUYOTHER" || tag == "BUYDEBT";
                 bool sell = tag == "SELLSTOCK" || tag == "SELLMF" || tag == "SELLOTHER" || tag == "SELLDEBT";
@@ -424,7 +438,7 @@ std::vector<InvStatement> parseOfxInvestments(const std::string& text) {
                     if (!it.date.valid()) it.date = ofxDate(x.text(stt, "DTUSER"));
                     it.name = x.text(stt, "NAME");
                     it.memo = x.text(stt, "MEMO");
-                    Money amt = money(x.text(stt, "TRNAMT")).value_or(Money());
+                    Money amt = money(x.text(stt, "TRNAMT"), &numProblem).value_or(Money());
                     it.total = amt;
                     it.amount = amt.abs();
                     bool namedFee = upper(it.name + " " + it.memo).find("FEE") != std::string::npos;
@@ -446,21 +460,21 @@ std::vector<InvStatement> parseOfxInvestments(const std::string& text) {
                     it.action = goesOut ? InvAction::RemoveShares : InvAction::AddShares;
                     usesSec = true;
                     it.qty = absQ(units);
-                    auto avg = fixed4(x.text(k, "AVGCOSTBASIS"));
+                    auto avg = price4(x.text(k, "AVGCOSTBASIS"), &numProblem);
                     int64_t per = avg && *avg > 0 ? *avg : absQ(price);
                     it.price = per;
                     if (per > 0) it.amount = valueOf(it.qty, per);
                 } else if (tag == "SPLIT") {
                     it.action = InvAction::Split;
                     usesSec = true;
-                    auto num = fixed4(x.text(k, "NUMERATOR"));
-                    auto den = fixed4(x.text(k, "DENOMINATOR"));
+                    auto num = fixed4(x.text(k, "NUMERATOR"), &numProblem);
+                    auto den = fixed4(x.text(k, "DENOMINATOR"), &numProblem);
                     if (num && den && *num > 0 && *den > 0) {
                         it.splitNum = *num;
                         it.splitDen = *den;
                     } else {
-                        auto o = fixed4(x.text(k, "OLDUNITS"));
-                        auto n = fixed4(x.text(k, "NEWUNITS"));
+                        auto o = fixed4(x.text(k, "OLDUNITS"), &numProblem);
+                        auto n = fixed4(x.text(k, "NEWUNITS"), &numProblem);
                         if (o && n && *o > 0 && *n > 0) {
                             it.splitNum = *n;
                             it.splitDen = *o;
@@ -473,6 +487,7 @@ std::vector<InvStatement> parseOfxInvestments(const std::string& text) {
                 } catch (const std::overflow_error&) {
                     it.problem = kTooLarge;  // shares x price beyond any amount
                 }
+                if (!numProblem.empty()) it.problem = numProblem;
                 if (known && it.problem.empty() && !sizesOk(it)) it.problem = kTooLarge;
                 if (!known) {
                     auto& s = skipped[tag];
@@ -490,7 +505,8 @@ std::vector<InvStatement> parseOfxInvestments(const std::string& text) {
                     it.secKey = key;
                     // an item naming a security the SECLIST does not describe: known by its id only
                     // (never matched to a book security by a guess; the review asks for a symbol)
-                    if (!key.empty() && !st.security(key)) {
+                    if (!key.empty() && stKeys.insert(key).second) {
+                        checkImportCount(stKeys.size(), kMaxImportSecurities, "securities");
                         InvSecurityInfo s;
                         s.uniqueId = key;
                         s.uniqueIdType = keyType;
@@ -566,12 +582,12 @@ std::string qifAccountName(const std::string& l) {
 
 bool qifIsInvestment(const std::string& text) {
     bool inv = false, other = false;
-    for (auto& line : qifLines(text)) {
-        if (line.empty() || line[0] != '!') continue;
+    qifEachLine(text, [&](std::string& line, size_t) {
+        if (line.empty() || line[0] != '!') return;
         std::string sec = qifSection(line);
         if (sec == "invst") inv = true;
         else if (sec == "bank" || sec == "cash" || sec == "ccard" || sec == "otha" || sec == "othl" || sec == "oth") other = true;
-    }
+    });
     return inv && !other;
 }
 
@@ -581,8 +597,10 @@ InvStatement parseQifInvestments(const std::string& text) {
     QifRec cur;
     std::vector<QifRec> accounts, secs, txns;
     bool any = false;
+    size_t records = 0;
     auto flush = [&] {
         if (any) {
+            checkImportRecordCount(++records);
             if (section == "account") accounts.push_back(cur);
             else if (section == "security") secs.push_back(cur);
             else if (section == "invst") txns.push_back(cur);
@@ -590,47 +608,55 @@ InvStatement parseQifInvestments(const std::string& text) {
         cur = QifRec();
         any = false;
     };
-    for (auto& line : qifLines(text)) {
-        if (trim(line).empty()) continue;
+    qifEachLine(text, [&](std::string& line, size_t) {
+        if (trim(line).empty()) return;
         if (line[0] == '!') {
             flush();
             if (std::string s = qifSection(line); !s.empty()) section = s;
-            continue;
+            return;
         }
         if (line[0] == '^') {
             flush();
-            continue;
+            return;
         }
         char code = static_cast<char>(std::toupper(static_cast<unsigned char>(line[0])));
         std::string value = trim(line.substr(1));
         // split lines (S/E/$) repeat in a record: keep the first of each
-        if (cur.f.count(code) && (code == '$' || code == 'L' || code == 'M' || code == 'P')) continue;
+        if (cur.f.count(code) && (code == '$' || code == 'L' || code == 'M' || code == 'P')) return;
         cur.f[code] = value;
         any = true;
-    }
+    });
     flush();
     for (auto& a : accounts)
         if (st.acctId.empty() && iequals(trim(a.get('T')), "Invst")) st.acctId = trim(a.get('N'));
     if (st.acctId.empty() && !accounts.empty()) st.acctId = trim(accounts.front().get('N'));
 
+    // the securities by key, name and ticker (lower case): each item finds its own in constant time
+    std::unordered_set<std::string> keys;
+    std::unordered_map<std::string, std::string> byName, byTicker;
+    auto add = [&](const InvSecurityInfo& s) {
+        if (!keys.insert(invSecurityKey(s)).second) return;
+        checkImportCount(keys.size(), kMaxImportSecurities, "securities");
+        st.securities.push_back(s);
+        byName.emplace(lower(s.name), invSecurityKey(s));
+        if (!s.ticker.empty()) byTicker.emplace(lower(s.ticker), invSecurityKey(s));
+    };
     for (auto& r : secs) {
         InvSecurityInfo s;
         s.name = trim(r.get('N'));
         s.ticker = upper(trim(r.get('S')));
         s.type = qifSecType(r.get('T'));
         if (invSecurityKey(s).empty()) continue;
-        if (!st.security(invSecurityKey(s))) st.securities.push_back(s);
+        add(s);
     }
     auto resolve = [&](const std::string& y) -> std::string {
         std::string v = trim(y);
         if (v.empty()) return {};
-        for (auto& s : st.securities)
-            if (iequals(s.name, v)) return invSecurityKey(s);
-        for (auto& s : st.securities)
-            if (!s.ticker.empty() && iequals(s.ticker, v)) return invSecurityKey(s);
+        if (auto it = byName.find(lower(v)); it != byName.end()) return it->second;
+        if (auto it = byTicker.find(lower(v)); it != byTicker.end()) return it->second;
         InvSecurityInfo s;
         s.name = v;
-        st.securities.push_back(s);
+        add(s);
         return invSecurityKey(s);
     };
 
@@ -648,11 +674,12 @@ InvStatement parseQifInvestments(const std::string& text) {
         for (char c : d)
             if (c != ' ') dd += c;
         auto date = Date::parse(dd);
-        auto amtT = money(r.has('T') ? r.get('T') : r.get('U'));
-        auto amtX = money(r.get('$'));
-        auto q = fixed4(r.get('Q'));
-        auto p = fixed4(r.get('I'));
-        auto o = money(r.get('O'));
+        std::string numProblem;  // a number that can't be read or is too large: wins over the rest
+        auto amtT = money(r.has('T') ? r.get('T') : r.get('U'), &numProblem);
+        auto amtX = money(r.get('$'), &numProblem);
+        auto q = fixed4(r.get('Q'), &numProblem);
+        auto p = price4(r.get('I'), &numProblem);
+        auto o = money(r.get('O'), &numProblem);
 
         InvStmtItem base;
         base.date = date.value_or(Date());
@@ -759,6 +786,7 @@ InvStatement parseQifInvestments(const std::string& text) {
         } catch (const std::overflow_error&) {
             it.problem = kTooLarge;  // shares x price beyond any amount
         }
+        if (!numProblem.empty()) it.problem = numProblem;
         if (ok && it.problem.empty() && (!sizesOk(it) || (amtX && hugeMoney(*amtX)) || (amtT && hugeMoney(*amtT)))) it.problem = kTooLarge;
         if (!ok) {
             std::string key = raw.empty() ? "(no action)" : raw;
@@ -791,6 +819,7 @@ InvStatement parseQifInvestments(const std::string& text) {
             made = {it};
         }
         for (auto& m : made) {
+            if (!numProblem.empty()) m.problem = numProblem;  // the transfer half of an X variant too
             if (m.problem.empty() && !sizesOk(m)) m.problem = kTooLarge;
             Money amt = (m.action == InvAction::Buy || m.action == InvAction::Sell) ? m.total : m.amount;
             std::string k = std::to_string(m.date.ymd) + "|" + std::to_string(static_cast<int>(m.action)) + "|" + m.rawType + "|" +

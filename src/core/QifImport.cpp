@@ -3,9 +3,12 @@
 #include <algorithm>
 #include <cstdio>
 #include <fstream>
+#include <functional>
 #include <map>
+#include <set>
 #include <sstream>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace tf {
 
@@ -26,12 +29,13 @@ std::string lower(std::string s) {
 struct QifSplit {
     std::string category;
     std::string memo;
-    std::optional<Money> amount;
+    std::string amount;  // the $ line as written (read through importAmount)
 };
 
 struct QifRecord {
     std::map<char, std::string> f;  // last value per field code (non-split fields)
-    std::vector<QifSplit> splits;
+    std::vector<QifSplit> splits;   // at most kMaxImportSplits
+    bool tooManySplits = false;     // more split lines than that: the record is skipped
     bool has(char c) const { return f.count(c) != 0; }
     std::string get(char c) const {
         auto it = f.find(c);
@@ -156,74 +160,220 @@ std::vector<std::string> qifLines(const std::string& text) {
     return out;
 }
 
+void qifEachLine(const std::string& text, const std::function<void(std::string& line, size_t lineNo)>& fn) {
+    size_t i = 0, no = 0;
+    const size_t n = text.size();
+    std::string line;
+    while (i < n) {
+        size_t e = text.find_first_of("\r\n", i);
+        if (e == std::string::npos) e = n;
+        ++no;
+        checkImportLine(e - i, no);  // before anything is copied
+        line = qifValue(text.substr(i, e - i));
+        fn(line, no);
+        if (e < n && text[e] == '\r' && e + 1 < n && text[e + 1] == '\n') ++e;
+        i = e + 1;
+    }
+}
+
 namespace {
+
+enum class Mode { None, AccountList, Account, Category, Txn, Skip };
+
+bool registerType(const std::string& lowerType) {
+    return lowerType == "bank" || lowerType == "cash" || lowerType == "ccard" || lowerType == "oth a" || lowerType == "oth l";
+}
+
+// The section a header line starts. autoSwitch: inside !Option:AutoSwitch an !Account starts the
+// account list. txnType: the register type of a transaction section ("Bank", ...).
+Mode headerMode(const std::string& line, bool& autoSwitch, std::string& txnType) {
+    auto l = lower(line);
+    if (l.rfind("!option:autoswitch", 0) == 0) { autoSwitch = true; return Mode::AccountList; }
+    if (l.rfind("!clear:autoswitch", 0) == 0) { autoSwitch = false; return Mode::None; }
+    if (l.rfind("!account", 0) == 0) return autoSwitch ? Mode::AccountList : Mode::Account;
+    if (l.rfind("!type:cat", 0) == 0) return Mode::Category;
+    if (l.rfind("!type:", 0) == 0) {
+        if (!registerType(lower(line.substr(6)))) return Mode::Skip;
+        txnType = line.substr(6);
+        return Mode::Txn;
+    }
+    return Mode::Skip;
+}
+
+// Streams a QIF's records: onHeader(line) for each "!" line, onRecord(record) for each record (at
+// "^", at the next header, at the end). Refuses (std::runtime_error) a line longer than
+// kMaxImportLineBytes and more than kMaxImportRecords records; split lines past kMaxImportSplits are
+// not kept (the record says so: tooManySplits).
+template <class OnHeader, class OnRecord>
+void readQifRecords(const std::string& text, OnHeader onHeader, OnRecord onRecord) {
+    QifRecord rec;
+    bool inRecord = false;
+    size_t records = 0;
+    auto flush = [&] {
+        if (inRecord && (!rec.f.empty() || !rec.splits.empty() || rec.tooManySplits)) {
+            checkImportRecordCount(++records);
+            onRecord(rec);
+        }
+        rec = QifRecord();
+        inRecord = false;
+    };
+    qifEachLine(text, [&](std::string& raw, size_t) {
+        std::string line = trim(raw);
+        if (line.empty()) return;
+        if (line[0] == '!') {
+            flush();
+            onHeader(line);
+            return;
+        }
+        if (line[0] == '^') {
+            flush();
+            return;
+        }
+        inRecord = true;
+        char code = line[0];
+        std::string val = line.substr(1);
+        if (code == 'S') {
+            if (rec.splits.size() >= kMaxImportSplits) rec.tooManySplits = true;
+            else rec.splits.push_back(QifSplit{val, "", ""});
+        } else if (code == 'E') {
+            if (!rec.splits.empty() && !rec.tooManySplits) rec.splits.back().memo = val;
+        } else if (code == '$') {
+            if (!rec.splits.empty() && !rec.tooManySplits) rec.splits.back().amount = val;
+        } else {
+            rec.f[code] = val;
+        }
+    });
+    flush();
+}
+
+size_t nameDepth(const std::string& s) { return 1 + static_cast<size_t>(std::count(s.begin(), s.end(), ':')); }
+
+// "Food:Groceries/Class" -> "Food:Groceries"; "[Checking]/Class" -> "[Checking]"
+std::string withoutClass(const std::string& s) {
+    std::string t = trim(s);
+    if (auto slash = t.find('/'); slash != std::string::npos && (t.empty() || t.front() != '[' || t.find(']') < slash))
+        t = trim(t.substr(0, slash));
+    return t;
+}
+
+std::string bareName(const std::string& s) {  // a category, or the account of "[Account]"
+    std::string t = withoutClass(s);
+    if (t.size() >= 2 && t.front() == '[' && t.back() == ']') t = trim(t.substr(1, t.size() - 2));
+    return t;
+}
+
+// Why a transaction record is skipped ("" when it can be imported); else its date and its amount on
+// the account (T, else U, else the splits' sum). Every number goes through the import bounds: a value
+// that can't be read ("1E5") or is too large is never taken as 0.00.
+std::string txnProblem(const QifRecord& r, Date& date, Money& total) {
+    if (r.tooManySplits) return "it has more than " + std::to_string(kMaxImportSplits) + " splits";
+    auto d = Date::parse(r.get('D'));
+    if (!d) return "the date can't be read";
+    date = *d;
+    ImportAmount t = importAmount(r.has('T') ? r.get('T') : r.has('U') ? r.get('U') : std::string());
+    if (t.status == ImportValue::Unreadable) return "the amount can't be read";
+    if (t.status == ImportValue::TooLarge) return "the amount is too large";
+    Money sum;  // at most kMaxImportSplits x kMaxImportCents: far inside Money's range
+    for (auto& sp : r.splits) {
+        ImportAmount a = importAmount(sp.amount);
+        if (a.status == ImportValue::Unreadable) return "a split's amount can't be read";
+        if (a.status == ImportValue::TooLarge) return "a split's amount is too large";
+        if (a.ok()) sum += a.value;
+    }
+    if (!importableCents(sum)) return "the amount is too large";
+    total = t.ok() ? t.value : sum;
+    auto tooDeep = [](const std::string& s) { return nameDepth(bareName(s)) > kMaxImportDepth; };
+    bool deep = tooDeep(r.get('L'));
+    for (auto& sp : r.splits) deep = deep || tooDeep(sp.category);
+    if (deep) return "a category or account name has more than " + std::to_string(kMaxImportDepth) + " levels";
+    return {};
+}
+
+// What one pass over a whole-book QIF learns without a book (scanQifBook), and the refusals both
+// passes share.
+class Scanner {
+public:
+    QifBookScan run(const std::string& text) {
+        readQifRecords(
+            text, [&](const std::string& line) { mode = headerMode(line, autoSwitch, txnType); },
+            [&](const QifRecord& r) { record(r); });
+        out.notes = skips.notes();
+        return out;
+    }
+
+private:
+    void name(const std::string& n) {
+        std::string k = lower(trim(n));
+        if (k.empty()) return;
+        names.insert(std::hash<std::string>{}(k));
+        checkImportCount(names.size(), kMaxImportAccounts, "accounts and categories");
+    }
+    void record(const QifRecord& r) {
+        ++out.records;
+        switch (mode) {
+            case Mode::AccountList:
+            case Mode::Account:
+                name(r.get('N'));
+                accountBad = nameDepth(trim(r.get('N'))) > kMaxImportDepth;
+                break;
+            case Mode::Category:
+                name(r.get('N'));
+                break;
+            case Mode::Txn: {
+                checkImportItemCount(++out.transactions);
+                if (accountBad) {
+                    skips.add("its account's name has more than " + std::to_string(kMaxImportDepth) + " levels");
+                    break;
+                }
+                Date d;
+                Money t;
+                if (auto why = txnProblem(r, d, t); !why.empty()) {
+                    skips.add(why);
+                    break;
+                }
+                name(bareName(r.get('L')));
+                for (auto& sp : r.splits) name(bareName(sp.category));
+                break;
+            }
+            default:
+                break;
+        }
+    }
+    QifBookScan out;
+    ImportSkips skips;
+    Mode mode = Mode::None;
+    bool autoSwitch = false, accountBad = false;
+    std::string txnType;
+    std::unordered_set<size_t> names;
+};
 
 class Importer {
 public:
     Importer(Ledger& l, const QifImportOptions& o) : L(l), opt(o) {}
 
     QifImportResult run(const std::string& text) {
+        // refusals first, before anything is written: lines, records, transactions, splits, names
+        Scanner().run(text);
         DbTxn tx(L.db());
-        QifRecord rec;
-        bool inRecord = false;
-        for (std::string line : qifLines(text)) {
-            line = trim(line);
-            if (line.empty()) continue;
-            if (line[0] == '!') {
-                if (inRecord) flush(rec);
-                rec = QifRecord();
-                inRecord = false;
-                header(line);
-                continue;
-            }
-            if (line[0] == '^') {
-                flush(rec);
-                rec = QifRecord();
-                inRecord = false;
-                continue;
-            }
-            inRecord = true;
-            char code = line[0];
-            std::string val = line.substr(1);
-            if (code == 'S') {
-                rec.splits.push_back(QifSplit{val, "", std::nullopt});
-            } else if (code == 'E' && !rec.splits.empty()) {
-                rec.splits.back().memo = val;
-            } else if (code == '$' && !rec.splits.empty()) {
-                rec.splits.back().amount = Money::parse(val);
-            } else {
-                rec.f[code] = val;
-            }
-        }
-        if (inRecord) flush(rec);
+        readQifRecords(
+            text, [&](const std::string& line) { header(line); }, [&](const QifRecord& r) { flush(r); });
+        auto notes = skips.notes();
+        res.warnings.insert(res.warnings.begin(), notes.begin(), notes.end());
         tx.commit();
         L.touch();
         return res;
     }
 
 private:
-    enum class Mode { None, AccountList, Account, Category, Txn, Skip };
-
     void header(const std::string& line) {
-        auto l = lower(line);
-        if (l.rfind("!option:autoswitch", 0) == 0) { autoSwitch = true; mode = Mode::AccountList; return; }
-        if (l.rfind("!clear:autoswitch", 0) == 0) { autoSwitch = false; mode = Mode::None; return; }
-        if (l.rfind("!account", 0) == 0) { mode = autoSwitch ? Mode::AccountList : Mode::Account; return; }
-        if (l.rfind("!type:cat", 0) == 0) { mode = Mode::Category; return; }
-        if (l.rfind("!type:", 0) == 0) {
-            std::string t = line.substr(6);
-            auto lt = lower(t);
-            if (lt == "bank" || lt == "cash" || lt == "ccard" || lt == "oth a" || lt == "oth l") {
-                mode = Mode::Txn;
-                curType = t;
-                if (current == kNoId) current = accountFor(opt.defaultAccountName, t);
-            } else {
-                mode = Mode::Skip;
-                res.warnings.push_back("skipped unsupported section " + line);
-            }
-            return;
+        std::string type;
+        mode = headerMode(line, autoSwitch, type);
+        if (mode == Mode::Txn) {
+            curType = type;
+            if (current == kNoId && !currentBad) current = accountFor(opt.defaultAccountName, type);
+        } else if (mode == Mode::Skip && lower(line).rfind("!type:", 0) == 0) {
+            if (skippedSections.insert(lower(line)).second) res.warnings.push_back("skipped unsupported section " + line);
         }
-        mode = Mode::Skip;
     }
 
     Id accountFor(const std::string& name, const std::string& qifType) {
@@ -233,18 +383,28 @@ private:
         std::string full = std::string(Ledger::rootName(info.type)) + ":" + name;
         bool existed = L.findAccount(full) != nullptr;
         Id id = L.ensureAccount(full, info.type, info.kind);
+        if (!existed) created();
         if (!existed) ++res.accountsCreated;
         qifAccounts[key] = id;
         return id;
     }
 
+    // every account or category the file creates is an account in the book
+    void created() { checkImportCount(++createdCount, kMaxImportAccounts, "accounts and categories"); }
+
     void flush(const QifRecord& r) {
-        if (r.f.empty() && r.splits.empty()) return;
         switch (mode) {
             case Mode::AccountList:
             case Mode::Account: {
                 auto name = r.get('N');
                 if (name.empty()) return;
+                if (nameDepth(trim(name)) > kMaxImportDepth) {
+                    // its records are skipped (Scanner says so), never filed into the account before
+                    current = kNoId;
+                    currentBad = true;
+                    return;
+                }
+                currentBad = false;
                 Id id = accountFor(name, r.has('T') ? r.get('T') : opt.defaultAccountType);
                 if (r.has('D')) {
                     if (auto a = L.account(id); a && a->description.empty()) {
@@ -280,7 +440,9 @@ private:
         // Already a full path?
         auto root = cat.substr(0, cat.find(':'));
         if (auto t = accountTypeFromName(root); t && cat.find(':') != std::string::npos) {
+            bool existed = L.findAccount(cat) != nullptr;
             Id id = L.ensureAccount(cat, *t);
+            if (!existed) created();
             catCache[key] = id;
             return id;
         }
@@ -290,7 +452,10 @@ private:
         std::string full = std::string(income ? "Income:" : "Expenses:") + cat;
         bool existed = L.findAccount(full) != nullptr;
         Id id = L.ensureAccount(full, income ? AccountType::Income : AccountType::Expense);
-        if (!existed) ++res.categoriesCreated;
+        if (!existed) {
+            created();
+            ++res.categoriesCreated;
+        }
         catCache[key] = id;
         return id;
     }
@@ -318,20 +483,18 @@ private:
 
     void txn(const QifRecord& r) {
         ++res.recordsRead;
-        auto date = Date::parse(r.get('D'));
-        if (!date) {
-            res.warnings.push_back("bad date '" + r.get('D') + "' skipped");
+        if (current == kNoId) {
+            skips.add("its account's name has more than " + std::to_string(kMaxImportDepth) + " levels");
             return;
         }
-        std::optional<Money> total = r.has('T') ? Money::parse(r.get('T')) : (r.has('U') ? Money::parse(r.get('U')) : std::nullopt);
-        if (!total) {
-            Money s;
-            for (auto& sp : r.splits) s += sp.amount.value_or(Money());
-            total = s;
+        Date date;
+        Money amt;  // amount on this account
+        if (auto why = txnProblem(r, date, amt); !why.empty()) {
+            skips.add(why);
+            return;
         }
         // Liability/asset registers both use "amount on this account" sign in QIF:
         // positive = money into the account (deposit / card payment), which is a debit for both.
-        Money amt = *total;
         ClearState cs = clearFrom(r.get('C'));
         Id acct = current;
         std::string lcat = r.get('L');
@@ -341,7 +504,7 @@ private:
         if (r.splits.empty() && isTransfer(lcat, xname)) {
             Id other = (isSelf(xname, acct)) ? kNoId : accountFor(xname, "Bank");
             if (other != kNoId) {
-                auto key = pendKey(other, acct, *date, -amt);
+                auto key = pendKey(other, acct, date, -amt);
                 auto it = pending.find(key);
                 if (it != pending.end() && !it->second.empty()) {
                     PendingTransfer p = it->second.back();
@@ -354,7 +517,7 @@ private:
         }
 
         Transaction t;
-        t.date = *date;
+        t.date = date;
         t.num = r.get('N');
         t.payee = r.get('P');
         t.memo = r.get('M');
@@ -382,7 +545,8 @@ private:
             Money sum;
             for (auto& qs : r.splits) {
                 Split s;
-                Money a = qs.amount.value_or(Money());
+                ImportAmount ia = importAmount(qs.amount);  // checked by txnProblem: Ok or Missing
+                Money a = ia.ok() ? ia.value : Money();
                 sum += a;
                 s.amount = -a;
                 s.memo = qs.memo;
@@ -404,7 +568,7 @@ private:
                 s.accountId = L.ensureAccount("Expenses:Imbalance", AccountType::Expense);
                 s.memo = "QIF split total mismatch";
                 t.splits.push_back(s);
-                res.warnings.push_back("split total mismatch on " + date->iso() + " " + t.payee);
+                res.warnings.push_back("split total mismatch on " + date.iso() + " " + t.payee);
             }
         }
         L.addTransaction(t);
@@ -412,7 +576,7 @@ private:
         for (auto& [idx, other] : transferSplits) {
             // The mirror record (in `other`) will carry amount = -(split amount on acct side)...
             // i.e. amountOnFrom == amount flowing on acct for that leg == -t.splits[idx].amount.
-            pending[pendKey(acct, other, *date, -t.splits[idx].amount)].push_back({t.id, t.splits[idx].id});
+            pending[pendKey(acct, other, date, -t.splits[idx].amount)].push_back({t.id, t.splits[idx].id});
         }
     }
 
@@ -432,10 +596,14 @@ private:
     Ledger& L;
     QifImportOptions opt;
     QifImportResult res;
+    ImportSkips skips;
     Mode mode = Mode::None;
     bool autoSwitch = false;
     Id current = kNoId;
+    bool currentBad = false;  // the current !Account's name can't be used: its records are skipped
+    size_t createdCount = 0;
     std::string curType;
+    std::set<std::string> skippedSections;
     std::unordered_map<std::string, Id> qifAccounts;
     std::unordered_map<std::string, bool> catIsIncome;
     std::unordered_map<std::string, Id> catCache;
@@ -443,6 +611,8 @@ private:
 };
 
 }  // namespace
+
+QifBookScan scanQifBook(const std::string& text) { return Scanner().run(text); }
 
 QifImportResult importQifText(Ledger& ledger, const std::string& text, const QifImportOptions& opt) {
     Importer imp(ledger, opt);
@@ -460,31 +630,38 @@ namespace tf {
 std::optional<OfxStatement> qifAsStatement(const std::string& text) {
     OfxStatement st;
     std::string type;
-    bool inTxn = false, any = false;
-    int huge = 0;
+    bool inTxn = false, any = false, book = false;
+    ImportSkips skips;
     QifRecord rec;
+    bool hasSplits = false;  // split lines: a whole book's record (never kept: no allocation per line)
+    size_t records = 0;
     std::map<std::string, int> seen;
     auto flush = [&]() -> bool {
-        if (!inTxn || (rec.f.empty() && rec.splits.empty())) return true;
-        if (!rec.splits.empty()) return false;  // split records keep their lines in a whole-book import
+        if (!inTxn || (rec.f.empty() && !hasSplits)) return true;
+        if (hasSplits) return false;  // split records keep their lines in a whole-book import
+        checkImportRecordCount(++records);
         auto date = Date::parse(rec.get('D'));
-        auto amt = Money::parse(rec.has('T') ? rec.get('T') : rec.get('U'));
-        if (!date || !date->plausible() || !amt) return true;
-        if (amt->cents > kMaxImportCents || amt->cents < -kMaxImportCents) {  // beyond any real statement
-            ++huge;
+        ImportAmount amt = importAmount(rec.has('T') ? rec.get('T') : rec.get('U'));
+        if (!date || !date->plausible()) {
+            skips.add("the date can't be read");
+            return true;
+        }
+        if (!amt.ok()) {
+            if (amt.status == ImportValue::Missing) skips.add("it has no amount");
+            else skips.amount(amt.status);
             return true;
         }
         checkImportItemCount(st.txns.size() + 1);
         OfxTxn t;
         t.posted = *date;
-        t.amount = *amt;
+        t.amount = amt.value;
         t.checkNum = rec.get('N');
         t.name = rec.get('P');
         t.memo = rec.get('M');
         std::string l = trim(rec.get('L'));
         if (!l.empty() && l.front() != '[') t.category = l.substr(0, l.find('/'));
         // a stable id from what the record says (the 2nd identical record of a day is another item)
-        std::string key = date->iso() + "|" + std::to_string(amt->cents) + "|" + t.name + "|" + t.checkNum;
+        std::string key = date->iso() + "|" + std::to_string(amt.value.cents) + "|" + t.name + "|" + t.checkNum;
         int n = ++seen[key];
         uint64_t h = 1469598103934665603ULL;
         for (char c : key + "|" + std::to_string(n)) h = (h ^ static_cast<unsigned char>(c)) * 1099511628211ULL;
@@ -495,32 +672,35 @@ std::optional<OfxStatement> qifAsStatement(const std::string& text) {
         any = true;
         return true;
     };
-    for (std::string line : qifLines(text)) {
-        line = trim(line);
-        if (line.empty()) continue;
+    qifEachLine(text, [&](std::string& raw, size_t) {
+        if (book) return;
+        std::string line = trim(raw);
+        if (line.empty()) return;
         if (line[0] == '!') {
-            if (!flush()) return std::nullopt;
+            if (!flush()) { book = true; return; }
             rec = QifRecord();
+            hasSplits = false;
             auto l = lower(line);
-            if (l.rfind("!type:", 0) != 0 || l.rfind("!type:cat", 0) == 0) return std::nullopt;  // accounts, lists: a book
+            if (l.rfind("!type:", 0) != 0 || l.rfind("!type:cat", 0) == 0) { book = true; return; }  // accounts, lists: a book
             std::string t = l.substr(6);
-            if (t != "bank" && t != "cash" && t != "ccard" && t != "oth a" && t != "oth l") return std::nullopt;
-            if (!type.empty() && type != t) return std::nullopt;  // two registers: a book
+            if (!registerType(t)) { book = true; return; }
+            if (!type.empty() && type != t) { book = true; return; }  // two registers: a book
             type = t;
             inTxn = true;
-            continue;
+            return;
         }
         if (line[0] == '^') {
-            if (!flush()) return std::nullopt;
+            if (!flush()) { book = true; return; }
             rec = QifRecord();
-            continue;
+            hasSplits = false;
+            return;
         }
-        if (!inTxn) return std::nullopt;
-        if (line[0] == 'S' || line[0] == 'E' || line[0] == '$') rec.splits.push_back({});
+        if (!inTxn) { book = true; return; }
+        if (line[0] == 'S' || line[0] == 'E' || line[0] == '$') hasSplits = true;
         else rec.f[line[0]] = line.substr(1);
-    }
-    if (!flush() || !any) return std::nullopt;
-    if (huge) st.notes.push_back("Skipped " + std::to_string(huge) + " transaction" + (huge == 1 ? "" : "s") + ": the amount is too large.");
+    });
+    if (book || !flush() || !any) return std::nullopt;
+    st.notes = skips.notes();
     st.creditCard = type == "ccard";
     st.acctType = st.creditCard ? "CREDITCARD" : type == "oth l" ? "CREDITLINE" : "CHECKING";
     st.start = st.end = st.txns.front().posted;

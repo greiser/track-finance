@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <chrono>
+#include <stdexcept>
 
 #include "AccountOps.h"
 #include "OfxImport.h"
@@ -127,7 +128,7 @@ TEST_CASE("OFX: impossible dates are not dates; a transaction without one is ski
 
 TEST_CASE("OFX: long values full of entities and deep nesting stay linear") {
     std::string amp;
-    for (int i = 0; i < 400000; ++i) amp += "&amp;";
+    for (int i = 0; i < 13000; ++i) amp += "&amp;";  // 65,000 bytes: just within kMaxImportLineBytes
     std::string ofx = "<OFX><BANKMSGSRSV1><STMTTRNRS><STMTRS><BANKTRANLIST><STMTTRN><TRNAMT>-1.00<DTPOSTED>20260105<FITID>a<NAME>" + amp +
                       "</STMTTRN></BANKTRANLIST></STMTRS></STMTTRNRS></BANKMSGSRSV1>";
     for (int i = 0; i < 200000; ++i) ofx += "<A>";
@@ -137,8 +138,13 @@ TEST_CASE("OFX: long values full of entities and deep nesting stay linear") {
     auto st = parseOfxText(ofx).at(0);
     double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     REQUIRE(st.txns.size() == 1);
-    CHECK(st.txns[0].name == std::string(400000, '&'));
+    CHECK(st.txns[0].name == std::string(13000, '&'));
     CHECK(secs < 5.0);
+    // a value longer than any statement holds (2 MB of entities) refuses the file, quickly
+    for (int i = 0; i < 387000; ++i) amp += "&amp;";
+    std::string huge = "<OFX><BANKMSGSRSV1><STMTTRNRS><STMTRS><BANKTRANLIST><STMTTRN><TRNAMT>-1.00<DTPOSTED>20260105<FITID>a<NAME>" + amp +
+                       "</STMTTRN></BANKTRANLIST></STMTRS></STMTTRNRS></BANKMSGSRSV1></OFX>";
+    CHECK_THROWS_AS(parseOfxText(huge), std::runtime_error);
 }
 
 // ---------------------------------------------------------------- credit cards
