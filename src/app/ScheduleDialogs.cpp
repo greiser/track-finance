@@ -1335,7 +1335,10 @@ public:
             Recompute();
             e.Skip();
         });
-        liab_->onChange = [this](int) { Recompute(); };
+        liab_->onChange = [this](int) { PrefillApr(); Recompute(); };
+        // the loan account's APR (from its details) fills the rate until the user types one
+        rate_->Bind(wxEVT_TEXT, [this](wxCommandEvent& e) { rateFromAccount_ = false; e.Skip(); });
+        if (!existing) PrefillApr();
         initialFocus = existing ? principal_ : name_;
         Recompute();
     }
@@ -1355,6 +1358,18 @@ private:
         bool opening = true;
         tf::ScheduleMode mode = tf::ScheduleMode::Remind;
     };
+
+    void PrefillApr() {
+        int sel = liab_->Selection();
+        if (sel < 0 || sel >= static_cast<int>(liabIds_.size())) return;
+        auto* a = ctx_.ledger->account(liabIds_[sel]);
+        if (!a || !a->aprMilli) return;
+        if (!rate_->GetValue().Strip(wxString::both).empty() && !rateFromAccount_) return;
+        std::string t = tf::formatApr(*a->aprMilli);
+        t.pop_back();  // the field is followed by "% APR"
+        rate_->ChangeValue(theme::u8(t));
+        rateFromAccount_ = true;
+    }
 
     void RefreshLiab() {
         int sel = liab_->Selection();
@@ -1516,6 +1531,7 @@ private:
     std::vector<wxString> fromNames_, liabNames_;
     wxTextCtrl *name_, *payee_, *principal_, *rate_, *term_, *payment_, *first_, *interest_, *escrow_, *escrowCat_;
     PickerBox *from_, *liab_;
+    bool rateFromAccount_ = false;
     wxCheckBox* openNote_;
     ChoiceChips* mode_;
     wxStaticText *hero_, *facts_, *error_;

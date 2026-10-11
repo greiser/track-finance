@@ -28,6 +28,11 @@ void DeleteAccount(wxWindow* parent, AppContext& ctx, tf::Id id);
 void AppendAccountItems(wxMenu& m, AppContext& ctx, tf::Id id, int base);
 bool HandleAccountItem(int choice, wxWindow* parent, AppContext& ctx, tf::Id id, int base);
 
+// Lines describing an account's number (masked) and credit for tooltips, e.g.
+//   "••3391" / "Owes 1,678.00 of an 8,000.00 limit" / "Available 6,322.00   ▰▰▱▱▱▱▱▱▱▱ 21% used" /
+//   "APR 24.99%: about 34.94 interest a month (estimate)". Empty when the account has none of them.
+wxString DetailsTooltip(const tf::Account& a, tf::Money rawBalance);
+
 // Screenshot states (--shot account_new / account_edit / account_close): shows the dialog
 // modelessly, filled in, over the dimmed app. Returns it (owned by the frame) or nullptr.
 wxWindow* ShowForShot(wxWindow* frame, AppContext& ctx, const std::string& which);

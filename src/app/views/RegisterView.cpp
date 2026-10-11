@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <set>
 
+#include "AccountOps.h"
 #include "Attach.h"
 #include "Attachments.h"
 #include "ScheduleDialogs.h"
@@ -110,6 +111,9 @@ struct RegisterSummaryData {
     std::vector<tf::Money> series;  // end-of-day balance, oldest first
     tf::Date seriesStart;
     int lowIndex = -1;
+    bool credit = false;            // a card / line of credit / loan with a limit or an APR
+    tf::CreditStatus cs;
+    tf::Date aprDate;
 };
 
 class RegisterSummary : public wxWindow {
@@ -161,7 +165,8 @@ private:
                                                 : wxString::Format("%d uncleared", d_.unclearedCount) + dot +
                                                       theme::moneySigned(d_.unclearedAmt),
                          c.text});
-        stats.push_back({"Reconciled", theme::money(d_.reconciled),
+        // a credit account shows its credit (limit, available, utilization, APR) in place of this
+        if (!d_.credit) stats.push_back({"Reconciled", theme::money(d_.reconciled),
                          d_.reconciledThrough.valid() ? "Through " + theme::date(d_.reconciledThrough) : wxString("Never reconciled"),
                          c.text});
         tf::Money net = d_.monthIn - d_.monthOut;
@@ -187,8 +192,78 @@ private:
 
         // Balance sparkline, right aligned.
         int statsRight = sx + static_cast<int>(stats.size()) * statW;
+        if (d_.credit) {
+            // credit in place of the balance sparkline: limit, available, utilization bar, APR
+            DrawCredit(dc, statsRight + 20, sz.x - kMargin);
+            return;
+        }
         int sw = std::min(330, sz.x - kMargin - statsRight - 8);
         if (sw >= 180 && d_.series.size() >= 2) DrawSpark(dc, wxRect(sz.x - kMargin - sw, 16, sw, 76), statsRight);
+    }
+
+    void DrawCredit(wxDC& dc, int left, int right) {
+        auto& c = colors();
+        const auto& cs = d_.cs;
+        const bool apr = cs.hasApr;
+        const bool lim = cs.hasLimit;
+        int cols = (lim ? 2 : 0) + (apr ? 1 : 0);
+        if (cols == 0 || right - left < 160) return;
+        int colW = std::min(220, (right - left) / cols);
+        int x = right - cols * colW + 20;
+        auto column = [&](const wxString& label, const wxString& value, const wxColour& valueCol, const wxString& caption) {
+            dc.SetPen(wxPen(c.border));
+            dc.DrawLine(x - 20, 22, x - 20, 86);
+            dc.SetFont(theme::font(Font::Small));
+            dc.SetTextForeground(c.textMuted);
+            dc.DrawText(label, x, 22);
+            dc.SetFont(statFont());
+            dc.SetTextForeground(valueCol);
+            dc.DrawText(value, x, 41);
+            dc.SetFont(theme::font(Font::Small));
+            dc.SetTextForeground(c.textMuted);
+            theme::drawTextEllipsized(dc, caption, x, 68, colW - 28);
+            x += colW;
+        };
+        wxColour levelCol = cs.level == tf::CreditStatus::Level::High ? c.negative
+                            : cs.level == tf::CreditStatus::Level::Warn ? c.warning
+                                                                         : c.positive;
+        if (lim) {
+            wxString owed = cs.owed.cents >= 0 ? "Owes " + theme::money(cs.owed) : "Credit " + theme::money(-cs.owed);
+            column("Available credit", cs.overLimit ? wxString("0.00") : theme::money(cs.available), cs.overLimit ? c.negative : c.text,
+                   owed + " of " + theme::money(cs.limit));
+            // utilization: the value, then a bar under it in the caption row
+            wxString pct = theme::u8(tf::formatUtilization(cs.utilizationBp));
+            int bx = x;
+            dc.SetPen(wxPen(c.border));
+            dc.DrawLine(bx - 20, 22, bx - 20, 86);
+            dc.SetFont(theme::font(Font::Small));
+            dc.SetTextForeground(c.textMuted);
+            dc.DrawText("Utilization", bx, 22);
+            dc.SetFont(statFont());
+            dc.SetTextForeground(cs.level == tf::CreditStatus::Level::Ok ? c.text : levelCol);
+            dc.DrawText(pct, bx, 41);
+            int pw = dc.GetTextExtent(pct).x;
+            dc.SetFont(theme::font(Font::Small));
+            dc.SetTextForeground(cs.overLimit ? c.negative : c.textMuted);
+            wxString note = cs.overLimit ? wxString("Over the limit") : cs.level == tf::CreditStatus::Level::Ok ? wxString("Under 30%")
+                                                                                                            : wxString("Above 30%");
+            dc.DrawText(note, bx + pw + 8, 41 + dc.GetTextExtent("0").y / 2 + 1);
+            int barW = colW - 40;
+            wxRect track(bx, 72, barW, 8);
+            theme::fillRoundRect(dc, track, 4, c.surfaceAlt, c.border);
+            int fill = static_cast<int>(static_cast<int64_t>(barW) * std::min(cs.utilizationBp, 10000) / 10000);
+            if (cs.utilizationBp > 0) theme::fillRoundRect(dc, wxRect(bx, 72, std::max(fill, 8), 8), 4, levelCol);
+            // the 30% guide
+            dc.SetPen(wxPen(c.textFaint));
+            int gx = bx + barW * 30 / 100;
+            dc.DrawLine(gx, 69, gx, 83);
+            x += colW;
+        }
+        if (apr) {
+            wxString cap = cs.monthlyInterest.cents > 0 ? "Est. interest " + theme::money(cs.monthlyInterest) + "/month"
+                                                         : wxString("No interest on this balance");
+            column(d_.aprDate.valid() ? "APR since " + theme::date(d_.aprDate) : wxString("APR"), theme::u8(tf::formatApr(cs.aprMilli)), c.text, cap);
+        }
     }
 
     void DrawSpark(wxDC& dc, const wxRect& r, int dividerX) {
@@ -1874,7 +1949,11 @@ void RegisterView::UpdateSummary(const std::vector<tf::RegisterRow>& rowsAsc) {
         default: d.kind = theme::u8(tf::accountTypeName(a->type)); break;
     }
     if (a->hidden) d.kind += L" · Closed (read-only)";
+    if (!a->number.empty()) d.kind += L" · " + theme::u8(tf::maskAccountNumber(a->number));
     d.balance = ctx_.ledger->balance(account_);
+    d.cs = tf::creditStatus(*a, ctx_.ledger->balance(account_, std::nullopt, false));
+    d.credit = d.cs.hasLimit || d.cs.hasApr;
+    d.aprDate = a->aprDate;
     d.cleared = ctx_.ledger->reconciledBalance(account_, true);
     d.reconciled = ctx_.ledger->reconciledBalance(account_);
     d.unclearedAmt = d.balance - d.cleared;

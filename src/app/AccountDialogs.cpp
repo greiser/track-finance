@@ -350,6 +350,92 @@ public:
         balCol->Add(balErr_, 0, wxLEFT | wxTOP, 2);
         grid->Add(balCol, 1, wxEXPAND);
 
+        // Account number (balance-sheet accounts). Masked (••3391) until the eye or a click in the
+        // field reveals it; what imports use to recognise the account.
+        numLabel_ = label("Account n&umber");
+        {
+            auto* row = new wxBoxSizer(wxHORIZONTAL);
+            numberValue_ = acct ? theme::u8(acct->number) : wxString();
+            number_ = B->AddText({}, 0, "Optional");
+            number_->SetMinSize(wxSize(240, -1));
+            number_->SetMaxLength(64);
+            row->Add(number_, 0, wxALL, FormPanel::kFieldPad);
+            eye_ = new IconButton(B, kEyeGlyph, "Show the account number");
+            row->Add(eye_, 0, wxALIGN_CENTER_VERTICAL);
+            numNote_ = B->AddNote("Imports use it to find this account. Shown as " + wxString(L"\x2022\x2022") + "1234 everywhere else.",
+                                  c.textMuted);
+            row->Add(numNote_, 1, wxALIGN_CENTER_VERTICAL | wxLEFT, 10);
+            auto* col = new wxBoxSizer(wxVERTICAL);
+            col->Add(row, 0, wxEXPAND);
+            numErr_ = B->AddNote({}, c.negative);
+            numErr_->Hide();
+            col->Add(numErr_, 0, wxLEFT | wxTOP, 2);
+            grid->Add(col, 1, wxEXPAND);
+            SetNumberShown(numberValue_.empty());
+            eye_->onClick = [this] { SetNumberShown(!numberShown_); if (numberShown_) { number_->SetFocus(); number_->SetInsertionPointEnd(); } };
+            number_->Bind(wxEVT_LEFT_DOWN, [this](wxMouseEvent& e) {
+                if (!numberShown_) {
+                    SetNumberShown(true);
+                    CallAfter([this] { number_->SetFocus(); number_->SetInsertionPointEnd(); });
+                    return;
+                }
+                e.Skip();
+            });
+            number_->Bind(wxEVT_TEXT, [this](wxCommandEvent&) {
+                if (numberShown_) numberValue_ = number_->GetValue();
+                Revalidate();
+            });
+        }
+
+        // APR (liabilities) with the date it took effect (optional)
+        aprLabel_ = label("APR (&interest)");
+        {
+            auto* row = new wxBoxSizer(wxHORIZONTAL);
+            apr_ = B->AddText(acct && acct->aprMilli ? AprText(*acct->aprMilli) : wxString(), wxTE_RIGHT, "e.g. 24.99");
+            apr_->SetMinSize(wxSize(110, -1));
+            row->Add(apr_, 0, wxALL, FormPanel::kFieldPad);
+            aprPct_ = B->AddLabel("%", true);
+            row->Add(aprPct_, 0, wxALIGN_CENTER_VERTICAL | wxLEFT | wxRIGHT, 4);
+            row->AddSpacer(10);
+            aprSince_ = B->AddLabel("since", true);
+            row->Add(aprSince_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
+            aprDate_ = B->AddText(acct && acct->aprDate.valid() ? theme::date(acct->aprDate) : wxString(), 0, "mm/dd/yyyy (optional)");
+            aprDate_->SetMinSize(wxSize(150, -1));
+            DateField::Attach(aprDate_, ctx_);
+            row->Add(aprDate_, 0, wxALL, FormPanel::kFieldPad);
+            row->AddStretchSpacer(1);
+            auto* col = new wxBoxSizer(wxVERTICAL);
+            col->Add(row, 0, wxEXPAND);
+            aprErr_ = B->AddNote({}, c.negative);
+            aprErr_->Hide();
+            col->Add(aprErr_, 0, wxLEFT | wxTOP, 2);
+            grid->Add(col, 1, wxEXPAND);
+            apr_->Bind(wxEVT_TEXT, [this](wxCommandEvent&) { Revalidate(); });
+            aprDate_->Bind(wxEVT_TEXT, [this](wxCommandEvent&) { Revalidate(); });
+        }
+
+        // Credit limit (cards and lines of credit)
+        limitLabel_ = label("Credit &limit");
+        {
+            auto* row = new wxBoxSizer(wxHORIZONTAL);
+            limit_ = B->AddText(acct && acct->creditLimit ? theme::money(*acct->creditLimit) : wxString(), wxTE_RIGHT, "e.g. 8,000.00");
+            limit_->SetMinSize(wxSize(150, -1));
+            row->Add(limit_, 0, wxALL, FormPanel::kFieldPad);
+            limitNote_ = B->AddNote({}, c.textMuted);
+            row->Add(limitNote_, 1, wxALIGN_CENTER_VERTICAL | wxLEFT, 10);
+            auto* col = new wxBoxSizer(wxVERTICAL);
+            col->Add(row, 0, wxEXPAND);
+            limitErr_ = B->AddNote({}, c.negative);
+            limitErr_->Hide();
+            col->Add(limitErr_, 0, wxLEFT | wxTOP, 2);
+            grid->Add(col, 1, wxEXPAND);
+            limit_->Bind(wxEVT_TEXT, [this](wxCommandEvent&) { Revalidate(); });
+            limit_->Bind(wxEVT_KILL_FOCUS, [this](wxFocusEvent& e) {
+                if (auto m = tf::Money::parse(theme::s8(limit_->GetValue())); m && !limit_->GetValue().empty()) limit_->ChangeValue(theme::money(*m));
+                e.Skip();
+            });
+        }
+
         // Budget
         budgetLabel_ = label("Budget");
         auto* budCol = new wxBoxSizer(wxVERTICAL);
@@ -492,6 +578,15 @@ private:
         budgetLabel_->Show(info.hasBalance);
         onBudget_->Show(info.hasBalance);
         budgetNote_->Show(info.hasBalance);
+        const tf::AccountKind kind = EffectiveKind();
+        for (wxWindow* w : std::initializer_list<wxWindow*>{numLabel_, number_, eye_, numNote_}) w->Show(info.hasBalance);
+        if (!info.hasBalance) numErr_->Hide();
+        const bool showApr = tf::accountHasApr(info.type, kind);
+        for (wxWindow* w : std::initializer_list<wxWindow*>{aprLabel_, apr_, aprPct_, aprSince_, aprDate_}) w->Show(showApr);
+        if (!showApr) aprErr_->Hide();
+        const bool showLimit = tf::accountHasCreditLimit(info.type, kind);
+        for (wxWindow* w : std::initializer_list<wxWindow*>{limitLabel_, limit_, limitNote_}) w->Show(showLimit);
+        if (!showLimit) limitErr_->Hide();
 
         wxString ex = theme::u8(info.explain);
         if (info.preset == tf::AccountPreset::Expense) ex += " Choose a parent to group it, e.g. Food " + kSep + " Groceries.";
@@ -511,6 +606,78 @@ private:
         int s = parent_->Selection();
         return s >= 0 && s < static_cast<int>(parentIds_.size()) ? parentIds_[s] : tf::kNoId;
     }
+
+    // The kind the account gets: an edited account keeps its stored kind while its tile is unchanged.
+    tf::AccountKind EffectiveKind() const {
+        const auto& info = tf::presetInfo(types_->Value());
+        if (id_)
+            if (auto* a = ctx_.ledger->account(id_); a && tf::presetFor(*a) == info.preset) return a->kind;
+        return info.kind;
+    }
+
+    static wxString AprText(int milli) {
+        std::string s = tf::formatApr(milli);
+        s.pop_back();  // the field has its own "%"
+        return theme::u8(s);
+    }
+
+    void SetNumberShown(bool shown) {
+        numberShown_ = shown;
+        if (shown) {
+            number_->SetEditable(true);
+            number_->ChangeValue(numberValue_);
+        } else {
+            number_->ChangeValue(theme::u8(tf::maskAccountNumber(tf::normalizeAccountNumber(theme::s8(numberValue_)))));
+            number_->SetEditable(false);
+        }
+        eye_->SetGlyph(shown ? kHideGlyph : kEyeGlyph, shown ? "Hide the account number" : "Show the account number");
+    }
+
+    // The APR / limit fields as typed: nullopt when blank. False (with the reason) when not valid.
+    bool ReadApr(std::optional<int>& apr, tf::Date& since, wxString& why) const {
+        apr.reset();
+        since = tf::Date();
+        wxString a = apr_->GetValue().Strip(wxString::both);
+        wxString d = aprDate_->GetValue().Strip(wxString::both);
+        if (!a.empty()) {
+            std::string w;
+            apr = tf::parseApr(theme::s8(a), &w);
+            if (!apr) { why = theme::u8(w); return false; }
+        }
+        if (!d.empty()) {
+            since = parseDate(d);
+            if (!since.valid()) { why = "Enter the date the APR took effect as mm/dd/yyyy, or leave it blank."; return false; }
+            if (!apr) { why = "Enter the APR that took effect on that date."; return false; }
+        }
+        return true;
+    }
+    bool ReadLimit(std::optional<tf::Money>& limit, wxString& why) const {
+        limit.reset();
+        wxString t = limit_->GetValue().Strip(wxString::both);
+        if (t.empty()) return true;
+        auto m = tf::Money::parse(theme::s8(t));
+        if (!m) { why = "Enter the credit limit like 8,000.00."; return false; }
+        if (m->isNegative()) { why = "The credit limit can't be negative."; return false; }
+        limit = *m;
+        return true;
+    }
+    // What the shown fields hold (a hidden field is "not set").
+    void ReadDetails(const tf::PresetInfo& info, std::string& number, std::optional<int>& apr, tf::Date& since,
+                     std::optional<tf::Money>& limit) const {
+        wxString why;
+        number = theme::s8(numberValue_);
+        apr.reset();
+        since = tf::Date();
+        limit.reset();
+        const tf::AccountKind kind = EffectiveKind();
+        if (tf::accountHasApr(info.type, kind)) ReadApr(apr, since, why);
+        if (tf::accountHasCreditLimit(info.type, kind)) ReadLimit(limit, why);
+    }
+
+public:
+    wxTextCtrl* AprCtrl() { return apr_; }
+
+private:
 
     // Live validation. Returns true when the form can be submitted.
     bool Revalidate(bool showAll = false) {
@@ -545,6 +712,39 @@ private:
         Body()->SetError(amount_, !balWhy.empty() && balWhy.StartsWith("Enter an amount"));
         Body()->SetError(date_, !balWhy.empty() && balWhy.StartsWith("Enter the date"));
 
+        // account number, APR, credit limit
+        const tf::AccountKind kind = EffectiveKind();
+        wxString numWhy = info.hasBalance ? theme::u8(tf::validateAccountNumber(theme::s8(numberValue_))) : wxString();
+        if (!numWhy.empty()) ok = false;
+        numErr_->SetLabel(numWhy);
+        numErr_->Show(!numWhy.empty());
+        Body()->SetError(number_, !numWhy.empty());
+        wxString aprWhy;
+        std::optional<int> apr;
+        tf::Date since;
+        if (tf::accountHasApr(info.type, kind) && !ReadApr(apr, since, aprWhy)) ok = false;
+        aprErr_->SetLabel(aprWhy);
+        aprErr_->Show(!aprWhy.empty());
+        Body()->SetError(apr_, !aprWhy.empty() && !aprWhy.Contains("date"));
+        Body()->SetError(aprDate_, !aprWhy.empty() && aprWhy.Contains("date"));
+        wxString limWhy;
+        std::optional<tf::Money> lim;
+        if (tf::accountHasCreditLimit(info.type, kind)) {
+            if (!ReadLimit(lim, limWhy)) ok = false;
+            wxString note = wxString(L"Available credit = limit \x2212 amount owed.");
+            if (lim && id_) {
+                tf::Account a = *L.account(id_);
+                a.creditLimit = lim;
+                auto cs = tf::creditStatus(a, L.balance(id_, std::nullopt, false));
+                note = "Owes " + theme::money(cs.owed) + " now: " + theme::money(cs.available) + " available, " +
+                       theme::u8(tf::formatUtilization(cs.utilizationBp)) + " used.";
+            }
+            limitNote_->SetLabel(note);
+        }
+        limitErr_->SetLabel(limWhy);
+        limitErr_->Show(!limWhy.empty());
+        Body()->SetError(limit_, !limWhy.empty());
+
         // what will happen, in words
         wxString s;
         wxString nmw = name_->GetValue().Strip(wxString::both);
@@ -578,6 +778,9 @@ private:
         if (!Revalidate(true)) {
             if (nameErr_->IsShown()) { name_->SetFocus(); name_->SelectAll(); }
             else if (balErr_->IsShown()) (Body()->FindFocus() == date_ ? date_ : amount_)->SetFocus();
+            else if (numErr_->IsShown()) { SetNumberShown(true); number_->SetFocus(); }
+            else if (aprErr_->IsShown()) (aprErr_->GetLabel().Contains("date") ? aprDate_ : apr_)->SetFocus();
+            else if (limitErr_->IsShown()) limit_->SetFocus();
             if (IsShown()) Refit();
             return;
         }
@@ -593,6 +796,7 @@ private:
             if (info.hasBalance) {
                 if (auto m = tf::Money::parse(theme::s8(amount_->GetValue()))) s.openingBalance = *m;
                 s.openingDate = parseDate(date_->GetValue());
+                ReadDetails(info, s.number, s.aprMilli, s.aprDate, s.creditLimit);
             }
             tf::Id made = tf::kNoId;
             if (!runOp(this, ctx_, "New Account", [s, &made](tf::Ledger& l) { made = tf::createAccount(l, s); }, &err)) {
@@ -610,11 +814,14 @@ private:
             e.kind = (tf::presetFor(*ctx_.ledger->account(id_)) == info.preset) ? e.kind : info.kind;
             e.onBudget = onBudget_->GetValue();
             if (notes_) e.description = theme::s8(notes_->GetValue());
+            if (info.hasBalance) ReadDetails(info, e.number, e.aprMilli, e.aprDate, e.creditLimit);
             std::string label = "Edit Account";
             tf::AccountEdit before = tf::currentEdit(*ctx_.ledger, id_);
             before.name = oldName;
             if (e.name != oldName && e.parentId == before.parentId && e.type == before.type && e.kind == before.kind &&
-                e.onBudget == before.onBudget && e.description == before.description)
+                e.onBudget == before.onBudget && e.description == before.description &&
+                tf::normalizeAccountNumber(e.number) == before.number && e.aprMilli == before.aprMilli && e.aprDate == before.aprDate &&
+                e.creditLimit == before.creditLimit)
                 label = "Rename Account";
             tf::Id id = id_;
             if (!runOp(this, ctx_, label, [id, e](tf::Ledger& l) { tf::editAccount(l, id, e); }, &err)) {
@@ -657,6 +864,25 @@ private:
     wxTextCtrl* notes_ = nullptr;
     wxStaticText* summary_ = nullptr;
     FlatButton* primary_ = nullptr;
+    // account number (masked until revealed), APR, credit limit
+    static constexpr wchar_t kEyeGlyph = 0xE7B3, kHideGlyph = 0xED1A;
+    wxStaticText* numLabel_ = nullptr;
+    wxTextCtrl* number_ = nullptr;
+    IconButton* eye_ = nullptr;
+    wxStaticText* numNote_ = nullptr;
+    wxStaticText* numErr_ = nullptr;
+    wxString numberValue_;
+    bool numberShown_ = true;
+    wxStaticText* aprLabel_ = nullptr;
+    wxTextCtrl* apr_ = nullptr;
+    wxStaticText* aprPct_ = nullptr;
+    wxStaticText* aprSince_ = nullptr;
+    wxTextCtrl* aprDate_ = nullptr;
+    wxStaticText* aprErr_ = nullptr;
+    wxStaticText* limitLabel_ = nullptr;
+    wxTextCtrl* limit_ = nullptr;
+    wxStaticText* limitNote_ = nullptr;
+    wxStaticText* limitErr_ = nullptr;
 };
 
 // ---------------------------------------------------------------- close / delete
@@ -957,6 +1183,30 @@ void DeleteAccount(wxWindow* parent, AppContext& ctx, tf::Id id) {
     dlg.RunModal();
 }
 
+wxString DetailsTooltip(const tf::Account& a, tf::Money rawBalance) {
+    wxString t;
+    auto line = [&](const wxString& s) { t += (t.empty() ? wxString() : wxString("\n")) + s; };
+    if (!a.number.empty()) line("Account " + theme::u8(tf::maskAccountNumber(a.number)));
+    auto cs = tf::creditStatus(a, rawBalance);
+    if (cs.hasLimit) {
+        line((cs.owed.cents >= 0 ? "Owes " + theme::money(cs.owed) : "Credit balance " + theme::money(-cs.owed)) + " of a " +
+             theme::money(cs.limit) + " limit");
+        int filled = std::clamp((cs.utilizationBp + 500) / 1000, 0, 10);
+        wxString bar;
+        for (int i = 0; i < 10; ++i) bar += wxString(i < filled ? L"\x25B0" : L"\x25B1");
+        wxString used = theme::u8(tf::formatUtilization(cs.utilizationBp)) + " used";
+        if (cs.overLimit) used = "over the limit by " + theme::money(-cs.available);
+        line((cs.overLimit ? wxString("Available 0.00") : "Available " + theme::money(cs.available)) + "   " + bar + " " + used);
+    }
+    if (cs.hasApr) {
+        wxString apr = "APR " + theme::u8(tf::formatApr(cs.aprMilli));
+        if (a.aprDate.valid()) apr += " since " + theme::date(a.aprDate);
+        if (cs.monthlyInterest.cents > 0) apr += ": about " + theme::money(cs.monthlyInterest) + " interest a month (estimate)";
+        line(apr);
+    }
+    return t;
+}
+
 void AppendAccountItems(wxMenu& m, AppContext& ctx, tf::Id id, int base) {
     auto* a = ctx.ledger->account(id);
     bool group = a && !ctx.ledger->children(id).empty();
@@ -997,6 +1247,17 @@ wxWindow* ShowForShot(wxWindow* frame, AppContext& ctx, const std::string& which
         d->Body()->forcedFocus = d->DateCtrl();
         d->DateCtrl()->SetFocus();
         d->DateCtrl()->SetInsertionPointEnd();
+        return d;
+    }
+    if (which == "account_edit_credit") {
+        // the fixture's card: number masked, APR 24.99% and an 8,000.00 limit, the APR field focused
+        const tf::Account* card = L.findAccount("Liabilities:Credit Card");
+        if (!card) return nullptr;
+        auto* d = new AccountFormDialog(frame, ctx, card->id, tf::kNoId);
+        d->ShowStatic();
+        d->Body()->forcedFocus = d->AprCtrl();
+        d->AprCtrl()->SetFocus();
+        d->AprCtrl()->SetInsertionPointEnd();
         return d;
     }
     const tf::Account* sav = L.findAccount("Assets:Savings");

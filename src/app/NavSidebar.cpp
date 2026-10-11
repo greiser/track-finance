@@ -29,6 +29,8 @@ NavSidebar::NavSidebar(wxWindow* parent, AppContext& ctx)
         if (h != hover_) {
             hover_ = h;
             SetCursor(h >= 0 ? wxCursor(wxCURSOR_HAND) : wxNullCursor);
+            if (h >= 0 && h < static_cast<int>(items_.size()) && !items_[h].tip.empty()) SetToolTip(items_[h].tip);
+            else UnsetToolTip();
             Refresh();
         }
     });
@@ -208,6 +210,8 @@ void NavSidebar::Reload() {
             for (auto* ch : ctx_.ledger->children(a.id))
                 if (tf::isSecurityAccount(*ch)) it.balance += bal[ch->id];
         total += it.balance;
+        it.tip = acctui::DetailsTooltip(a, bal[a.id]);
+        if (!it.tip.empty()) it.tip = theme::u8(a.name) + "\n" + it.tip;
         items_.push_back(it);
     }
     if (shownAccounts == 0) items_.push_back({Item::Note, "No accounts yet"});

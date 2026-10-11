@@ -76,9 +76,17 @@ public:
     IconButton(wxWindow* parent, wchar_t glyph, const wxString& accessibleName);
     std::function<void()> onClick;
     bool AcceptsFocusFromKeyboard() const override { return false; }
+    // A toggle (show / hide): new glyph and name.
+    void SetGlyph(wchar_t glyph, const wxString& accessibleName) {
+        glyph_ = glyph;
+        name_ = accessibleName;
+        SetToolTip(accessibleName);
+        Refresh();
+    }
 
 private:
     wchar_t glyph_;
+    wxString name_;
     bool hover_ = false;
 };
 

@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "AccountDialogs.h"
+#include "AccountOps.h"
 #include "BalanceSheet.h"
 #include "Widgets.h"
 
@@ -94,6 +95,9 @@ struct AccountRow {
     tf::Date lastReconciled;
     bool computed = false;  // derived row (equity earnings), not a stored account
     bool closed = false;    // hidden (closed) account: listed dimmed so it can be reopened
+    wxString credit;        // card / line of credit with a limit: "6,322.00 available of 8,000.00 (21% used)"
+    int creditLevel = 0;    // tf::CreditStatus::Level
+    wxString details;       // tooltip: masked number, credit, APR
     bool hasChildren() const { return childCount > 0; }
     bool openable() const {
         // an investment account opens as its holdings even though its holdings are sub-accounts
@@ -478,6 +482,17 @@ public:
             r.name = theme::u8(a.name);
             r.desc = theme::u8(a.description);
             r.path = theme::u8(a.fullName);
+            if (isBalanceSheet(a.type) && kids[a.id] == 0) {
+                tf::Money raw = tf::Money(tot[a.id]);
+                r.details = acctui::DetailsTooltip(a, raw);
+                auto cs = tf::creditStatus(a, raw);
+                if (cs.hasLimit) {
+                    r.credit = cs.overLimit ? "Over the limit by " + theme::money(-cs.available) + " (" + theme::money(cs.limit) + " limit)"
+                                            : theme::money(cs.available) + " available of " + theme::money(cs.limit) + " (" +
+                                                  theme::u8(tf::formatUtilization(cs.utilizationBp)) + " used)";
+                    r.creditLevel = static_cast<int>(cs.level);
+                }
+            }
             r.type = a.type;
             r.kind = a.kind;
             // balance-sheet accounts: balance as of today; income/expense: fiscal year to date
@@ -853,6 +868,7 @@ private:
         auto& r = *visible_[hover_];
         wxString t = r.path;
         if (!r.desc.empty()) t += "\n" + r.desc;
+        if (!r.details.empty()) t += "\n" + r.details;
         if (r.lastReconciled.valid()) t += "\nLast reconciled " + theme::date(r.lastReconciled);
         if (r.openable()) t += "\nDouble-click to open the register";
         SetToolTip(t);
@@ -1144,6 +1160,13 @@ private:
             extra = r.desc;
         if (root && !isBalanceSheet(r.type))
             extra += wxString(L"  \x00B7  ") + wxString::Format("%d to date", summary_.year);
+        if (!r.credit.empty() && !root && after < cols.nameR - 24) {
+            // available credit first, coloured by how much of the limit is used
+            dc.SetTextForeground(r.creditLevel == 2 ? c.negative : r.creditLevel == 1 ? c.warning : c.textMuted);
+            theme::drawTextEllipsized(dc, r.credit, after, sy, cols.nameR - after);
+            after += dc.GetTextExtent(r.credit).x + 12;
+            if (!extra.empty()) extra = wxString(L"\x00B7  ") + extra;
+        }
         if (!extra.empty() && after < cols.nameR - 24) {
             dc.SetTextForeground(c.textFaint);
             theme::drawTextEllipsized(dc, extra, after, sy, cols.nameR - after);

@@ -242,7 +242,7 @@ void PickerBox::OnPaint(wxPaintEvent&) {
 // ---------------------------------------------------------------- IconButton
 
 IconButton::IconButton(wxWindow* parent, wchar_t glyph, const wxString& accessibleName)
-    : wxWindow(parent, wxID_ANY, wxDefaultPosition, wxSize(32, 32), wxBORDER_NONE), glyph_(glyph) {
+    : wxWindow(parent, wxID_ANY, wxDefaultPosition, wxSize(32, 32), wxBORDER_NONE), glyph_(glyph), name_(accessibleName) {
     SetBackgroundStyle(wxBG_STYLE_PAINT);
     SetCursor(wxCursor(wxCURSOR_HAND));
     SetToolTip(accessibleName);
@@ -263,7 +263,7 @@ IconButton::IconButton(wxWindow* parent, wchar_t glyph, const wxString& accessib
     Bind(wxEVT_LEAVE_WINDOW, [this](wxMouseEvent&) { hover_ = false; Refresh(); });
     Bind(wxEVT_LEFT_UP, [this](wxMouseEvent&) { if (onClick) onClick(); });
     auto* acc = new SimpleAccessible(this);
-    acc->name = [accessibleName](int) { return accessibleName; };
+    acc->name = [this](int) { return name_; };
     acc->role = [](int) { return wxROLE_SYSTEM_PUSHBUTTON; };
     acc->action = [this](int) { if (onClick) onClick(); };
     SetAccessible(acc);

@@ -26,6 +26,7 @@ private:
         tf::Money balance;
         wxRect rect;
         int badge = 0;  // Nav: count shown as a pill (bills due)
+        wxString tip;   // Account: masked number and credit (tooltip)
     };
     void OnPaint(wxPaintEvent&);
     void Layout_();
