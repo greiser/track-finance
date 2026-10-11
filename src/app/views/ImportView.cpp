@@ -346,7 +346,7 @@ private:
             return h;
         }
         if (view_->GetStage() == ImportView::Stage::PreviewInv) return InvContentHeight();
-        if (view_->GetStage() != ImportView::Stage::PreviewOfx) return 400;
+        if (view_->GetStage() != ImportView::Stage::PreviewOfx) return std::max(400, 180 + static_cast<int>(NoteLines().size()) * 20);
         auto secs = Sections();
         int h = (theme::kPadLarge - 4) + kSummaryH + kGapY + kColHeadH + kFooterH + 12;
         for (auto& s : secs) {
@@ -500,6 +500,23 @@ private:
         Text(dc, glyph, card.x + 54 - gs.x / 2, card.y + 60 - gs.y / 2, theme::font(Font::Big), done ? c.positive : c.accent);
         Text(dc, done ? "Import complete" : "Ready to import QIF", card.x + 104, card.y + 32, theme::font(Font::Title), c.text);
         Text(dc, view_->ResultText(), card.x + 104, card.y + 64, theme::font(Font::Body), c.textMuted);
+        // what the file holds that the import skips (or skipped), as the review of a statement says it
+        dc.SetFont(theme::font(Font::Small));
+        dc.SetTextForeground(c.warning);
+        int y = card.GetBottom() + 10;
+        for (auto& note : NoteLines()) {
+            theme::drawTextEllipsized(dc, note, left + 4, y, right - left - 8);
+            y += 20;
+        }
+    }
+    // the QIF notes, at most kNoteLines of them ("and 12 more")
+    static constexpr int kNoteLines = 12;
+    std::vector<wxString> NoteLines() const {
+        std::vector<wxString> out;
+        auto& notes = view_->QifNotes();
+        for (size_t i = 0; i < notes.size() && i < static_cast<size_t>(kNoteLines); ++i) out.push_back(theme::u8(notes[i]));
+        if (notes.size() > static_cast<size_t>(kNoteLines)) out.push_back(wxString::Format("and %d more", static_cast<int>(notes.size()) - kNoteLines));
+        return out;
     }
 
     // ---- OFX review ----
@@ -2083,6 +2100,7 @@ void ImportView::Reset() {
     qifFlipped_ = false;
     acctAmbiguous_ = 0;
     csvBytes_.clear();
+    qifNotes_.clear();
     stage_ = Stage::Empty;
 }
 
@@ -2174,8 +2192,15 @@ bool ImportView::LoadFile(const wxString& path) {
                 canvas_->SetFocus();
                 return true;
             }
+            // a whole book: read through the import limits first (a refusal is said here, before
+            // anything is offered), and what it would skip is shown with the review
+            tf::QifBookScan scan = tf::scanQifBook(bytes);
+            qifNotes_ = scan.notes;
             stage_ = Stage::PreviewQif;
-            result_ = wxFileName(path).GetFullName() + ": accounts, categories and transfers will be created; this can be undone.";
+            result_ = wxFileName(path).GetFullName() + wxString::Format(": %d transaction%s", static_cast<int>(scan.transactions),
+                                                                         scan.transactions == 1 ? "" : "s") +
+                      "; accounts, categories and transfers will be created; this can be undone.";
+            canvas_->ResetLimits();
         } else {
             auto kinds = tf::ofxKinds(bytes);
             if (kinds.investment && !kinds.bank && !kinds.creditCard) return LoadInvestments(tf::parseOfxInvestments(bytes));
@@ -2564,12 +2589,22 @@ void ImportView::DoImport() {
         plan_.reset();
         hasReturn_ = false;  // imported: Cancel no longer applies
     } else if (stage_ == Stage::PreviewQif) {
-        hasReturn_ = false;
         tf::QifImportResult res;
         std::string p = theme::s8(path_);
-        ctx_.run(tf::makeSnapshot("Import QIF", [&](tf::Ledger& l) { res = tf::importQifFile(l, p); }));
+        try {
+            ctx_.run(tf::makeSnapshot("Import QIF", [&](tf::Ledger& l) { res = tf::importQifFile(l, p); }));
+        } catch (const std::exception& e) {
+            // refused (or the file changed since the review): nothing was written
+            ctx_.ledger->reload();
+            wxMessageBox(theme::u8(e.what()) + "\n\nNothing was imported.", "Import", wxICON_INFORMATION | wxOK, this);
+            UpdateChrome();
+            return;
+        }
         result_ = wxString::Format("%d transactions created (%d transfers paired), %d accounts, %d categories.", res.transactionsCreated,
                                    res.transfersPaired, res.accountsCreated, res.categoriesCreated);
+        qifNotes_ = res.warnings;
+        hasReturn_ = false;  // imported: Cancel no longer applies
+        canvas_->ResetLimits();
         lastAccount_ = tf::kNoId;
         done_ = DoneInfo{};
         doneRows_.clear();

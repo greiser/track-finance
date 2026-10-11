@@ -161,6 +161,7 @@ public:
     const tf::OfxPlan* Plan() const { return plan_.get(); }
     const wxString& FilePath() const { return path_; }
     const wxString& ResultText() const { return result_; }
+    const std::vector<std::string>& QifNotes() const { return qifNotes_; }  // whole-book QIF: what is (was) skipped
     const std::vector<Row>& Rows() const { return rows_; }
     const Summary& Sum() const { return sum_; }
     int IncludedCount() const;
@@ -194,6 +195,7 @@ private:
     Stage stage_ = Stage::Empty;
     wxString path_;
     wxString result_;
+    std::vector<std::string> qifNotes_;
     std::unique_ptr<tf::OfxPlan> plan_;
     std::unique_ptr<tf::InvPlan> invPlan_;
     InvSummary invSum_;
