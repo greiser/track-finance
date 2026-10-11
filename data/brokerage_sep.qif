@@ -1,0 +1,72 @@
+!Account
+NRollover IRA
+TInvst
+^
+!Type:Security
+NVanguard Total Stock Market ETF
+SVTI
+TETF
+^
+NApple Inc.
+SAAPL
+TStock
+^
+!Type:Invst
+D9/2/2026
+NXIn
+PTransfer from checking
+T5,000.00
+L[Checking]
+$5,000.00
+^
+D9/3/2026
+NBuy
+YVanguard Total Stock Market ETF
+I250.00
+Q10
+T2,500.00
+^
+D9/4/2026
+NBuy
+YApple Inc.
+I150.00
+Q10
+O4.95
+T1,504.95
+^
+D9/15/2026
+NDiv
+YApple Inc.
+T2.60
+^
+D9/22/2026
+NSell
+YApple Inc.
+I175.00
+Q4
+O4.95
+T695.05
+^
+D9/25/2026
+NReinvDiv
+YVanguard Total Stock Market ETF
+I255.10
+Q0.0588
+T15.00
+^
+D9/28/2026
+NIntInc
+T0.85
+^
+D9/29/2026
+NMiscExp
+PAccount fee
+T10.00
+^
+D9/30/2026
+NXOut
+PTransfer to checking
+T500.00
+L[Checking]
+$500.00
+^

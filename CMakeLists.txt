@@ -70,6 +70,7 @@ add_library(ledger_core STATIC
   src/core/Json.cpp
   src/core/Quotes.cpp
   src/core/Journal.cpp
+  src/core/InvImport.cpp
 )
 target_include_directories(ledger_core PUBLIC src/core)
 target_link_libraries(ledger_core PUBLIC unofficial::sqlite3::sqlite3)
@@ -157,6 +158,7 @@ add_executable(ledger_tests
   tests/test_book_safety.cpp
   tests/test_image_decode.cpp
   tests/test_safe_write.cpp
+  tests/test_inv_import.cpp
 )
 target_link_libraries(ledger_tests PRIVATE ledger_core Catch2::Catch2WithMain)
 target_compile_definitions(ledger_tests PRIVATE TF_DATA_DIR="${CMAKE_SOURCE_DIR}/data" TF_TEST_DATA_DIR="${CMAKE_SOURCE_DIR}/tests/data")
