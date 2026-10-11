@@ -18,7 +18,14 @@ src/core/            ledger_core: UI-independent static library (no wx)
                      the last N months or the same months last year, whole units, chosen categories) / rename /
                      duplicate / delete / default; the active budget is remembered in the book
   QifImport.h        multi-account QIF, transfers paired, splits, category creation
-  OfxImport.h        OFX 1.x/2.x parse -> plan (Match / New / Duplicate by FITID) -> apply
+  OfxImport.h        OFX 1.x/2.x parse -> plan (Match / New / Duplicate by FITID) -> apply; finds the account by the
+                     remembered OFX id, the account number (full or last four) or "...1234" in its notes; refuses a card
+                     statement into an asset account; a payment already imported from the other account (still under a
+                     category) matches as the transfer instead of a duplicate
+  InvImport.h        investment statements: OFX INVSTMTRS (bank lines, buys, sells, income, reinvestments, share
+                     transfers, splits, SECLIST) and QIF !Type:Invst (Buy ... MiscExp and the X variants) -> plan
+                     (securities by ticker / CUSIP / name or created; duplicates by FITID or date + action + security +
+                     shares + amount; transfers already entered matched) -> apply as Invest.h transactions in one DbTxn
   CsvImport.h        CSV / delimited bank exports: encoding, delimiter, quoting, junk lines, header, column roles,
                      date order, number and negative styles detected; parse with per-cell errors and a running
                      balance check; rows -> bank items with stable ids; duplicate matching (date window + amount +
@@ -28,6 +35,9 @@ src/core/            ledger_core: UI-independent static library (no wx)
   Fixture.h          budget CSV import + reference fixture builder
   BalanceSheet.h     accounting identity as of a date (computed retained / current-year earnings)
   Spending.h         spending report model: payroll deductions vs out-of-pocket, budget vs actual, footed averages
+  AccountOps.h       account number (letters / digits, up to 34, shown masked as ••1234), APR (thousandths of a
+                     percent, optional effective date) and credit limit (cards and lines of credit) with credit status:
+                     owed, available, utilization (warning above 30%, red above 90% or over), interest estimate
   AccountOps.h       account management: create (opening balance vs Equity:Opening Balances), edit/move, close
                      (balance sweep) / reopen, delete (empty only), move transactions; plain-language validation
   CategoryOps.h      income/expense categories: create (parent, description, tax line, monthly budget, hidden),
@@ -238,6 +248,10 @@ track-finance.exe --update-prices --db <file>
 | `reconcile`         | Checking reconcile after the Sep OFX import (balanced, #1051 outstanding) | `unbalanced` |
 | `account_new`       | New account dialog over Accounts, filled in: Joint Checking, bank, 2,500.00 as of 10/01/2026 |  |
 | `account_edit`      | Edit account dialog for Savings mid-rename to "High-Yield Savings" |  |
+| `account_edit_credit` | Edit account dialog for the fixture's Credit Card: number masked as ••3391 (eye to reveal), APR 24.99% focused, credit limit 8,000.00 with what is owed and available |  |
+| `credit_header`     | Credit Card register: header with the masked number, available credit 6,920.84 (owes 1,079.16 of 8,000.00), utilization 13% with its bar, APR 24.99% and the estimated interest 22.47 a month |  |
+| `import_cancel`     | review of `data/visa_sep.ofx` (card statement) found by the card's number (••3391): amounts as what is owed, Cancel (and Esc) in the header |  |
+| `import_brokerage`  | review of `data/brokerage_sep.ofx` against the fixture's Brokerage: transfer in, buys, shares in, dividend, sale, reinvestment, interest (9 new), the 09/29 VTI dividend already in the account, AAPL a new security |  |
 | `account_close`     | Delete requested for Savings (has transactions): explains why, offers Close (balance sweep) or move-and-delete |  |
 | `categories`        | Category list with tax lines: Health expanded, Medical (Schedule A, line 1) selected, actions panel | `reference` (default), `groceries`, `expanded` |
 | `category_new`      | New category form: "Advertising" under a new "Side Gig Costs" expense category, 75.00 a month, Schedule C line 8 | |

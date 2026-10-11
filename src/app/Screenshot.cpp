@@ -108,11 +108,22 @@ bool resolve(const std::string& view, const std::string& stateOverride, AppConte
     }
     else if (view == "import") { r.view = ViewId::Import; r.state = "preview"; }
     else if (view == "csv_map" || view == "csv_review") { r.view = ViewId::Import; r.state = view; }
-    else if (view == "account_new" || view == "account_edit" || view == "account_close") {
+    // the review of data/visa_sep.ofx with its Cancel button; a brokerage OFX into the fixture's Brokerage
+    else if (view == "import_cancel" || view == "import_brokerage") { r.view = ViewId::Import; r.state = view; }
+    else if (view == "credit_header") {
+        // the fixture's credit card register: limit, available, utilization, APR in the header
+        r.view = ViewId::Register;
+        r.state = "top";
+        if (auto* card = ctx.ledger->findAccount("Liabilities:Credit Card")) r.accountId = card->id;
+    }
+    else if (view == "account_new" || view == "account_edit" || view == "account_close" || view == "account_edit_credit") {
         // The Accounts screen behind a dialog (opened by run() once the screen has painted).
         r.view = ViewId::Accounts;
-        if (view != "account_new")
+        if (view == "account_edit_credit") {
+            if (auto* card = ctx.ledger->findAccount("Liabilities:Credit Card")) r.accountId = card->id;
+        } else if (view != "account_new") {
             if (auto* sav = ctx.ledger->findAccount("Assets:Savings")) r.accountId = sav->id;
+        }
     }
     else if (view == "categories" || view == "category_delete" || view == "tax_summary") {
         r.view = ViewId::Categories;

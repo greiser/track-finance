@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "CsvImport.h"
+#include "InvImport.h"
 #include "OfxImport.h"
 #include "ViewBase.h"
 
@@ -30,7 +31,7 @@ class CsvMapPanel;
 
 class ImportView : public ViewBase {
 public:
-    enum class Stage { Empty, PreviewOfx, PreviewQif, Done, MapCsv };
+    enum class Stage { Empty, PreviewOfx, PreviewQif, Done, MapCsv, PreviewInv };
 
     // One display row of the OFX review table (built from the plan + ledger, not in paint).
     struct Row {
@@ -90,6 +91,17 @@ public:
         std::vector<std::string> addedFitids, matchedFitids;
     };
 
+    // Investment statement review (PreviewInv): the strip above the table.
+    struct InvSummary {
+        wxString accountName, accountHow;
+        bool accountRecognised = false;
+        bool hasStmtCash = false;
+        tf::Money stmtCash, cashNow, cashAfter;
+        tf::Date stmtDate;
+        int matchedSecs = 0, newSecs = 0, nNew = 0, nIncluded = 0, errors = 0;
+        wxString newSymbols;
+    };
+
     ImportView(wxWindow* parent, AppContext& ctx);
     void Reload() override;
     // "default"/"preview" (sample OFX), "empty", "done"; "csv_map" / "csv_review" (sample CSV)
@@ -103,6 +115,25 @@ public:
     void DoImport();
     // The account the user was looking at when they started the import (CSV default target).
     void SetAccountHint(tf::Id account) { accountHint_ = account; }
+    // Where Cancel goes back to: the view the user started the import from.
+    void SetReturnTo(const NavRequest& r) { returnTo_ = r; hasReturn_ = true; }
+    // Cancel (button or Esc) after a file was opened, at any step: nothing is written; back to
+    // where the user was, with "Import cancelled - nothing was changed" in the status bar.
+    void CancelImport();
+    bool Cancellable() const { return stage_ == Stage::MapCsv || stage_ == Stage::PreviewOfx || stage_ == Stage::PreviewQif || stage_ == Stage::PreviewInv; }
+    // The review's amounts are what is owed (a card, line of credit or loan): charges +, payments -.
+    bool OwedView() const;
+    // CSV / QIF statement into a card or loan: the file's signs the other way round.
+    void FlipSigns();
+    // investment statement review
+    const tf::InvPlan* InvPlan() const { return invPlan_.get(); }
+    const InvSummary& InvSum() const { return invSum_; }
+    void ToggleInvInclude(int item);
+    void SetInvSectionIncluded(tf::InvImportAction a, bool on);
+    void PickInvOther(int item, const wxPoint& screenPos);
+    void EditInvSecurity(int sec);
+    wxString InvSymbol(int sec) const;          // the symbol a plan security has or gets
+    tf::Money InvCashEffect(const tf::InvStmtItem& it) const;
     // CSV: back to the column mapping of the file under review / on to its review.
     void EditMapping();
     void ReviewCsv();
@@ -132,6 +163,11 @@ public:
 
 private:
     bool LoadCsv(const std::string& bytes);
+    bool LoadInvestments(std::vector<tf::InvStatement> sts);
+    void ReplanInv(tf::Id account);
+    void BuildInvModel();
+    void DoImportInv();
+    void Reset();
     tf::Id DefaultAccount() const;
     void UpdateChrome();
     void Replan(tf::Id account);
@@ -148,6 +184,11 @@ private:
     wxString path_;
     wxString result_;
     std::unique_ptr<tf::OfxPlan> plan_;
+    std::unique_ptr<tf::InvPlan> invPlan_;
+    InvSummary invSum_;
+    bool qifStmt_ = false;        // a one-register QIF reviewed like a statement
+    NavRequest returnTo_;
+    bool hasReturn_ = false;
     std::vector<tf::OfxStatement> stmts_;
     std::vector<Row> rows_;
     Summary sum_;
@@ -160,6 +201,8 @@ private:
     FlatButton* choose_;
     FlatButton* import_;
     FlatButton* reconcile_;
+    FlatButton* cancel_ = nullptr;
+    FlatButton* flip_ = nullptr;
     ImportCanvas* canvas_;
     // ---- CSV
     bool csv_ = false;

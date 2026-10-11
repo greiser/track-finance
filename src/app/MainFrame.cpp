@@ -910,8 +910,12 @@ void MainFrame::OnImport() {
                      "CSV exports (*.csv;*.txt)|*.csv;*.txt|QIF (*.qif)|*.qif|All files (*.*)|*.*",
                      wxFD_OPEN | wxFD_FILE_MUST_EXIST);
     if (dlg.ShowModal() != wxID_OK) return;
+    // Cancel at any step of the review comes back here
+    NavRequest back{current_, currentAccount_};
+    bool fromElsewhere = current_ != ViewId::Import;
     NavigateTo(NavRequest{ViewId::Import});
     auto* iv = static_cast<ImportView*>(View(ViewId::Import));
     iv->SetAccountHint(hint);
+    if (fromElsewhere) iv->SetReturnTo(back);
     iv->LoadFile(dlg.GetPath());
 }
