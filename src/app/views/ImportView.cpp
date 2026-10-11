@@ -98,6 +98,8 @@ wxString sectionTitle(Kind k, bool csv) {
         case Kind::Match: return "Matched to register";
         case Kind::Duplicate: return csv ? "Already in register" : "Already imported";
         case Kind::Outstanding: return "In register, not on statement";
+        case Kind::Rewrite: return "Will change existing transactions";
+        case Kind::AcctId: return "Account number";
     }
     return {};
 }
@@ -225,6 +227,8 @@ private:
         if (e <= kMoreBase) return "Show the rest of " + sectionTitle(static_cast<Kind>(kMoreBase - e), view_->IsCsv());
         if (e == kAccountItem) return "Into account: " + view_->Sum().accountName + ". " + view_->Sum().accountHow;
         auto& r = view_->Rows()[e];
+        if (r.kind == Kind::AcctId)
+            return sectionTitle(r.kind, false) + ": " + view_->Sum().acctIdNote + " " + r.payee + (r.include ? ", ticked" : ", unticked: just this time");
         wxString s = sectionTitle(r.kind, view_->IsCsv()) + ": " + theme::date(r.date) + ", " + r.payee + ", " + amountText(r.amount);
         if (!r.category.empty()) s += ", " + r.category;
         if (!r.match.empty()) s += ", " + r.match;
@@ -305,7 +309,7 @@ private:
     std::vector<std::pair<Kind, std::vector<int>>> Sections() const {
         std::vector<std::pair<Kind, std::vector<int>>> out;
         auto& rows = view_->Rows();
-        for (Kind k : {Kind::New, Kind::Match, Kind::Duplicate, Kind::Outstanding}) {
+        for (Kind k : {Kind::AcctId, Kind::New, Kind::Rewrite, Kind::Match, Kind::Duplicate, Kind::Outstanding}) {
             std::vector<int> idx;
             for (int i = 0; i < static_cast<int>(rows.size()); ++i)
                 if (rows[i].kind == k) idx.push_back(i);
@@ -380,9 +384,10 @@ private:
             case Hot::Toggle: view_->ToggleInclude(hit.item); break;
             case Hot::Section: {
                 Kind k = static_cast<Kind>(hit.item);
+                bool master = hit.item == -1;
                 bool allOn = true;
                 for (auto& r : view_->Rows())
-                    if (r.kind == k && r.toggleable && !r.include) allOn = false;
+                    if ((master ? (r.kind == Kind::New || r.kind == Kind::Match) : r.kind == k) && r.toggleable && !r.include) allOn = false;
                 view_->SetSectionIncluded(k, !allOn);
                 break;
             }
@@ -599,7 +604,7 @@ private:
         {
             int on = 0, total = 0;
             for (auto& r : rows)
-                if (r.toggleable) { ++total; on += r.include; }
+                if (r.toggleable && (r.kind == Kind::New || r.kind == Kind::Match)) { ++total; on += r.include; }
             wxRect box(xChk, ty + (kColHeadH - 16) / 2, 16, 16);
             drawCheckbox(dc, box, on == 0 ? 0 : (on == total ? 1 : 2));
             // master toggle acts on New + Matched together
@@ -647,8 +652,9 @@ private:
             // count badge
             wxString cnt = wxString::Format("%d", static_cast<int>(idx.size()));
             int cwid = TextW(dc, cnt, theme::font(Font::SmallBold)) + 14;
-            wxColour badgeBg = kind == Kind::New ? c.accentSoft : c.border;
-            wxColour badgeFg = kind == Kind::New ? c.accent : c.textMuted;
+            bool attention = kind == Kind::Rewrite || kind == Kind::AcctId;
+            wxColour badgeBg = kind == Kind::New ? c.accentSoft : attention ? c.warningSoft : c.border;
+            wxColour badgeFg = kind == Kind::New ? c.accent : attention ? c.warning : c.textMuted;
             theme::fillRoundRect(dc, wxRect(tx, bcy - 9, cwid, 18), 9, badgeBg);
             dc.SetFont(theme::font(Font::SmallBold));
             int ch = dc.GetTextExtent(cnt).y;
@@ -666,6 +672,8 @@ private:
                                           : "This file was imported before. Nothing to do.";
                     break;
                 case Kind::Outstanding: note = "Not cleared by the bank yet; stays uncleared and outstanding at reconcile."; break;
+                case Kind::Rewrite: note = s.rewriteNote; break;
+                case Kind::AcctId: note = s.acctIdNote; break;
             }
             dc.SetFont(theme::font(Font::Small));
             int nh = dc.GetTextExtent(note).y;
@@ -674,7 +682,7 @@ private:
             dc.SetFont(theme::font(Font::NumericBold));
             dc.SetTextForeground(c.text);
             int sh = dc.GetTextExtent("0").y;
-            theme::drawTextRight(dc, amountText(asShown(subtotal)), xAmt, bcy - sh / 2);
+            if (kind != Kind::AcctId) theme::drawTextRight(dc, amountText(asShown(subtotal)), xAmt, bcy - sh / 2);
             y += kSectionH;
 
             const size_t shown = static_cast<size_t>(Shown(kind, static_cast<int>(idx.size())));
@@ -692,7 +700,7 @@ private:
                     dc.SetPen(wxPen(theme::blend(c.border, c.surface, 0.4)));
                     dc.DrawLine(xDate, y, card.GetRight() - 1, y);
                 }
-                bool dim = r.toggleable && !r.include;
+                bool dim = r.toggleable && !r.include && r.kind != Kind::AcctId;
                 wxColour txt = dim ? c.textFaint : c.text;
                 wxColour mut = dim ? c.textFaint : c.textMuted;
                 int cy = y + kRowH / 2;
@@ -707,6 +715,16 @@ private:
                     dc.SetPen(wxPen(c.borderStrong, 1));
                     dc.SetBrush(*wxTRANSPARENT_BRUSH);
                     dc.DrawCircle(xChk + 8, cy, 5);
+                }
+                if (r.kind == Kind::AcctId) {
+                    dc.SetFont(theme::font(Font::BodyBold));
+                    dc.SetTextForeground(txt);
+                    theme::drawTextEllipsized(dc, r.payee, xDate, ry, xMatch - xDate - 16);
+                    dc.SetFont(theme::font(Font::Small));
+                    dc.SetTextForeground(mut);
+                    theme::drawTextEllipsized(dc, r.match, xMatch, cy - dc.GetTextExtent("Ag").y / 2, xAmt - xMatch);
+                    y += kRowH;
+                    continue;
                 }
                 Text(dc, theme::date(r.date), xDate, ry, body, mut);
                 dc.SetFont(r.kind == Kind::New ? theme::font(Font::BodyBold) : body);
@@ -734,7 +752,9 @@ private:
                     dc.SetTextForeground(mut);
                     theme::drawTextEllipsized(dc, r.category, xCat, ry, wCat);
                 }
-                dc.SetTextForeground(r.kind == Kind::New ? (dim ? c.textFaint : c.accent) : (r.match == "Same day" ? c.textFaint : mut));
+                if (r.catWarn && r.kind != Kind::New) dc.SetTextForeground(c.warning);
+                else if (r.kind == Kind::New && r.match.StartsWith("Possible match")) dc.SetTextForeground(c.warning);
+                else dc.SetTextForeground(r.kind == Kind::New ? (dim ? c.textFaint : c.accent) : (r.match == "Same day" ? c.textFaint : mut));
                 dc.SetFont(theme::font(Font::Small));
                 int sy = cy - dc.GetTextExtent("Ag").y / 2;
                 theme::drawTextEllipsized(dc, r.match, xMatch, sy, wMatch);
@@ -903,7 +923,9 @@ private:
         else sub(2, "now " + amountText(s.cashNow), c.textMuted);
 
         label(3, "Securities");
-        value(3, wxString::Format("%d matched, %d new", s.matchedSecs, s.newSecs), c.text);
+        value(3, s.conflictSecs ? wxString::Format("%d matched, %d new, %d to choose", s.matchedSecs, s.newSecs, s.conflictSecs)
+                                : wxString::Format("%d matched, %d new", s.matchedSecs, s.newSecs),
+              s.conflictSecs ? c.warning : c.text);
         sub(3, s.newSymbols.empty() ? wxString("Matched by ticker or CUSIP") : "Created on import: " + s.newSymbols,
             s.newSymbols.empty() ? c.textMuted : c.accent);
     }
@@ -1026,11 +1048,12 @@ private:
                     int sx = xSec + dc.GetTextExtent(sym).x + 8;
                     if (ps.securityId == tf::kNoId) {
                         dc.SetFont(theme::font(Font::SmallBold));
-                        wxString chip = "NEW";
+                        const bool conflict = !ps.candidates.empty();
+                        wxString chip = conflict ? "WHICH?" : "NEW";
                         wxSize cs = dc.GetTextExtent(chip);
                         wxRect pill(sx, cy - cs.y / 2 - 2, cs.x + 10, cs.y + 4);
-                        theme::fillRoundRect(dc, pill, 4, dim ? c.surfaceAlt : c.accentSoft);
-                        dc.SetTextForeground(dim ? c.textFaint : c.accent);
+                        theme::fillRoundRect(dc, pill, 4, dim ? c.surfaceAlt : conflict ? c.warningSoft : c.accentSoft);
+                        dc.SetTextForeground(dim ? c.textFaint : conflict ? c.warning : c.accent);
                         dc.DrawText(chip, pill.x + 5, pill.y + 2);
                         sx = pill.GetRight() + 8;
                     }
@@ -1124,17 +1147,37 @@ private:
             wxRect sc(left, y, right - left, kSectionH + ns * kRowH + 8);
             theme::fillRoundRect(dc, sc, 8, c.surface, c.border);
             int scy = y + kSectionH / 2;
-            Text(dc, "New securities", xDate, scy - 9, theme::font(Font::BodyBold), c.text);
+            int conflicts = 0;
+            for (auto& ps : p->securities) conflicts += ps.securityId == tf::kNoId && !ps.candidates.empty();
+            wxString secHead = conflicts ? (conflicts == static_cast<int>(ns) ? wxString("Security conflicts") : wxString("New securities and conflicts"))
+                                      : wxString("New securities");
+            Text(dc, secHead, xDate, scy - 9, theme::font(Font::BodyBold), conflicts ? c.warning : c.text);
             dc.SetFont(theme::font(Font::Small));
             dc.SetTextForeground(c.textMuted);
-            dc.DrawText("Created when you import, with the symbol and name from the file. Click one to change them.",
-                        xDate + TextW(dc, "New securities", theme::font(Font::BodyBold)) + 14, scy - dc.GetTextExtent("Ag").y / 2);
+            dc.DrawText(conflicts ? wxString("The file's identifiers name two different securities: choose which one it is. Nothing is renamed.")
+                                  : wxString("Created when you import, with the symbol and name from the file. Click one to change them."),
+                        xDate + TextW(dc, secHead, theme::font(Font::BodyBold)) + 14, scy - dc.GetTextExtent("Ag").y / 2);
             int yy = y + kSectionH;
             for (int k = 0; k < static_cast<int>(p->securities.size()); ++k) {
                 auto& ps = p->securities[k];
                 if (ps.securityId != tf::kNoId) continue;
                 wxRect rr(sc.x + 1, yy, sc.width - 2, kRowH);
                 int cy = yy + kRowH / 2;
+                if (!ps.candidates.empty()) {
+                    // a conflict: what the file says against what the book knows, and the choice
+                    dc.SetFont(theme::font(Font::BodyBold));
+                    dc.SetTextForeground(c.warning);
+                    int ry = cy - dc.GetTextExtent("Ag").y / 2;
+                    dc.DrawText("Conflict", xDate, ry);
+                    dc.SetFont(theme::font(Font::Body));
+                    dc.SetTextForeground(c.text);
+                    theme::drawTextEllipsized(dc, theme::u8(ps.conflict), xAction + 40, ry, xCash - 120 - (xAction + 40));
+                    dc.SetTextForeground(c.accent);
+                    theme::drawTextRight(dc, L"Choose\x2026", xCash, ry);
+                    hot_.push_back({rr, Hot::InvSec, k});
+                    yy += kRowH;
+                    continue;
+                }
                 dc.SetFont(theme::font(Font::BodyBold));
                 wxString sym = ps.symbol.empty() ? wxString("Set a symbol") : theme::u8(ps.symbol);
                 dc.SetTextForeground(ps.symbol.empty() ? c.negative : c.accent);
@@ -1666,12 +1709,34 @@ void ImportView::BuildModel() {
         } else if (!last4.empty() && a->description.find(theme::s8(last4)) != std::string::npos) {
             sum_.accountHow = wxString(L"\x2022\x2022") + last4 + kDot + "matched by account number";
             sum_.accountRecognised = true;
+        } else if (acctAmbiguous_ > 1) {
+            sum_.accountHow = wxString(L"\x2022\x2022") + last4 + wxString::Format(" fits %d accounts ", acctAmbiguous_) + kDash +
+                              " choose the right one";
         } else {
             sum_.accountHow = wxString(L"\x2022\x2022") + last4 + " not recognised " + kDash + " check the account";
         }
     }
     if (auto a = L.account(acct); a && tf::isInvestmentAccount(*a))
         sum_.accountHow = "Investment account: rows go to its cash only (trades need an OFX or QIF investment file)";
+
+    for (auto& n : st.notes) sum_.notes += (sum_.notes.empty() ? wxString() : wxString(" ")) + theme::u8(n);
+    if (const auto& chk = plan_->acctIdCheck; chk.state == tf::AcctIdMemory::Conflict) {
+        // the file's account number disagrees with what the book remembers: asked, never replaced silently
+        auto tail = [](const std::string& id) { return wxString(L"\x2022\x2022") + theme::u8(id.size() > 4 ? id.substr(id.size() - 4) : id); };
+        wxString here = sum_.accountName;
+        wxString what = "This file says its account is " + tail(chk.fileId) + "; ";
+        if (!chk.remembered.empty()) what += here + " is remembered as " + tail(chk.remembered) + ".";
+        else if (auto* o = L.account(chk.otherAccount)) what += tail(chk.fileId) + " is remembered for " + theme::u8(o->name) + ".";
+        sum_.acctIdNote = what + " Use " + here + " anyway?";
+        Row r;
+        r.kind = Kind::AcctId;
+        r.item = Row::kAcctIdItem;
+        r.toggleable = true;
+        r.include = plan_->rememberAcctId;
+        r.payee = "Remember " + tail(chk.fileId) + " for " + here + " from now on";
+        r.match = plan_->rememberAcctId ? wxString("Ticked: remembered when you import") : wxString("Unticked: just this time");
+        rows_.push_back(r);
+    }
 
     sum_.bank = tf::statementTotals(st);
     sum_.hasRec = LastReconciled(acct, sum_.recDate, sum_.recBalance);
@@ -1721,6 +1786,11 @@ void ImportView::BuildModel() {
                 r.payee = theme::u8(it.payee.empty() ? tf::cleanBankPayee(it.src.name) : it.payee);
                 r.category = PlannedCategoryLabel(it, &r.catWarn);
                 r.match = it.src.checkNum.empty() ? wxString("No register match") : "No match for #" + theme::u8(it.src.checkNum);
+                if (it.possibleTxnId != tf::kNoId) {
+                    auto* from = L.account(it.possibleFrom);
+                    r.match = "Possible match in " + (from ? theme::u8(from->name) : wxString("another account")) + " (" +
+                              theme::u8(it.possibleWhy) + "): not changed";
+                }
                 if (it.include) {
                     ++sum_.newIncluded;
                     sum_.registerAfter += it.src.amount;
@@ -1770,15 +1840,26 @@ void ImportView::BuildModel() {
                     else if (state == 'c') how += ", already cleared";
                     r.match = how;
                     if (it.transfer) {
-                        // a payment already in the other account: this import turns it into the transfer
+                        // a payment already in another account: importing changes its category to the
+                        // transfer into this account (nothing else), so it is listed as a change
                         auto* from = L.account(it.transferFrom);
                         wxString fromName = from ? theme::u8(from->name) : wxString("another account");
-                        r.category = "Transfer " + kArrow + " " + fromName;
-                        r.match = "Payment already in " + fromName + (how.empty() ? wxString() : ", " + how.Lower());
+                        r.kind = Kind::Rewrite;
+                        r.category = CategoryLabel(it.transferCategory) + " " + kArrow + " transfer to " + sum_.accountName;
+                        r.match = "In " + fromName + (how.empty() ? wxString() : ", " + how.Lower());
+                        r.catWarn = !it.transferUncategorized;
                     }
                 }
                 if (!dup && it.include && state == 'n' && regDate.ymd <= through) sum_.clearedAfter += it.src.amount;
-                if (!dup && it.include) ++sum_.matchIncluded;
+                if (it.transfer) {
+                    ++sum_.rewrites;
+                    if (it.include) {
+                        ++sum_.rewriteIncluded;
+                        sum_.registerAfter += it.src.amount;  // its line moves into this account
+                    }
+                } else if (!dup && it.include) {
+                    ++sum_.matchIncluded;
+                }
                 break;
             }
         }
@@ -1789,6 +1870,20 @@ void ImportView::BuildModel() {
         rows_.push_back(r);
     }
     std::stable_sort(rows_.begin(), rows_.end(), [](const Row& a, const Row& b) { return a.date.ymd < b.date.ymd; });
+    if (sum_.rewrites) {
+        std::set<tf::Id> froms, cats;
+        for (auto& it : plan_->items)
+            if (it.action == tf::OfxAction::Match && it.transfer) {
+                froms.insert(it.transferFrom);
+                cats.insert(it.transferCategory);
+            }
+        wxString n = wxString::Format("%d existing transaction%s", sum_.rewrites, sum_.rewrites == 1 ? "" : "s");
+        auto* from = froms.size() == 1 ? L.account(*froms.begin()) : nullptr;
+        wxString where = from ? " in " + theme::u8(from->name) : wxString(" in other accounts");
+        wxString what = cats.size() == 1 ? CategoryLabel(*cats.begin()) + " " + kArrow + " transfer to " + sum_.accountName
+                                         : "category " + kArrow + " transfer to " + sum_.accountName;
+        sum_.rewriteNote = "Will change " + n + where + ": " + what + ". Only the category changes; ticked only when Uncategorized.";
+    }
 
     // register items through the statement date that the bank did not report (outstanding)
     if (st.start.valid()) {
@@ -1947,6 +2042,8 @@ void ImportView::Reset() {
     stmts_.clear();
     csv_ = false;
     qifStmt_ = false;
+    qifFlipped_ = false;
+    acctAmbiguous_ = 0;
     csvBytes_.clear();
     stage_ = Stage::Empty;
 }
@@ -1976,6 +2073,7 @@ void ImportView::FlipSigns() {
     } else {
         for (auto& t : stmts_.front().txns) t.amount = -t.amount;
         if (stmts_.front().ledgerBalance) stmts_.front().ledgerBalance = -*stmts_.front().ledgerBalance;
+        qifFlipped_ = !qifFlipped_;
     }
     plan_ = std::make_unique<tf::OfxPlan>(tf::csv::planCsvImport(*ctx_.ledger, acct, stmts_.front()));
     TidyPayees();
@@ -1994,11 +2092,7 @@ bool ImportView::LoadFile(const wxString& path) {
         // what the file is: by extension, else by its first bytes (a .txt can hold any of them)
         std::string bytes;
         if (ext != "qif" && ext != "ofx" && ext != "qfx") {
-            std::ifstream f(theme::s8(path), std::ios::binary);
-            if (!f) throw std::runtime_error("Cannot open the file.");
-            std::stringstream ss;
-            ss << f.rdbuf();
-            bytes = ss.str();
+            bytes = tf::readImportFile(theme::s8(path));
             std::string head = bytes.substr(0, 4096);
             std::string up = head;
             for (auto& ch : up) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
@@ -2013,13 +2107,7 @@ bool ImportView::LoadFile(const wxString& path) {
             else if (ok) canvas_->SetFocus();
             return ok;
         }
-        if (bytes.empty()) {
-            std::ifstream f(theme::s8(path), std::ios::binary);
-            if (!f) throw std::runtime_error("Cannot open the file.");
-            std::stringstream ss;
-            ss << f.rdbuf();
-            bytes = ss.str();
-        }
+        if (bytes.empty()) bytes = tf::readImportFile(theme::s8(path));
         if (ext == "qif") {
             if (tf::qifIsInvestment(bytes)) return LoadInvestments({tf::parseQifInvestments(bytes)});
             if (auto st = tf::qifAsStatement(bytes)) {
@@ -2056,7 +2144,10 @@ bool ImportView::LoadFile(const wxString& path) {
             stmts_ = tf::parseOfxText(bytes);
             if (stmts_.empty()) throw std::runtime_error("No statement found in this file.");
             auto& st = stmts_.front();
-            auto mapped = tf::findAccountForStatement(*ctx_.ledger, st);
+            // the account the file's number names, only when exactly one fits (else the review asks)
+            auto guess = tf::guessAccountForStatement(*ctx_.ledger, st.acctId);
+            acctAmbiguous_ = guess.ambiguous;
+            auto mapped = guess.id;
             tf::Id acct = mapped && tf::statementRefusal(*ctx_.ledger, *mapped, st).empty() ? *mapped : tf::kNoId;
             if (acct == tf::kNoId) {
                 for (auto& a : ctx_.ledger->accounts())
@@ -2255,7 +2346,14 @@ void ImportView::TidyPayees() {
     }
 }
 
+void ImportView::ToggleRememberAcctId() {
+    if (!plan_ || plan_->acctIdCheck.state != tf::AcctIdMemory::Conflict) return;
+    plan_->rememberAcctId = !plan_->rememberAcctId;
+    UpdateChrome();
+}
+
 void ImportView::ToggleInclude(int item) {
+    if (item == Row::kAcctIdItem) return ToggleRememberAcctId();
     if (!plan_ || item < 0 || item >= static_cast<int>(plan_->items.size())) return;
     auto& it = plan_->items[item];
     if (it.action == tf::OfxAction::Duplicate) return;
@@ -2265,10 +2363,20 @@ void ImportView::ToggleInclude(int item) {
 
 void ImportView::SetSectionIncluded(Row::Kind kind, bool on) {
     if (!plan_) return;
+    if (kind == Kind::AcctId) {
+        if (plan_->acctIdCheck.state == tf::AcctIdMemory::Conflict) plan_->rememberAcctId = on;
+        UpdateChrome();
+        return;
+    }
     for (auto& it : plan_->items) {
         if (it.action == tf::OfxAction::Duplicate) continue;
         bool isNew = it.action == tf::OfxAction::New;
-        if (static_cast<int>(kind) == -1 || (kind == Kind::New && isNew) || (kind == Kind::Match && !isNew)) it.include = on;
+        bool rewrite = it.action == tf::OfxAction::Match && it.transfer;
+        // the master box (-1) acts on new and matched rows; a rewrite is ticked only by itself or its section
+        if (static_cast<int>(kind) == -1 ? !rewrite
+                                         : (kind == Kind::New && isNew) || (kind == Kind::Match && !isNew && !rewrite) ||
+                                               (kind == Kind::Rewrite && rewrite))
+            it.include = on;
     }
     UpdateChrome();
 }
@@ -2365,12 +2473,20 @@ void ImportView::DoImport() {
         tf::OfxApplyResult res;
         tf::Id pid = tf::kNoId;
         const tf::Money before = ctx_.ledger->balance(plan.accountId, std::nullopt, false);
-        ctx_.run(tf::makeSnapshot("Import " + theme::s8(wxFileName(path_).GetFullName()), [&](tf::Ledger& l) {
-            tf::DbTxn tx(l.db());
-            if (prof) pid = tf::csv::saveProfile(l, *prof);
-            res = tf::applyOfxImport(l, plan);
-            tx.commit();
-        }));
+        try {
+            ctx_.run(tf::makeSnapshot("Import " + theme::s8(wxFileName(path_).GetFullName()), [&](tf::Ledger& l) {
+                tf::DbTxn tx(l.db());
+                if (prof) pid = tf::csv::saveProfile(l, *prof);
+                res = tf::applyOfxImport(l, plan);
+                tx.commit();
+            }));
+        } catch (const std::exception& e) {
+            ctx_.ledger->reload();
+            wxMessageBox(theme::u8(e.what()) + "\n\nNothing was imported.", "Import", wxICON_INFORMATION | wxOK, this);
+            Replan(plan.accountId);
+            UpdateChrome();
+            return;
+        }
         if (prof)
             if (auto saved = tf::csv::profileById(*ctx_.ledger, pid)) {
                 csvProfileName_ = theme::u8(saved->name);
@@ -2402,6 +2518,9 @@ void ImportView::DoImport() {
         auto a = ctx_.ledger->account(lastAccount_);
         result_ = wxString::Format("%d added, %d matched to existing, %d duplicates skipped into ", res.added, res.matched, res.duplicates) +
                   (a ? theme::u8(a->name) : wxString()) + ".";
+        if (res.rewritten && ctx_.setStatus)
+            ctx_.setStatus(wxString::Format("Imported. %d existing transaction%s became the transfer to ", res.rewritten, res.rewritten == 1 ? "" : "s") +
+                           (a ? theme::u8(a->name) : wxString()) + ". Ctrl+Z undoes all of it.");
         stage_ = Stage::Done;
         BuildDone();
         plan_.reset();
@@ -2428,7 +2547,9 @@ void ImportView::UpdateChrome() {
     BuildInvModel();
     const bool inv = stage_ == Stage::PreviewInv;
     cancel_->Show(Cancellable());
-    flip_->Show(ofx && (csv_ || qifStmt_) && OwedView());
+    // shown for a card or loan, and whenever the signs are flipped (a profile's flip into a bank
+    // account must be undoable where it is seen)
+    flip_->Show(ofx && (csv_ || qifStmt_) && (OwedView() || (csv_ ? csvMap_.flipSign : qifFlipped_)));
     if (map_->IsShown() != mapping) {
         map_->Show(mapping);
         canvas_->Show(!mapping);
@@ -2459,11 +2580,12 @@ void ImportView::UpdateChrome() {
     } else if (ofx && plan_) {
         int n = IncludedCount();
         // say exactly what happens: new items are added, matched ones are only marked cleared
-        int add = sum_.newIncluded, clr = sum_.matchIncluded;
-        wxString lab = "Import";
-        if (add && clr) lab = wxString::Format("Import: add %d, clear %d", add, clr);
-        else if (add) lab = wxString::Format("Import: add %d", add);
-        else if (clr) lab = wxString::Format("Import: clear %d", clr);
+        int add = sum_.newIncluded, clr = sum_.matchIncluded, chg = sum_.rewriteIncluded;
+        wxString lab;
+        if (add) lab += wxString::Format("add %d", add);
+        if (clr) lab += (lab.empty() ? wxString() : wxString(", ")) + wxString::Format("clear %d", clr);
+        if (chg) lab += (lab.empty() ? wxString() : wxString(", ")) + wxString::Format("change %d", chg);
+        lab = lab.empty() ? wxString("Import") : "Import: " + lab;
         import_->SetLabelText(lab);
         import_->SetEnabledLook(n > 0);
         auto& st = plan_->stmt;
@@ -2474,12 +2596,16 @@ void ImportView::UpdateChrome() {
                   wxString::Format("%d rows", static_cast<int>(st.txns.size())) + kDot + theme::date(st.start) + " " + kDash + " " +
                   theme::date(st.end) + kDot +
                   wxString::Format("%d new, %d matched, %d already in register", plan_->count(tf::OfxAction::New),
-                                   plan_->count(tf::OfxAction::Match), plan_->count(tf::OfxAction::Duplicate));
+                                   plan_->count(tf::OfxAction::Match) - plan_->countRewrites(), plan_->count(tf::OfxAction::Duplicate));
         } else {
             sub = wxString::Format("%d bank transactions", static_cast<int>(st.txns.size())) + kDot + theme::date(st.start) + " " + kDash + " " +
                   theme::date(st.end) + kDot + wxString::Format("%d new, %d matched, %d already imported", plan_->count(tf::OfxAction::New),
-                                                                  plan_->count(tf::OfxAction::Match), plan_->count(tf::OfxAction::Duplicate));
+                                                                  plan_->count(tf::OfxAction::Match) - plan_->countRewrites(),
+                                                                  plan_->count(tf::OfxAction::Duplicate));
         }
+        if (int rw = plan_->countRewrites()) sub += kDot + wxString::Format("%d existing transaction%s to change", rw, rw == 1 ? "" : "s");
+        if (csv_ ? csvMap_.flipSign : qifFlipped_) sub += kDot + "signs flipped";
+        if (!sum_.notes.empty()) sub += kDot + sum_.notes;
         header_->SetSubtitle(sub);
     } else if (mapping) {
         auto& p = map_->Parsed();
@@ -2617,11 +2743,15 @@ void ImportView::ReplanInv(tf::Id account) {
     invPlan_ = std::make_unique<tf::InvPlan>(tf::planInvImport(*ctx_.ledger, account, old.stmt));
     for (auto& s : invPlan_->securities)
         for (auto& o : old.securities)
-            if (o.key == s.key && s.securityId == tf::kNoId && o.securityId == tf::kNoId) {
+            if (o.key == s.key && s.securityId == tf::kNoId && o.securityId == tf::kNoId && s.candidates.empty()) {
                 s.symbol = o.symbol;
                 s.name = o.name;
                 s.type = o.type;
             }
+    for (int i = 0; i < static_cast<int>(invPlan_->securities.size()); ++i)
+        for (auto& o : old.securities)
+            if (o.key == invPlan_->securities[i].key && o.matchedBy == "your choice" && invPlan_->securities[i].securityId == tf::kNoId)
+                tf::chooseInvSecurity(*ctx_.ledger, *invPlan_, i, o.securityId);
     for (size_t i = 0; i < invPlan_->items.size() && i < old.items.size(); ++i) {
         auto& n = invPlan_->items[i];
         auto& o = old.items[i];
@@ -2698,6 +2828,7 @@ void ImportView::BuildInvModel() {
     for (int i = 0; i < static_cast<int>(p.securities.size()); ++i) {
         auto& s = p.securities[i];
         if (s.securityId != tf::kNoId) ++invSum_.matchedSecs;
+        else if (!s.candidates.empty()) ++invSum_.conflictSecs;  // never created: the user picks one
         else {
             ++invSum_.newSecs;
             if (used.count(i)) invSum_.newSymbols += (invSum_.newSymbols.empty() ? wxString() : wxString(", ")) + InvSymbol(i);
@@ -2750,9 +2881,33 @@ void ImportView::EditInvSecurity(int sec) {
     if (!invPlan_ || sec < 0 || sec >= static_cast<int>(invPlan_->securities.size())) return;
     auto& s = invPlan_->securities[sec];
     if (s.securityId != tf::kNoId) return;
+    auto& L = *ctx_.ledger;
+    if (!s.candidates.empty()) {
+        // a conflict: the user says which security the file means (nothing is renamed or re-pointed)
+        wxMenu menu;
+        std::vector<tf::Id> ids = s.candidates;
+        for (size_t i = 0; i < ids.size(); ++i)
+            if (auto x = tf::security(L, ids[i])) menu.Append(1000 + static_cast<int>(i), theme::u8(x->symbol + "  " + x->name));
+        int chosen = GetPopupMenuSelectionFromUser(menu, ScreenToClient(wxGetMousePosition()));
+        if (chosen < 1000 || chosen >= 1000 + static_cast<int>(ids.size())) return;
+        if (auto why = tf::chooseInvSecurity(L, *invPlan_, sec, ids[chosen - 1000]); !why.empty())
+            wxMessageBox(theme::u8(why), "Import", wxICON_INFORMATION | wxOK, this);
+        UpdateChrome();
+        return;
+    }
     wxString sym = wxGetTextFromUser("Symbol (ticker) of the new security " + theme::u8(s.name.empty() ? s.key : s.name) + ":",
                                      "New security", theme::u8(s.symbol), this);
     if (sym.empty()) return;  // cancelled
+    if (auto existing = tf::findSecurity(L, theme::s8(sym.Upper().Strip(wxString::both)))) {
+        // already in the book: the user may say the file's security is that one
+        if (wxMessageBox(theme::u8(existing->symbol) + " is already in your book (" + theme::u8(existing->name) +
+                             "). Is this file's security that one?",
+                         "Import", wxYES_NO | wxICON_QUESTION, this) == wxYES) {
+            tf::chooseInvSecurity(L, *invPlan_, sec, existing->id);
+            UpdateChrome();
+        }
+        return;
+    }
     wxString nm = wxGetTextFromUser("Its name:", "New security", theme::u8(s.name), this);
     s.symbol = theme::s8(sym.Upper().Strip(wxString::both));
     if (!nm.empty()) s.name = theme::s8(nm.Strip(wxString::both));

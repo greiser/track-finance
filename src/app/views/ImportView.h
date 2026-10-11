@@ -35,7 +35,11 @@ public:
 
     // One display row of the OFX review table (built from the plan + ledger, not in paint).
     struct Row {
-        enum class Kind { New, Match, Duplicate, Outstanding };
+        // Rewrite: a transaction already in another account that importing changes (its category
+        // becomes the transfer into this account); AcctId: the file's account number disagrees with
+        // what is remembered (one row: "remember" or just this time).
+        enum class Kind { New, Match, Duplicate, Outstanding, Rewrite, AcctId };
+        static constexpr int kAcctIdItem = -50;  // Row::item of the AcctId row
         Kind kind = Kind::New;
         int item = -1;             // index into plan items; -1 for Outstanding register items
         tf::Date date;
@@ -60,6 +64,10 @@ public:
         tf::Money clearedAfter;    // ... after applying the plan as currently selected
         tf::Money registerNow, registerAfter;
         int newIncluded = 0, matchIncluded = 0, outstanding = 0;
+        int rewrites = 0, rewriteIncluded = 0;
+        wxString rewriteNote;              // "Will change 1 existing transaction in Checking: Uncategorized -> transfer to Visa"
+        wxString acctIdNote;               // the AcctId section's explanation
+        wxString notes;                    // what the parser skipped ("Skipped 1 transaction: ...")
         tf::Money outstandingSum;
         tf::Money deposits, withdrawals;   // included bank items
         tf::OfxStatementTotals bank;       // the bank's own arithmetic (all items)
@@ -98,7 +106,7 @@ public:
         bool hasStmtCash = false;
         tf::Money stmtCash, cashNow, cashAfter;
         tf::Date stmtDate;
-        int matchedSecs = 0, newSecs = 0, nNew = 0, nIncluded = 0, errors = 0;
+        int matchedSecs = 0, newSecs = 0, conflictSecs = 0, nNew = 0, nIncluded = 0, errors = 0;
         wxString newSymbols;
     };
 
@@ -125,6 +133,8 @@ public:
     bool OwedView() const;
     // CSV / QIF statement into a card or loan: the file's signs the other way round.
     void FlipSigns();
+    // The AcctId row: remember the file's account number for this account, or just this time.
+    void ToggleRememberAcctId();
     // investment statement review
     const tf::InvPlan* InvPlan() const { return invPlan_.get(); }
     const InvSummary& InvSum() const { return invSum_; }
@@ -187,6 +197,8 @@ private:
     std::unique_ptr<tf::InvPlan> invPlan_;
     InvSummary invSum_;
     bool qifStmt_ = false;        // a one-register QIF reviewed like a statement
+    bool qifFlipped_ = false;     // its signs flipped by the user (kept across account changes)
+    int acctAmbiguous_ = 0;       // OFX: accounts the file's number fits equally (none was chosen)
     NavRequest returnTo_;
     bool hasReturn_ = false;
     std::vector<tf::OfxStatement> stmts_;
