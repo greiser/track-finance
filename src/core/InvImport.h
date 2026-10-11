@@ -79,14 +79,23 @@ InvStatement parseQifInvestments(const std::string& text);
 
 enum class InvImportAction { New, Duplicate, Match };
 
+// Matching a file's security to the book's never trusts the file to rename anything: an existing
+// security is matched only by an exact identifier (the CUSIP remembered from an earlier import, else
+// the ticker; a security's name only when the file gives neither, as a QIF does), and nothing the
+// file says changes an existing security's symbol, name or CUSIP. When the CUSIP names one security
+// and the ticker another, it is a conflict: shown in the review, never resolved by the import.
 struct InvPlanSecurity {
     std::string key;           // InvStmtItem::secKey
     InvSecurityInfo info;
     Id securityId = kNoId;     // matched existing security
-    std::string matchedBy;     // "ticker", "CUSIP", "name" or "" (new)
+    std::string matchedBy;     // "ticker", "CUSIP", "name", "your choice" or "" (new)
     // when securityId == kNoId the import creates it with these (editable before applying):
     std::string symbol, name;
     SecurityType type = SecurityType::Stock;
+    // Conflict (securityId stays kNoId and nothing is created until the user picks one of
+    // `candidates` in the review; its rows can't be imported before): plain words for the review.
+    std::string conflict;
+    std::vector<Id> candidates;
 };
 
 struct InvPlanItem {
@@ -118,10 +127,14 @@ InvPlan planInvImport(const Ledger& l, Id accountId, const InvStatement& st);
 // Recomputes item.error for every included New item (e.g. after the user edited a security symbol
 // or a transfer account); clears it on the others.
 void revalidateInvPlan(const Ledger& l, InvPlan& plan);
+// The user's pick in the review: an existing security for plan.securities[sec] (a conflict's
+// candidate, or the security a new one's typed symbol names). "" when done, else why not.
+std::string chooseInvSecurity(const Ledger& l, InvPlan& plan, int sec, Id securityId);
 
 struct InvApplyResult { int added = 0, matched = 0, duplicates = 0, securitiesCreated = 0; };
 // All or nothing in one DbTxn: creates the missing securities used by included New items, remembers
-// "sec_uid:<type>:<uniqueId>" = security id in meta, records every included New item (date order;
+// "sec_uid:<type>:<uniqueId>" = security id in meta when no security is remembered for that id yet
+// (an existing different mapping is never replaced), records every included New item (date order;
 // on a day transfers in and acquisitions before disposals) and stamps its FITID (cash split, else
 // the holding split) marked Cleared; Match items: FITID + Cleared on the matched split. Throws
 // std::invalid_argument naming the item ("09/22/2026 Sell 12 AAPL: <reason>"); nothing is written then.

@@ -18,6 +18,24 @@
 
 namespace tf {
 
+// ---- limits for files from outside (anyone can hand a user an OFX, QIF or CSV file) ----
+// A bank, card or brokerage export is kilobytes; a whole-book QIF a few megabytes.
+constexpr size_t kMaxImportBytes = 64u << 20;
+// Transactions (statement items, CSV rows, QIF records) one file may hold.
+constexpr size_t kMaxImportItems = 200000;
+// The largest amount one imported item may carry: 100 billion (in cents). At most kMaxImportItems
+// of them sum to far less than Money's range, so no statement total or balance can overflow.
+constexpr int64_t kMaxImportCents = 10'000'000'000'000LL;
+// Reads a file to import; throws std::runtime_error with a plain message when it can't be opened
+// or is larger than kMaxImportBytes.
+std::string readImportFile(const std::string& path);
+// Throws std::runtime_error when a file holds more than kMaxImportItems transactions.
+void checkImportItemCount(size_t n);
+// A bank's transaction id as stored (splits.fitid): kept as is when it is at most 255 bytes of
+// printable text (the OFX limit), else "h:" + the SHA-256 of what the file said, so a crafted id
+// (megabytes long, control characters) is stored at a fixed size and still never collides.
+std::string normalizeFitid(const std::string& raw);
+
 struct OfxTxn {
     std::string type;  // TRNTYPE
     Date posted;
@@ -40,6 +58,7 @@ struct OfxStatement {
     std::optional<Money> ledgerBalance;
     Date ledgerBalanceDate;
     std::vector<OfxTxn> txns;
+    std::vector<std::string> notes;  // plain sentences for items the parser skipped
 };
 
 std::vector<OfxStatement> parseOfxText(const std::string& text);
@@ -72,16 +91,50 @@ struct OfxPlanItem {
     std::string newCategoryPath;
     // Match of a transfer: the item is already in the book from the other account's side (a card
     // payment imported with the checking statement, still filed under a category). matchedSplitId
-    // is that category split; applying moves it into this account (bank id stamped, cleared), so
-    // the payment becomes one transfer instead of a duplicate.
+    // is that category split; applying changes only its category to this account (bank id stamped,
+    // cleared), so the payment becomes one transfer instead of a duplicate. This rewrites an
+    // existing transaction, so the review lists it on its own and `include` starts on only when the
+    // category is Uncategorized (transferUncategorized).
     bool transfer = false;
     Id transferFrom = kNoId;     // the account the payment came from (or went to)
+    Id transferCategory = kNoId; // the category the existing transaction is filed under now
+    bool transferUncategorized = false;
+    // New: a transaction in another account that looks like this item's other side but may not be
+    // changed (reconciled, in a closed account, a split or investment transaction): shown as a
+    // possible match, never rewritten. The item starts left out; ticking it adds it as new.
+    Id possibleTxnId = kNoId;
+    Id possibleFrom = kNoId;
+    std::string possibleWhy;     // "reconciled", "a split transaction", ...
 };
+
+// What importing does with the file's account id (OFX ACCTID) for the target account.
+enum class AcctIdMemory {
+    None,      // the file names no account id
+    Same,      // already remembered for this account
+    New,       // nothing remembered for it anywhere: remembered when the import is committed
+    Conflict,  // this account remembers another id, or another account remembers this one
+};
+struct AcctIdCheck {
+    AcctIdMemory state = AcctIdMemory::None;
+    std::string fileId;          // what the file says
+    std::string remembered;      // Conflict: the id the target account remembers ("" when none)
+    Id otherAccount = kNoId;     // Conflict: another account that remembers fileId
+};
+AcctIdCheck checkAcctIdMemory(const Ledger& ledger, Id accountId, const std::string& fileAcctId);
 
 struct OfxPlan {
     Id accountId = kNoId;
     OfxStatement stmt;
     std::vector<OfxPlanItem> items;
+    // Remember stmt.acctId for accountId on apply: on for AcctIdMemory::New, off for a Conflict
+    // until the user ticks "remember" in the review (unticked = just this time).
+    AcctIdCheck acctIdCheck;
+    bool rememberAcctId = false;
+    int countRewrites() const {
+        int n = 0;
+        for (auto& i : items) n += (i.action == OfxAction::Match && i.transfer);
+        return n;
+    }
     int count(OfxAction a) const {
         int n = 0;
         for (auto& i : items) n += (i.action == a);
@@ -94,9 +147,22 @@ struct OfxImportOptions {
 };
 
 // Finds the ledger account for a statement: by stored ofx_acct_id (remembered from the last
-// import), else by the account number in the account's details (in full, else a unique last-four
-// match), else by "...1234" in an account's description; nullopt when none.
+// import), else by the account number in the account's details (in full, else a last-four
+// match), else by "...1234" in an account's description. Every step needs exactly one open
+// account: two accounts ending in 3391 are not guessed between (`ambiguous` counts them and the
+// review asks). nullopt when none.
+struct AccountGuess {
+    std::optional<Id> id;
+    int ambiguous = 0;           // > 1: that many accounts fit equally well, none chosen
+};
+AccountGuess guessAccountForStatement(const Ledger& ledger, const std::string& acctId);
 std::optional<Id> findAccountForStatement(const Ledger& ledger, const OfxStatement& st);
+// "" when the existing transaction holding `categorySplitId` may become a transfer into
+// `targetAccountId` by changing only that split's category, else why not ("it is reconciled", ...).
+// The same rules as editing it by hand: exactly two lines, a category on one and an open bank,
+// card or loan account on the other, nothing reconciled, not an investment transaction, and the
+// target an open account.
+std::string transferRewriteRefusal(const Ledger& ledger, Id categorySplitId, Id targetAccountId);
 OfxPlan planOfxImport(const Ledger& ledger, Id accountId, const OfxStatement& st, const OfxImportOptions& opt = {});
 // Turns New items that are transfers already in the book from the other side into Match items
 // (OfxPlanItem::transfer): a two-split transaction in another bank, card or loan account for the
@@ -111,9 +177,13 @@ void matchTransfers(const Ledger& ledger, OfxPlan& plan, const OfxImportOptions&
 std::string statementRefusal(const Ledger& ledger, Id accountId, const OfxStatement& st);
 
 struct OfxApplyResult {
-    int added = 0, matched = 0, duplicates = 0;
+    int added = 0, matched = 0, duplicates = 0, rewritten = 0;
 };
-// Applies the plan in one DB transaction; also remembers st.acctId on the account for next time.
+// Applies the plan in one DB transaction; remembers st.acctId on the account only when
+// plan.rememberAcctId (never replacing a different id silently: the plan's check must still hold).
+// Each included transfer rewrite is checked again (transferRewriteRefusal, and the transaction
+// still as planned) and goes through Ledger::updateTransaction like an edit by hand, changing only
+// the category line; otherwise std::invalid_argument is thrown and nothing is written.
 OfxApplyResult applyOfxImport(Ledger& ledger, const OfxPlan& plan);
 
 // "DEBIT WALGREENS #4412" -> "Walgreens"; used for payee proposals.

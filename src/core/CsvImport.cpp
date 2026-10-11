@@ -1291,6 +1291,7 @@ Parsed parse(std::string_view bytes, const Mapping& m) {
     p.skippedLeading.assign(recs.begin(), recs.begin() + lead);
     p.skippedTrailing.assign(recs.end() - tail, recs.end());
     std::vector<Record> table(recs.begin() + lead, recs.end() - tail);
+    checkImportItemCount(table.size() > 0 ? table.size() - 1 : 0);
     std::vector<std::string> hdr;
     if (m.header && !table.empty()) {
         hdr = table.front().fields;
@@ -1365,6 +1366,10 @@ Parsed parse(std::string_view bytes, const Mapping& m) {
             row.errors.push_back({-1, "No amount column chosen"});
         }
         if (m.flipSign) row.amount = -row.amount;
+        if (row.amount.cents > kMaxImportCents || row.amount.cents < -kMaxImportCents) {
+            row.errors.push_back({cAmt >= 0 ? cAmt : cDeb >= 0 ? cDeb : cCred, "Amount too large"});
+            row.amount = Money();
+        }
         row.payee = collapseSpaces(get(cPayee));
         row.memo = collapseSpaces(get(cMemo));
         row.category = collapseSpaces(get(cCat));
@@ -1373,7 +1378,10 @@ Parsed parse(std::string_view bytes, const Mapping& m) {
         if (row.num == "0") row.num.clear();
         if (row.payee.empty() && !row.memo.empty()) row.payee = row.memo;
         if (cBal >= 0)
-            if (std::string v = get(cBal); !v.empty()) row.balance = parseAmount(v, m.numbers);
+            if (std::string v = get(cBal); !v.empty()) {
+                row.balance = parseAmount(v, m.numbers);
+                if (row.balance && (row.balance->cents > kMaxImportCents || row.balance->cents < -kMaxImportCents)) row.balance.reset();
+            }
         p.rows.push_back(std::move(row));
     }
     // order of the file and totals

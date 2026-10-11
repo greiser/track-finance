@@ -19,13 +19,20 @@ src/core/            ledger_core: UI-independent static library (no wx)
                      duplicate / delete / default; the active budget is remembered in the book
   QifImport.h        multi-account QIF, transfers paired, splits, category creation
   OfxImport.h        OFX 1.x/2.x parse -> plan (Match / New / Duplicate by FITID) -> apply; finds the account by the
-                     remembered OFX id, the account number (full or last four) or "...1234" in its notes; refuses a card
-                     statement into an asset account; a payment already imported from the other account (still under a
-                     category) matches as the transfer instead of a duplicate
+                     remembered OFX id, the account number (full or last four) or "...1234" in its notes, only when
+                     exactly one open account fits; refuses a card statement into an asset account; a payment already
+                     imported from the other account (still under a category) becomes the transfer as a reviewed edit
+                     of that transaction (category only; ticked by default only for Uncategorized; reconciled, closed,
+                     split and investment transactions are shown as possible matches and never changed); the file's
+                     account id is remembered on commit, and a different remembered id is replaced only when the user
+                     ticks "remember". Files are untrusted: size (64 MB), item count (200,000), amounts (100 billion)
+                     and FITIDs (255 printable bytes, else hashed) are bounded
   InvImport.h        investment statements: OFX INVSTMTRS (bank lines, buys, sells, income, reinvestments, share
                      transfers, splits, SECLIST) and QIF !Type:Invst (Buy ... MiscExp and the X variants) -> plan
-                     (securities by ticker / CUSIP / name or created; duplicates by FITID or date + action + security +
-                     shares + amount; transfers already entered matched) -> apply as Invest.h transactions in one DbTxn
+                     (securities by remembered CUSIP or ticker, a name only in a QIF, or created; a CUSIP and ticker
+                     naming two securities is a conflict the user resolves; a file never renames a security or
+                     re-points a remembered CUSIP; duplicates by FITID or date + action + security + shares + amount;
+                     transfers already entered matched) -> apply as Invest.h transactions in one DbTxn
   CsvImport.h        CSV / delimited bank exports: encoding, delimiter, quoting, junk lines, header, column roles,
                      date order, number and negative styles detected; parse with per-cell errors and a running
                      balance check; rows -> bank items with stable ids; duplicate matching (date window + amount +

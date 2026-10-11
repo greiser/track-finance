@@ -265,6 +265,20 @@ std::pair<std::string, std::string> secIdOf(const XTree& x, int node) {
 
 int64_t absQ(std::optional<int64_t> v) { return v ? (*v < 0 ? -*v : *v) : 0; }
 
+// The largest numbers one statement item may carry (a file can say anything): a billion shares, ten
+// million a share, and kMaxImportCents of money. Beyond them the item is a problem for the review,
+// never arithmetic that overflows.
+constexpr int64_t kMaxImportQty = 1'000'000'000LL * kQtyScale;
+constexpr int64_t kMaxImportPrice = 10'000'000LL * kPriceScale;
+bool hugeMoney(Money m) { return m.cents > kMaxImportCents || m.cents < -kMaxImportCents; }
+bool sizesOk(const InvStmtItem& it) {
+    return it.qty >= 0 && it.qty <= kMaxImportQty && it.price >= 0 && it.price <= kMaxImportPrice && !hugeMoney(it.commission) &&
+           !hugeMoney(it.amount) && !hugeMoney(it.total) && it.splitNum <= kMaxImportQty && it.splitDen <= kMaxImportQty;
+}
+const char* kTooLarge = "The statement's numbers for this item are too large to be real.";
+const char* kNegativeBuy = "The statement shows a purchase of a negative number of shares.";
+const char* kNegativePrice = "The statement shows a negative price per share.";
+
 }  // namespace
 
 // ---------------------------------------------------------------- statement
@@ -348,7 +362,7 @@ std::vector<InvStatement> parseOfxInvestments(const std::string& text) {
                 InvStmtItem it;
                 it.rawType = tag;
                 int tran = x.find(k, "INVTRAN");
-                it.fitid = trim(x.text(tran, "FITID"));
+                it.fitid = normalizeFitid(trim(x.text(tran, "FITID")));
                 it.memo = x.text(tran, "MEMO");
                 it.date = ofxDate(x.text(tran, "DTTRADE"));
                 if (!it.date.valid()) it.date = ofxDate(x.text(tran, "DTSETTLE"));
@@ -362,13 +376,23 @@ std::vector<InvStatement> parseOfxInvestments(const std::string& text) {
                 bool known = true, usesSec = false;
                 bool buy = tag == "BUYSTOCK" || tag == "BUYMF" || tag == "BUYOTHER" || tag == "BUYDEBT";
                 bool sell = tag == "SELLSTOCK" || tag == "SELLMF" || tag == "SELLOTHER" || tag == "SELLDEBT";
+                try {
                 if (buy || sell) {
                     it.action = buy ? InvAction::Buy : InvAction::Sell;
                     usesSec = true;
                     it.qty = absQ(units);
                     it.price = absQ(price);
                     it.commission = fees;
-                    totalWins(it, total);
+                    if (buy && units && *units < 0) it.problem = kNegativeBuy;
+                    else if (price && *price < 0) it.problem = kNegativePrice;
+                    else if (total && hugeMoney(*total)) it.problem = kTooLarge;
+                    if (!sizesOk(it)) {
+                        it.problem = kTooLarge;
+                    } else {
+                        std::string first = it.problem;
+                        totalWins(it, total);
+                        if (!first.empty()) it.problem = first;
+                    }
                 } else if (tag == "INCOME") {
                     std::string kind = upper(trim(x.text(k, "INCOMETYPE")));
                     it.incomeKind = kind.empty() ? "DIV" : kind;
@@ -395,7 +419,7 @@ std::vector<InvStatement> parseOfxInvestments(const std::string& text) {
                     int stt = x.find(k, "STMTTRN");
                     std::string type = upper(trim(x.text(stt, "TRNTYPE")));
                     it.rawType = "INVBANKTRAN " + type;
-                    it.fitid = trim(x.text(stt, "FITID"));
+                    it.fitid = normalizeFitid(trim(x.text(stt, "FITID")));
                     it.date = ofxDate(x.text(stt, "DTPOSTED"));
                     if (!it.date.valid()) it.date = ofxDate(x.text(stt, "DTUSER"));
                     it.name = x.text(stt, "NAME");
@@ -446,6 +470,10 @@ std::vector<InvStatement> parseOfxInvestments(const std::string& text) {
                 } else {
                     known = false;
                 }
+                } catch (const std::overflow_error&) {
+                    it.problem = kTooLarge;  // shares x price beyond any amount
+                }
+                if (known && it.problem.empty() && !sizesOk(it)) it.problem = kTooLarge;
                 if (!known) {
                     auto& s = skipped[tag];
                     if (s.first++ == 0) {
@@ -460,6 +488,8 @@ std::vector<InvStatement> parseOfxInvestments(const std::string& text) {
                 }
                 if (usesSec) {
                     it.secKey = key;
+                    // an item naming a security the SECLIST does not describe: known by its id only
+                    // (never matched to a book security by a guess; the review asks for a symbol)
                     if (!key.empty() && !st.security(key)) {
                         InvSecurityInfo s;
                         s.uniqueId = key;
@@ -467,6 +497,7 @@ std::vector<InvStatement> parseOfxInvestments(const std::string& text) {
                         st.securities.push_back(s);
                     }
                 }
+                checkImportItemCount(st.items.size() + 1);
                 st.items.push_back(std::move(it));
             }
         }
@@ -645,18 +676,27 @@ InvStatement parseQifInvestments(const std::string& text) {
             if (sec) it.secKey = resolve(y);
         };
         bool ok = true;
+        try {
         if (b == "buy" || b == "sell") {
             it.action = b == "buy" ? InvAction::Buy : InvAction::Sell;
             it.secKey = resolve(y);
             it.qty = absQ(q);
             it.price = absQ(p);
             it.commission = o.value_or(Money()).abs();
-            if (amtT) {
+            if (b == "buy" && q && *q < 0) it.problem = kNegativeBuy;
+            else if (p && *p < 0) it.problem = kNegativePrice;
+            if (!sizesOk(it) || (amtT && hugeMoney(*amtT))) {
+                it.problem = kTooLarge;
+            } else if (amtT) {
                 Money net = it.action == InvAction::Buy ? tAbs - it.commission : tAbs + it.commission;
                 if (it.price == 0 && it.qty > 0 && net.cents > 0) it.price = priceOf(net, it.qty);
                 if (it.qty == 0 && it.price > 0 && net.cents > 0) it.qty = mulDivRound(net.cents, kQtyScale * kPriceScale / 100, it.price);
             }
-            totalWins(it, amtT ? std::optional<Money>(tAbs) : std::nullopt);
+            if (it.problem != kTooLarge) {
+                std::string first = it.problem;
+                totalWins(it, amtT ? std::optional<Money>(tAbs) : std::nullopt);
+                if (!first.empty()) it.problem = first;
+            }
         } else if (b == "div") {
             income(InvAction::Dividend, "DIV", true);
         } else if (b == "intinc") {
@@ -716,6 +756,10 @@ InvStatement parseQifInvestments(const std::string& text) {
         } else {
             ok = false;
         }
+        } catch (const std::overflow_error&) {
+            it.problem = kTooLarge;  // shares x price beyond any amount
+        }
+        if (ok && it.problem.empty() && (!sizesOk(it) || (amtX && hugeMoney(*amtX)) || (amtT && hugeMoney(*amtT)))) it.problem = kTooLarge;
         if (!ok) {
             std::string key = raw.empty() ? "(no action)" : raw;
             auto& s = skipped[key];
@@ -747,6 +791,7 @@ InvStatement parseQifInvestments(const std::string& text) {
             made = {it};
         }
         for (auto& m : made) {
+            if (m.problem.empty() && !sizesOk(m)) m.problem = kTooLarge;
             Money amt = (m.action == InvAction::Buy || m.action == InvAction::Sell) ? m.total : m.amount;
             std::string k = std::to_string(m.date.ymd) + "|" + std::to_string(static_cast<int>(m.action)) + "|" + m.rawType + "|" +
                             m.secKey + "|" + std::to_string(m.qty) + "|" + std::to_string(amt.cents);
@@ -754,6 +799,7 @@ InvStatement parseQifInvestments(const std::string& text) {
             m.fitid = "qif:" + hex16(fnv1a(k + "|" + std::to_string(n)));
             if (!st.start.valid() || m.date < st.start) st.start = m.date;
             if (!st.end.valid() || m.date > st.end) st.end = m.date;
+            checkImportItemCount(st.items.size() + 1);
             st.items.push_back(std::move(m));
         }
     }
@@ -804,15 +850,12 @@ bool transferTarget(const std::set<Id>& mine, const Account& a) {
 
 Id proposeTransferAccount(const Ledger& l, const std::set<Id>& mine, const InvStmtItem& it) {
     if (!it.transferAccount.empty()) {
+        // the account the file names, if it is open (a closed one is never proposed: the user picks)
         for (auto& a : l.accounts())
-            if (transferTarget(mine, a) && iequals(a.fullName, it.transferAccount)) return a.id;
-        Id hidden = kNoId;
-        for (auto& a : l.accounts()) {
-            if (!transferTarget(mine, a) || !iequals(a.name, it.transferAccount)) continue;
-            if (!a.hidden) return a.id;
-            if (hidden == kNoId) hidden = a.id;
-        }
-        return hidden;
+            if (transferTarget(mine, a) && !a.hidden && iequals(a.fullName, it.transferAccount)) return a.id;
+        for (auto& a : l.accounts())
+            if (transferTarget(mine, a) && !a.hidden && iequals(a.name, it.transferAccount)) return a.id;
+        return kNoId;
     }
     std::string text = upper(it.name + " " + it.memo);
     Id best = kNoId;
@@ -839,6 +882,8 @@ std::string uidMetaKey(const InvSecurityInfo& s) {
 
 void matchSecurity(const Ledger& l, const std::vector<Security>& existing, InvPlanSecurity& ps) {
     const auto& in = ps.info;
+    ps.conflict.clear();
+    ps.candidates.clear();
     auto hit = [&](const Security& s, const std::string& by) {
         ps.securityId = s.id;
         ps.matchedBy = by;
@@ -846,22 +891,49 @@ void matchSecurity(const Ledger& l, const std::vector<Security>& existing, InvPl
         ps.name = s.name;
         ps.type = s.type;
     };
-    if (!in.ticker.empty())
-        if (auto s = findSecurity(l, in.ticker)) return hit(*s, "ticker");
+    const std::string idType = in.uniqueIdType.empty() ? std::string("CUSIP") : upper(in.uniqueIdType);
+    std::optional<Security> byTicker, byUid;
+    if (!in.ticker.empty()) byTicker = findSecurity(l, in.ticker);
     if (!in.uniqueId.empty()) {
         std::string v = l.meta(uidMetaKey(in));
-        if (!v.empty()) {
-            Id id = std::strtoll(v.c_str(), nullptr, 10);
-            if (auto s = security(l, id)) return hit(*s, in.uniqueIdType.empty() ? std::string("CUSIP") : upper(in.uniqueIdType));
-        }
+        if (!v.empty()) byUid = security(l, std::strtoll(v.c_str(), nullptr, 10));
     }
+    if (byTicker && byUid && byTicker->id != byUid->id) {
+        // the file's two identifiers name two different securities: the review shows it, the user picks
+        ps.securityId = kNoId;
+        ps.matchedBy.clear();
+        ps.candidates = {byUid->id, byTicker->id};
+        ps.conflict = idType + " " + in.uniqueId + " is " + byUid->symbol + " in your book, but the file calls it " + in.ticker +
+                      ", which is another security (" + byTicker->name + ")";
+        ps.symbol = in.ticker;
+        ps.name = in.name;
+        ps.type = in.type;
+        return;
+    }
+    if (byUid) return hit(*byUid, idType);
+    if (byTicker) return hit(*byTicker, "ticker");
     // a QIF security known only by what the Y line says: "VTI"
     bool qifTicker = in.uniqueId.empty() && in.ticker.empty() && tickerLooking(in.name);
     if (qifTicker)
         if (auto s = findSecurity(l, in.name)) return hit(*s, "ticker");
-    if (!in.name.empty())
+    // A name identifies a security only when the file gives no ticker and no id (a QIF), and only
+    // when exactly one security has it.
+    if (in.ticker.empty() && in.uniqueId.empty() && !in.name.empty()) {
+        std::vector<const Security*> same;
         for (auto& s : existing)
-            if (iequals(trim(s.name), trim(in.name))) return hit(s, "name");
+            if (iequals(trim(s.name), trim(in.name))) same.push_back(&s);
+        if (same.size() == 1) return hit(*same.front(), "name");
+        if (same.size() > 1) {
+            ps.securityId = kNoId;
+            ps.matchedBy.clear();
+            for (auto* s : same) ps.candidates.push_back(s->id);
+            ps.conflict = std::to_string(same.size()) + " securities in your book are named " + trim(in.name);
+            ps.symbol.clear();
+            ps.name = in.name;
+            ps.type = in.type;
+            return;
+        }
+    }
     // new
     ps.securityId = kNoId;
     ps.matchedBy.clear();
@@ -1083,7 +1155,8 @@ void revalidateInvPlan(const Ledger& l, InvPlan& plan) {
             used[static_cast<size_t>(it.security)] = true;
     std::map<std::string, int> symbols;
     for (size_t i = 0; i < plan.securities.size(); ++i)
-        if (used[i] && plan.securities[i].securityId == kNoId) ++symbols[upper(trim(plan.securities[i].symbol))];
+        if (used[i] && plan.securities[i].securityId == kNoId && plan.securities[i].candidates.empty())
+            ++symbols[upper(trim(plan.securities[i].symbol))];
 
     for (auto& pi : plan.items) {
         pi.error.clear();
@@ -1103,6 +1176,10 @@ void revalidateInvPlan(const Ledger& l, InvPlan& plan) {
                 continue;
             }
             auto& ps = plan.securities[static_cast<size_t>(pi.security)];
+            if (ps.securityId == kNoId && !ps.candidates.empty()) {
+                pi.error = "Security conflict: " + ps.conflict + ". Choose which security it is (Security conflicts, below).";
+                continue;
+            }
             if (ps.securityId == kNoId) {
                 std::string label = ps.name.empty() ? ps.key : ps.name;
                 Security s;
@@ -1151,11 +1228,31 @@ void revalidateInvPlan(const Ledger& l, InvPlan& plan) {
             auto* o = l.account(pi.otherAccountId);
             if (!o) pi.error = it.action == InvAction::TransferIn ? "Choose where the money comes from." : "Choose where the money goes.";
             else if (mine.count(o->id)) pi.error = "Choose an account other than this investment account.";
+            else if (o->hidden) pi.error = o->name + " is closed. Choose an open account.";
+            else if (o->placeholder) pi.error = o->name + " only groups other accounts. Choose one of them.";
             else if (isSecurityAccount(*o)) pi.error = "Transfer cash to or from a cash account, not a holding.";
             else if (o->type == AccountType::Income || o->type == AccountType::Expense)
                 pi.error = "Choose an account, not a category, for the transfer.";
         }
     }
+}
+
+std::string chooseInvSecurity(const Ledger& l, InvPlan& plan, int sec, Id securityId) {
+    if (sec < 0 || sec >= static_cast<int>(plan.securities.size())) return "That security is not in this file.";
+    auto& ps = plan.securities[static_cast<size_t>(sec)];
+    auto s = security(l, securityId);
+    if (!s) return "That security no longer exists.";
+    if (!ps.candidates.empty() && std::find(ps.candidates.begin(), ps.candidates.end(), securityId) == ps.candidates.end())
+        return "Choose one of the securities the file's identifiers name.";
+    ps.securityId = s->id;
+    ps.matchedBy = "your choice";
+    ps.symbol = s->symbol;
+    ps.name = s->name;
+    ps.type = s->type;
+    ps.conflict.clear();
+    ps.candidates.clear();
+    revalidateInvPlan(l, plan);
+    return {};
 }
 
 // ---------------------------------------------------------------- apply
@@ -1175,6 +1272,7 @@ InvApplyResult applyInvImport(Ledger& l, const InvPlan& planIn) {
     for (size_t i = 0; i < plan.securities.size(); ++i) {
         auto& ps = plan.securities[i];
         if (!used[i] || ps.securityId != kNoId) continue;
+        if (!ps.candidates.empty()) fail("Security conflict: " + ps.conflict + ". Choose which security it is first.");
         Security s;
         s.symbol = ps.symbol;
         s.name = ps.name;
@@ -1198,8 +1296,13 @@ InvApplyResult applyInvImport(Ledger& l, const InvPlan& planIn) {
                 ps.securityId = createSecurity(l, s);
                 ++r.securitiesCreated;
             }
-            if (ps.securityId != kNoId && !ps.info.uniqueId.empty())
-                l.setMeta(uidMetaKey(ps.info), std::to_string(ps.securityId));
+            // The file's CUSIP is remembered for the security its rows went to, only when nothing is
+            // remembered for it yet (or what was is gone): a file never re-points a known id.
+            if (used[i] && ps.securityId != kNoId && !ps.info.uniqueId.empty()) {
+                std::string cur = l.meta(uidMetaKey(ps.info));
+                if (cur.empty() || !security(l, std::strtoll(cur.c_str(), nullptr, 10)))
+                    l.setMeta(uidMetaKey(ps.info), std::to_string(ps.securityId));
+            }
         }
 
         std::vector<size_t> order;

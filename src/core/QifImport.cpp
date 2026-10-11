@@ -450,11 +450,7 @@ QifImportResult importQifText(Ledger& ledger, const std::string& text, const Qif
 }
 
 QifImportResult importQifFile(Ledger& ledger, const std::string& path, const QifImportOptions& opt) {
-    std::ifstream f(path, std::ios::binary);
-    if (!f) throw std::runtime_error("cannot open " + path);
-    std::stringstream ss;
-    ss << f.rdbuf();
-    return importQifText(ledger, ss.str(), opt);
+    return importQifText(ledger, readImportFile(path), opt);
 }
 
 }  // namespace tf
@@ -465,6 +461,7 @@ std::optional<OfxStatement> qifAsStatement(const std::string& text) {
     OfxStatement st;
     std::string type;
     bool inTxn = false, any = false;
+    int huge = 0;
     QifRecord rec;
     std::map<std::string, int> seen;
     auto flush = [&]() -> bool {
@@ -473,6 +470,11 @@ std::optional<OfxStatement> qifAsStatement(const std::string& text) {
         auto date = Date::parse(rec.get('D'));
         auto amt = Money::parse(rec.has('T') ? rec.get('T') : rec.get('U'));
         if (!date || !date->plausible() || !amt) return true;
+        if (amt->cents > kMaxImportCents || amt->cents < -kMaxImportCents) {  // beyond any real statement
+            ++huge;
+            return true;
+        }
+        checkImportItemCount(st.txns.size() + 1);
         OfxTxn t;
         t.posted = *date;
         t.amount = *amt;
@@ -518,6 +520,7 @@ std::optional<OfxStatement> qifAsStatement(const std::string& text) {
         else rec.f[line[0]] = line.substr(1);
     }
     if (!flush() || !any) return std::nullopt;
+    if (huge) st.notes.push_back("Skipped " + std::to_string(huge) + " transaction" + (huge == 1 ? "" : "s") + ": the amount is too large.");
     st.creditCard = type == "ccard";
     st.acctType = st.creditCard ? "CREDITCARD" : type == "oth l" ? "CREDITLINE" : "CHECKING";
     st.start = st.end = st.txns.front().posted;

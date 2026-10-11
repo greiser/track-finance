@@ -6,13 +6,45 @@
 #include <fstream>
 #include <set>
 #include <sstream>
+#include <stdexcept>
 #include <unordered_map>
 
 #include "AccountOps.h"
+#include "Sha256.h"
 
 namespace tf {
 
+std::string readImportFile(const std::string& path) {
+    std::ifstream f(path, std::ios::binary | std::ios::ate);
+    if (!f) throw std::runtime_error("Cannot open the file.");
+    auto size = static_cast<std::streamoff>(f.tellg());
+    if (size < 0) throw std::runtime_error("Cannot read the file.");
+    if (static_cast<uint64_t>(size) > kMaxImportBytes)
+        throw std::runtime_error("This file is " + std::to_string(static_cast<uint64_t>(size) >> 20) +
+                                 " MB. Bank, card and brokerage files are far smaller; files over " +
+                                 std::to_string(kMaxImportBytes >> 20) + " MB are not imported.");
+    std::string bytes(static_cast<size_t>(size), '\0');
+    f.seekg(0);
+    if (size > 0 && !f.read(bytes.data(), size)) throw std::runtime_error("Cannot read the file.");
+    return bytes;
+}
+
+void checkImportItemCount(size_t n) {
+    if (n > kMaxImportItems)
+        throw std::runtime_error("This file holds more than " + std::to_string(kMaxImportItems) +
+                                 " transactions, more than any statement or export. It is not imported.");
+}
+
+std::string normalizeFitid(const std::string& raw) {
+    bool ok = raw.size() <= 255;
+    for (unsigned char c : raw)
+        if (c < 0x20 || c == 0x7F) { ok = false; break; }
+    return ok ? raw : "h:" + sha256Hex(raw);
+}
+
 namespace {
+
+bool importableAmount(Money m) { return m.cents >= -kMaxImportCents && m.cents <= kMaxImportCents; }
 
 std::string trim(const std::string& s) {
     size_t a = 0, b = s.size();
@@ -183,6 +215,9 @@ std::vector<OfxStatement> parseOfxText(const std::string& text) {
     std::vector<std::string> path;
     OfxTxn curTxn;
     bool inTxn = false;
+    std::optional<Money> curAmt;  // TRNAMT as read: nullopt when missing or not a number
+    size_t total = 0;
+    int badAmounts = 0, hugeAmounts = 0;
     while (pos < text.size()) {
         size_t lt = text.find('<', pos);
         if (lt == std::string::npos) break;
@@ -194,8 +229,16 @@ std::vector<OfxStatement> parseOfxText(const std::string& text) {
         if (tag[0] == '/') {
             std::string name = tag.substr(1);
             if (name == "STMTTRN" && inTxn && st) {
-                // a transaction without a real date is not one the book can hold
-                if (curTxn.posted.valid() || curTxn.user.valid()) st->txns.push_back(curTxn);
+                // a transaction without a real date is not one the book can hold; nor is one whose
+                // amount can't be read ("1E5", "12.3.4") or is beyond any real statement: those are
+                // skipped and said, never imported as 0.00
+                checkImportItemCount(++total);
+                if (!curAmt) ++badAmounts;
+                else if (!importableAmount(*curAmt)) ++hugeAmounts;
+                else if (curTxn.posted.valid() || curTxn.user.valid()) {
+                    curTxn.amount = *curAmt;
+                    st->txns.push_back(curTxn);
+                }
                 inTxn = false;
             }
             // pop up to and including name
@@ -215,6 +258,7 @@ std::vector<OfxStatement> parseOfxText(const std::string& text) {
                 st->creditCard = (tag == "CCSTMTRS");
             } else if (tag == "STMTTRN") {
                 curTxn = OfxTxn();
+                curAmt.reset();
                 inTxn = true;
             }
             continue;
@@ -230,8 +274,8 @@ std::vector<OfxStatement> parseOfxText(const std::string& text) {
             if (tag == "TRNTYPE") curTxn.type = value;
             else if (tag == "DTPOSTED") curTxn.posted = ofxDate(value);
             else if (tag == "DTUSER") curTxn.user = ofxDate(value);
-            else if (tag == "TRNAMT") curTxn.amount = Money::parse(value).value_or(Money());
-            else if (tag == "FITID") curTxn.fitid = value;
+            else if (tag == "TRNAMT") curAmt = Money::parse(value);
+            else if (tag == "FITID") curTxn.fitid = normalizeFitid(value);
             else if (tag == "CHECKNUM") curTxn.checkNum = value;
             else if (tag == "NAME") curTxn.name = value;
             else if (tag == "PAYEE" && curTxn.name.empty()) curTxn.name = value;
@@ -241,7 +285,10 @@ std::vector<OfxStatement> parseOfxText(const std::string& text) {
             else if (tag == "ACCTID") st->acctId = value;
             else if (tag == "ACCTTYPE") st->acctType = value;
         } else if (parent == "LEDGERBAL") {
-            if (tag == "BALAMT") st->ledgerBalance = Money::parse(value);
+            if (tag == "BALAMT") {
+                st->ledgerBalance = Money::parse(value);
+                if (st->ledgerBalance && !importableAmount(*st->ledgerBalance)) st->ledgerBalance.reset();
+            }
             else if (tag == "DTASOF") st->ledgerBalanceDate = ofxDate(value);
         } else if (parent == "BANKTRANLIST") {
             if (tag == "DTSTART") st->start = ofxDate(value);
@@ -254,6 +301,9 @@ std::vector<OfxStatement> parseOfxText(const std::string& text) {
     if (out.empty()) throw std::runtime_error("OFX file contains no bank or credit card statement");
     for (auto& s : out)
         if (s.creditCard && s.acctType.empty()) s.acctType = "CREDITCARD";
+    auto plural = [](int n, const char* what) { return std::to_string(n) + " " + what + (n == 1 ? "" : "s"); };
+    if (badAmounts) out.front().notes.push_back("Skipped " + plural(badAmounts, "transaction") + ": the amount can't be read.");
+    if (hugeAmounts) out.front().notes.push_back("Skipped " + plural(hugeAmounts, "transaction") + ": the amount is too large.");
     return out;
 }
 
@@ -267,44 +317,98 @@ OfxStatementTotals statementTotals(const OfxStatement& st) {
     return t;
 }
 
-std::vector<OfxStatement> parseOfxFile(const std::string& path) {
-    std::ifstream f(path, std::ios::binary);
-    if (!f) throw std::runtime_error("cannot open " + path);
-    std::stringstream ss;
-    ss << f.rdbuf();
-    return parseOfxText(ss.str());
+std::vector<OfxStatement> parseOfxFile(const std::string& path) { return parseOfxText(readImportFile(path)); }
+
+AccountGuess guessAccountForStatement(const Ledger& ledger, const std::string& acctId) {
+    AccountGuess g;
+    if (acctId.empty()) return g;
+    auto open = [](const Account& a) {
+        return !a.hidden && !a.placeholder && a.kind != AccountKind::Security &&
+               (a.type == AccountType::Asset || a.type == AccountType::Liability);
+    };
+    // One step: the only open account that fits wins; several that fit equally are not guessed
+    // between (and a weaker step is not tried: the file names one of them, the user picks it).
+    auto step = [&](auto&& fits) -> bool {
+        std::optional<Id> found;
+        int hits = 0;
+        for (auto& a : ledger.accounts())
+            if (open(a) && fits(a)) {
+                found = a.id;
+                ++hits;
+            }
+        if (hits == 1) g.id = found;
+        else if (hits > 1) g.ambiguous = hits;
+        return hits > 0;
+    };
+    // remembered from an earlier import
+    if (step([&](const Account& a) { return a.ofxAcctId == acctId; })) return g;
+    // the account number typed in the account's details: in full, else its last four
+    const std::string full = normalizeAccountNumber(acctId);
+    if (step([&](const Account& a) { return !a.number.empty() && normalizeAccountNumber(a.number) == full; })) return g;
+    if (step([&](const Account& a) { return accountNumberMatches(a.number, acctId); })) return g;
+    // last-4 in the account's description ("...4417"), a common convention
+    if (acctId.size() >= 4) {
+        auto last4 = acctId.substr(acctId.size() - 4);
+        step([&](const Account& a) { return a.description.find(last4) != std::string::npos; });
+    }
+    return g;
 }
 
 std::optional<Id> findAccountForStatement(const Ledger& ledger, const OfxStatement& st) {
-    if (st.acctId.empty()) return std::nullopt;
-    for (auto& a : ledger.accounts())
-        if (a.ofxAcctId == st.acctId) return a.id;
-    // the account number typed in the account's details: in full, or its last four
+    return guessAccountForStatement(ledger, st.acctId).id;
+}
+
+AcctIdCheck checkAcctIdMemory(const Ledger& ledger, Id accountId, const std::string& fileAcctId) {
+    AcctIdCheck c;
+    c.fileId = fileAcctId;
+    if (fileAcctId.empty()) return c;
+    const Account* a = ledger.account(accountId);
+    if (!a) return c;
+    for (auto& o : ledger.accounts())
+        if (o.id != accountId && o.ofxAcctId == fileAcctId) c.otherAccount = o.id;
+    if (a->ofxAcctId == fileAcctId && c.otherAccount == kNoId) {
+        c.state = AcctIdMemory::Same;
+    } else if (a->ofxAcctId.empty() && c.otherAccount == kNoId) {
+        c.state = AcctIdMemory::New;
+    } else {
+        c.state = AcctIdMemory::Conflict;
+        c.remembered = a->ofxAcctId == fileAcctId ? std::string() : a->ofxAcctId;
+    }
+    return c;
+}
+
+std::string transferRewriteRefusal(const Ledger& ledger, Id categorySplitId, Id targetAccountId) {
+    auto& db = ledger.db();
+    auto q = db.prepare("SELECT txn_id FROM splits WHERE id=?");
+    q.bind(1, categorySplitId);
+    if (!q.step()) return "that transaction no longer exists";
+    auto t = ledger.transaction(q.i64(0));
+    if (!t) return "that transaction no longer exists";
+    const Account* target = ledger.account(targetAccountId);
+    if (!target || target->hidden || target->placeholder || target->kind == AccountKind::Security ||
+        target->kind == AccountKind::Investment || (target->type != AccountType::Asset && target->type != AccountType::Liability))
+        return "the account being imported into can't take a transfer";
     {
-        std::optional<Id> found;
-        int hits = 0;
-        for (auto& a : ledger.accounts())
-            if (!a.hidden && a.kind != AccountKind::Security && accountNumberMatches(a.number, st.acctId)) {
-                // an exact number beats a last-four match
-                if (normalizeAccountNumber(a.number) == normalizeAccountNumber(st.acctId)) return a.id;
-                found = a.id;
-                ++hits;
-            }
-        if (hits == 1) return found;
+        auto inv = db.prepare("SELECT 1 FROM inv_txn WHERE txn_id=?");
+        inv.bind(1, t->id);
+        if (inv.step()) return "it is an investment transaction";
     }
-    // last-4 match against account description ("...4417"), a common convention
-    if (st.acctId.size() >= 4) {
-        auto last4 = st.acctId.substr(st.acctId.size() - 4);
-        std::optional<Id> found;
-        int hits = 0;
-        for (auto& a : ledger.accounts())
-            if ((a.type == AccountType::Asset || a.type == AccountType::Liability) && a.description.find(last4) != std::string::npos) {
-                found = a.id;
-                ++hits;
-            }
-        if (hits == 1) return found;
-    }
-    return std::nullopt;
+    if (t->splits.size() != 2) return "it is a split transaction";
+    const Split* cat = nullptr;
+    const Split* other = nullptr;
+    for (auto& s : t->splits) (s.id == categorySplitId ? cat : other) = &s;
+    if (!cat || !other) return "that transaction no longer exists";
+    const Account* ca = ledger.account(cat->accountId);
+    const Account* oa = ledger.account(other->accountId);
+    if (!ca || (ca->type != AccountType::Expense && ca->type != AccountType::Income)) return "it is not filed under a category";
+    if (!oa || (oa->type != AccountType::Asset && oa->type != AccountType::Liability) || oa->kind == AccountKind::Security ||
+        oa->kind == AccountKind::Investment)
+        return "it is not in a bank, card or loan account";
+    if (oa->id == targetAccountId) return "it is already in this account";
+    if (oa->hidden) return oa->name + " is closed";
+    if (cat->state == ClearState::Reconciled || other->state == ClearState::Reconciled) return "it is reconciled";
+    if (!cat->fitid.empty()) return "its category line already carries a bank id";
+    return {};
 }
 
 OfxPlan planOfxImport(const Ledger& ledger, Id accountId, const OfxStatement& st, const OfxImportOptions& opt) {
@@ -384,6 +488,8 @@ OfxPlan planOfxImport(const Ledger& ledger, Id accountId, const OfxStatement& st
         plan.items.push_back(it);
     }
     matchTransfers(ledger, plan, opt);
+    plan.acctIdCheck = checkAcctIdMemory(ledger, accountId, st.acctId);
+    plan.rememberAcctId = plan.acctIdCheck.state == AcctIdMemory::New;
     return plan;
 }
 
@@ -420,53 +526,86 @@ void matchTransfers(const Ledger& ledger, OfxPlan& plan, const OfxImportOptions&
         if (it.action != OfxAction::New) continue;
         Date d = it.src.user.valid() ? it.src.user : it.src.posted;
         if (!d.valid()) continue;
-        // the other side of a two-split transaction in another bank / card / loan account, for the
-        // opposite amount, whose second split is still a category (not yet a transfer)
+        // the other side in another bank / card / loan account: a line for the opposite amount,
+        // dated within the window, in a transaction not yet a transfer into this account
         auto q = db.prepare(
-            "SELECT s.account_id, s2.id, s2.account_id, s2.fitid, t.date, t.payee_id FROM splits s "
-            "JOIN transactions t ON t.id=s.txn_id JOIN splits s2 ON s2.txn_id=s.txn_id AND s2.id<>s.id "
-            "WHERE s.account_id<>? AND s.amount=? AND t.date BETWEEN ? AND ? "
-            "AND (SELECT COUNT(*) FROM splits x WHERE x.txn_id=s.txn_id)=2 ORDER BY t.date, t.id");
+            "SELECT s.id, s.account_id, s.txn_id, t.date, COALESCE(p.name,'') FROM splits s "
+            "JOIN transactions t ON t.id=s.txn_id LEFT JOIN payees p ON p.id=t.payee_id "
+            "WHERE s.account_id<>? AND s.amount=? AND t.date BETWEEN ? AND ? ORDER BY t.date, t.id");
         q.bindAll(plan.accountId, -it.src.amount.cents, d.addDays(-opt.matchWindowDays).ymd, d.addDays(opt.matchWindowDays).ymd);
-        int best = -1;
-        Id bestSplit = kNoId, bestFrom = kNoId;
+        int best = -1, bestPossible = -1;
+        Id bestSplit = kNoId, bestFrom = kNoId, bestCat = kNoId, bestTxn = kNoId;
+        bool bestUncat = false;
+        Id possTxn = kNoId, possFrom = kNoId;
+        std::string possWhy;
         while (q.step()) {
-            Id from = q.i64(0), catSplit = q.i64(1), catAcct = q.i64(2);
-            if (used.count(catSplit) || !q.str(3).empty()) continue;
+            Id cashSplit = q.i64(0), from = q.i64(1), txnId = q.i64(2);
             const Account* fa = ledger.account(from);
-            const Account* ca = ledger.account(catAcct);
-            if (!cashLike(fa) || !ca || (ca->type != AccountType::Expense && ca->type != AccountType::Income)) continue;
-            std::string payee;
-            if (!q.isNull(5)) {
-                auto p = db.prepare("SELECT name FROM payees WHERE id=?");
-                p.bind(1, q.i64(5));
-                if (p.step()) payee = p.str(0);
+            if (!cashLike(fa)) continue;
+            auto t = ledger.transaction(txnId);
+            if (!t) continue;
+            bool touchesTarget = false;
+            const Split* cat = nullptr;
+            for (auto& sp : t->splits) {
+                if (sp.accountId == plan.accountId) touchesTarget = true;
+                if (sp.id != cashSplit && t->splits.size() == 2) cat = &sp;
             }
-            bool uncategorized = lower(ca->name) == "uncategorized";
-            bool looksLikeTransfer = words(it.src.name + " " + it.src.memo) || words(payee) || words(ca->name) ||
+            if (touchesTarget) continue;  // already a transfer here: the normal match finds it
+            const std::string payee = q.str(4);
+            const Account* ca = cat ? ledger.account(cat->accountId) : nullptr;
+            bool isCategory = ca && (ca->type == AccountType::Expense || ca->type == AccountType::Income);
+            if (cat && !isCategory) continue;  // a transfer to a third account: not this payment
+            bool uncategorized = isCategory && lower(ca->name) == "uncategorized";
+            bool looksLikeTransfer = words(it.src.name + " " + it.src.memo) || words(payee) || (ca && words(ca->name)) ||
                                      payeeSimilarity(tokens(payee), targetToks) > 0;
             if (!uncategorized && !looksLikeTransfer) continue;
-            int dist = std::abs(Date(q.i32(4)).toDays() - d.toDays());
-            if (best < 0 || dist < best) {
-                best = dist;
-                bestSplit = catSplit;
-                bestFrom = from;
+            int dist = std::abs(Date(q.i32(3)).toDays() - d.toDays());
+            // what editing it by hand would allow decides: rewritten, or only shown as a possible match
+            std::string why = cat ? transferRewriteRefusal(ledger, cat->id, plan.accountId)
+                                  : (t->splits.size() > 2 ? std::string("it is a split transaction") : std::string("it has one line"));
+            if (why.empty()) {
+                if (used.count(cat->id)) continue;
+                if (best < 0 || dist < best) {
+                    best = dist;
+                    bestSplit = cat->id;
+                    bestFrom = from;
+                    bestCat = cat->accountId;
+                    bestTxn = t->id;
+                    bestUncat = uncategorized;
+                }
+            } else if (bestPossible < 0 || dist < bestPossible) {
+                bestPossible = dist;
+                possTxn = t->id;
+                possFrom = from;
+                possWhy = why;
             }
         }
-        if (bestSplit == kNoId) continue;
+        if (bestSplit == kNoId) {
+            if (possTxn != kNoId) {
+                // looks like the same payment, but that transaction is not one an import may change
+                it.possibleTxnId = possTxn;
+                it.possibleFrom = possFrom;
+                it.possibleWhy = possWhy;
+                it.include = false;
+            }
+            continue;
+        }
         used.insert(bestSplit);
         it.action = OfxAction::Match;
         it.transfer = true;
         it.transferFrom = bestFrom;
+        it.transferCategory = bestCat;
+        it.transferUncategorized = bestUncat;
         it.matchedSplitId = bestSplit;
-        auto tq = db.prepare("SELECT txn_id FROM splits WHERE id=?");
-        tq.bind(1, bestSplit);
-        if (tq.step()) it.matchedTxnId = tq.i64(0);
+        it.matchedTxnId = bestTxn;
+        // it rewrites a transaction already in the book: on by default only for Uncategorized
+        it.include = bestUncat;
     }
 }
 
 OfxApplyResult applyOfxImport(Ledger& ledger, const OfxPlan& plan) {
     OfxApplyResult r;
+    try {
     DbTxn tx(ledger.db());
     for (auto& it : plan.items) {
         switch (it.action) {
@@ -476,13 +615,36 @@ OfxApplyResult applyOfxImport(Ledger& ledger, const OfxPlan& plan) {
             case OfxAction::Match: {
                 if (!it.include) break;
                 if (it.transfer) {
-                    // a payment already in the other account: its category side moves here, so the
-                    // one transaction becomes the transfer (never a second copy of the payment)
-                    auto q = ledger.db().prepare("UPDATE splits SET account_id=?, fitid=?, state='c' WHERE id=?");
-                    q.bindAll(plan.accountId, it.src.fitid, it.matchedSplitId);
-                    q.run();
+                    // A payment already in the other account becomes the transfer (never a second copy
+                    // of the payment). It is an edit of an existing transaction, so it is checked as
+                    // one again here and made as one: only the category line changes, to this
+                    // account, with the bank id stamped and cleared; amount, date and payee stay.
+                    if (auto why = transferRewriteRefusal(ledger, it.matchedSplitId, plan.accountId); !why.empty())
+                        throw std::invalid_argument("The payment in another account can't become this transfer: " + why + ".");
+                    auto before = ledger.transaction(it.matchedTxnId);
+                    if (!before) throw std::invalid_argument("The payment in another account no longer exists.");
+                    Transaction after = *before;
+                    int changed = 0;
+                    for (auto& sp : after.splits)
+                        if (sp.id == it.matchedSplitId) {
+                            if (sp.accountId != it.transferCategory || sp.amount != it.src.amount)
+                                throw std::invalid_argument("The payment in another account changed since the review. Review the file again.");
+                            sp.accountId = plan.accountId;
+                            sp.fitid = it.src.fitid;
+                            sp.state = ClearState::Cleared;
+                            ++changed;
+                        }
+                    if (changed != 1) throw std::invalid_argument("The payment in another account changed since the review.");
+                    ledger.updateTransaction(after);
                     ++r.matched;
+                    ++r.rewritten;
                     break;
+                }
+                {
+                    auto chk = ledger.db().prepare("SELECT account_id,state,fitid FROM splits WHERE id=?");
+                    chk.bind(1, it.matchedSplitId);
+                    if (!chk.step() || chk.i64(0) != plan.accountId || chk.str(1) == "y" || !chk.str(2).empty())
+                        throw std::invalid_argument("A register item matched in the review changed since. Review the file again.");
                 }
                 ledger.setSplitFitid(it.matchedSplitId, it.src.fitid);
                 auto q = ledger.db().prepare("UPDATE splits SET state='c' WHERE id=? AND state='n'");
@@ -517,11 +679,25 @@ OfxApplyResult applyOfxImport(Ledger& ledger, const OfxPlan& plan) {
             }
         }
     }
-    if (!plan.stmt.acctId.empty()) {
-        if (auto a = ledger.account(plan.accountId); a && a->ofxAcctId != plan.stmt.acctId) {
-            Account copy = *a;
-            copy.ofxAcctId = plan.stmt.acctId;
-            ledger.updateAccount(copy);
+    // The file's account id is remembered only when the user commits this import into this
+    // account, and never replaces a different remembered id unless the user ticked "remember".
+    if (plan.rememberAcctId && !plan.stmt.acctId.empty()) {
+        auto now = checkAcctIdMemory(ledger, plan.accountId, plan.stmt.acctId);
+        bool asPlanned = now.state == plan.acctIdCheck.state && now.remembered == plan.acctIdCheck.remembered &&
+                         now.otherAccount == plan.acctIdCheck.otherAccount;
+        if (asPlanned && (now.state == AcctIdMemory::New || now.state == AcctIdMemory::Conflict)) {
+            // one account per id: an account that had it forgets it
+            for (auto& o : std::vector<Account>(ledger.accounts()))
+                if (o.id != plan.accountId && o.ofxAcctId == plan.stmt.acctId) {
+                    Account copy = o;
+                    copy.ofxAcctId.clear();
+                    ledger.updateAccount(copy);
+                }
+            if (auto a = ledger.account(plan.accountId)) {
+                Account copy = *a;
+                copy.ofxAcctId = plan.stmt.acctId;
+                ledger.updateAccount(copy);
+            }
         }
     }
     if (plan.stmt.ledgerBalance) {
@@ -531,6 +707,10 @@ OfxApplyResult applyOfxImport(Ledger& ledger, const OfxPlan& plan) {
                            plan.stmt.ledgerBalance->toPlain());
     }
     tx.commit();
+    } catch (...) {
+        ledger.reload();  // rolled back: caches (accounts made on the way) follow the file again
+        throw;
+    }
     ledger.touch();
     return r;
 }
