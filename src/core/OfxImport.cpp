@@ -8,6 +8,8 @@
 #include <sstream>
 #include <unordered_map>
 
+#include "AccountOps.h"
+
 namespace tf {
 
 namespace {
@@ -277,6 +279,19 @@ std::optional<Id> findAccountForStatement(const Ledger& ledger, const OfxStateme
     if (st.acctId.empty()) return std::nullopt;
     for (auto& a : ledger.accounts())
         if (a.ofxAcctId == st.acctId) return a.id;
+    // the account number typed in the account's details: in full, or its last four
+    {
+        std::optional<Id> found;
+        int hits = 0;
+        for (auto& a : ledger.accounts())
+            if (!a.hidden && a.kind != AccountKind::Security && accountNumberMatches(a.number, st.acctId)) {
+                // an exact number beats a last-four match
+                if (normalizeAccountNumber(a.number) == normalizeAccountNumber(st.acctId)) return a.id;
+                found = a.id;
+                ++hits;
+            }
+        if (hits == 1) return found;
+    }
     // last-4 match against account description ("...4417"), a common convention
     if (st.acctId.size() >= 4) {
         auto last4 = st.acctId.substr(st.acctId.size() - 4);
@@ -363,9 +378,91 @@ OfxPlan planOfxImport(const Ledger& ledger, Id accountId, const OfxStatement& st
         auto sug = suggester.suggest(t.name, t.memo, accountId);
         it.payee = sug.payee;
         it.counterAccountId = sug.counterAccountId;
+        // a name match never files money going out as income ("INTEREST CHARGE" is not Income:Interest)
+        if (!sug.fromHistory && t.amount.isNegative())
+            if (auto* ca = ledger.account(it.counterAccountId); ca && ca->type == AccountType::Income) it.counterAccountId = kNoId;
         plan.items.push_back(it);
     }
+    matchTransfers(ledger, plan, opt);
     return plan;
+}
+
+std::string statementRefusal(const Ledger& ledger, Id accountId, const OfxStatement& st) {
+    const Account* a = ledger.account(accountId);
+    if (!a) return "Choose the account this statement goes into.";
+    if (a->type != AccountType::Asset && a->type != AccountType::Liability)
+        return a->name + " is a category, not an account. Choose the bank, card, loan or investment account the statement is for.";
+    if (a->kind == AccountKind::Security)
+        return a->name + " is a holding inside an investment account. Choose the investment account itself; its cash takes the statement.";
+    if (st.creditCard && a->type == AccountType::Asset)
+        return "This is a credit card statement: its charges are money you owe. " + a->name +
+               " is an asset account, so every charge would show as money taken out of it. Choose a credit card account.";
+    return {};
+}
+
+void matchTransfers(const Ledger& ledger, OfxPlan& plan, const OfxImportOptions& opt) {
+    const Account* target = ledger.account(plan.accountId);
+    if (!target) return;
+    auto& db = ledger.db();
+    auto cashLike = [](const Account* a) {
+        return a && (a->type == AccountType::Asset || a->type == AccountType::Liability) && a->kind != AccountKind::Security &&
+               a->kind != AccountKind::Investment;
+    };
+    auto words = [](const std::string& s) {
+        std::string u = upper(s);
+        for (const char* w : {"PAYMENT", "PMT", "TRANSFER", "XFER", "AUTOPAY", "THANK YOU", "AUTO PAY", "EPAY", "BILL PAY"})
+            if (u.find(w) != std::string::npos) return true;
+        return false;
+    };
+    auto targetToks = tokens(target->name + " " + target->description);
+    std::set<Id> used;
+    for (auto& it : plan.items) {
+        if (it.action != OfxAction::New) continue;
+        Date d = it.src.user.valid() ? it.src.user : it.src.posted;
+        if (!d.valid()) continue;
+        // the other side of a two-split transaction in another bank / card / loan account, for the
+        // opposite amount, whose second split is still a category (not yet a transfer)
+        auto q = db.prepare(
+            "SELECT s.account_id, s2.id, s2.account_id, s2.fitid, t.date, t.payee_id FROM splits s "
+            "JOIN transactions t ON t.id=s.txn_id JOIN splits s2 ON s2.txn_id=s.txn_id AND s2.id<>s.id "
+            "WHERE s.account_id<>? AND s.amount=? AND t.date BETWEEN ? AND ? "
+            "AND (SELECT COUNT(*) FROM splits x WHERE x.txn_id=s.txn_id)=2 ORDER BY t.date, t.id");
+        q.bindAll(plan.accountId, -it.src.amount.cents, d.addDays(-opt.matchWindowDays).ymd, d.addDays(opt.matchWindowDays).ymd);
+        int best = -1;
+        Id bestSplit = kNoId, bestFrom = kNoId;
+        while (q.step()) {
+            Id from = q.i64(0), catSplit = q.i64(1), catAcct = q.i64(2);
+            if (used.count(catSplit) || !q.str(3).empty()) continue;
+            const Account* fa = ledger.account(from);
+            const Account* ca = ledger.account(catAcct);
+            if (!cashLike(fa) || !ca || (ca->type != AccountType::Expense && ca->type != AccountType::Income)) continue;
+            std::string payee;
+            if (!q.isNull(5)) {
+                auto p = db.prepare("SELECT name FROM payees WHERE id=?");
+                p.bind(1, q.i64(5));
+                if (p.step()) payee = p.str(0);
+            }
+            bool uncategorized = lower(ca->name) == "uncategorized";
+            bool looksLikeTransfer = words(it.src.name + " " + it.src.memo) || words(payee) || words(ca->name) ||
+                                     payeeSimilarity(tokens(payee), targetToks) > 0;
+            if (!uncategorized && !looksLikeTransfer) continue;
+            int dist = std::abs(Date(q.i32(4)).toDays() - d.toDays());
+            if (best < 0 || dist < best) {
+                best = dist;
+                bestSplit = catSplit;
+                bestFrom = from;
+            }
+        }
+        if (bestSplit == kNoId) continue;
+        used.insert(bestSplit);
+        it.action = OfxAction::Match;
+        it.transfer = true;
+        it.transferFrom = bestFrom;
+        it.matchedSplitId = bestSplit;
+        auto tq = db.prepare("SELECT txn_id FROM splits WHERE id=?");
+        tq.bind(1, bestSplit);
+        if (tq.step()) it.matchedTxnId = tq.i64(0);
+    }
 }
 
 OfxApplyResult applyOfxImport(Ledger& ledger, const OfxPlan& plan) {
@@ -378,6 +475,15 @@ OfxApplyResult applyOfxImport(Ledger& ledger, const OfxPlan& plan) {
                 break;
             case OfxAction::Match: {
                 if (!it.include) break;
+                if (it.transfer) {
+                    // a payment already in the other account: its category side moves here, so the
+                    // one transaction becomes the transfer (never a second copy of the payment)
+                    auto q = ledger.db().prepare("UPDATE splits SET account_id=?, fitid=?, state='c' WHERE id=?");
+                    q.bindAll(plan.accountId, it.src.fitid, it.matchedSplitId);
+                    q.run();
+                    ++r.matched;
+                    break;
+                }
                 ledger.setSplitFitid(it.matchedSplitId, it.src.fitid);
                 auto q = ledger.db().prepare("UPDATE splits SET state='c' WHERE id=? AND state='n'");
                 q.bind(1, it.matchedSplitId);

@@ -106,6 +106,7 @@ ReassignResult reassign(Ledger& l, Id from, Id to) {
 void removeRows(Ledger& l, Id id) {
     for (const char* sql : {"DELETE FROM budget WHERE account_id=?", "DELETE FROM budget_category WHERE account_id=?",
                             "DELETE FROM category_meta WHERE account_id=?", "DELETE FROM reconciliations WHERE account_id=?",
+                            "DELETE FROM account_info WHERE account_id=?",
                             "DELETE FROM accounts WHERE id=?"})
         exec(l, sql, id);
 }

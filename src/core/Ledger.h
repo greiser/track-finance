@@ -144,6 +144,7 @@ private:
     void loadActiveBudget();
     void loadAccounts();
     Id payeeId(const std::string& name);  // creates if missing; 0 for empty
+    void writeAccountInfo(Id id, const Account& a);  // number / APR / limit row (removed when all empty)
     void insertSplits(const Transaction& t);
 
     std::string path_;

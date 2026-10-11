@@ -2,6 +2,8 @@
 
 #include <chrono>
 
+#include "AccountOps.h"
+#include "CsvImport.h"
 #include "QifImport.h"
 
 using namespace tf;
@@ -145,4 +147,42 @@ TEST_CASE("Net worth roll-forward on sample.qif ties to income, expenses and ope
     // January: 9,654.44 income - 7,320.16 expenses (2,312.50 of it payroll tax) = +2,334.28
     auto jan = l.allBalances(Date(20260131));
     CHECK(net(jan) - net(open) == Money(233428));
+}
+
+TEST_CASE("A one-register QIF card statement is reviewed like OFX: charges owed, payment reduces, re-import recognised") {
+    const std::string text =
+        "!Type:CCard\n"
+        "D9/02/2026\nT-45.20\nPSHELL OIL\n^\n"
+        "D9/12/2026\nT500.00\nPPAYMENT THANK YOU\n^\n"
+        "D9/15/2026\nT-14.99\nPNETFLIX.COM\nLEntertainment\n^\n"
+        "D9/15/2026\nT-14.99\nPNETFLIX.COM\n^\n";
+    auto st = qifAsStatement(text);
+    REQUIRE(st);
+    CHECK(st->creditCard);
+    REQUIRE(st->txns.size() == 4);
+    CHECK(st->txns[0].amount == Money(-4520));
+    CHECK(st->txns[1].amount == Money(50000));
+    CHECK(st->txns[2].category == "Entertainment");
+    CHECK(st->txns[2].fitid != st->txns[3].fitid);  // the 2nd identical record is another item
+    CHECK(st->start == Date(20260902));
+    CHECK(st->end == Date(20260915));
+    CHECK(qifAsStatement(text) ->txns[3].fitid == st->txns[3].fitid);  // stable
+
+    // whole books, split records and investment registers are not statements
+    CHECK_FALSE(qifAsStatement("!Account\nNChecking\nTBank\n^\n!Type:Bank\nD9/1/2026\nT-1.00\n^\n"));
+    CHECK_FALSE(qifAsStatement("!Type:Bank\nD9/1/2026\nT-10.00\nSFood\n$-10.00\n^\n"));
+    CHECK_FALSE(qifAsStatement("!Type:Invst\nD9/1/2026\nNBuy\n^\n"));
+    CHECK_FALSE(qifAsStatement("!Type:Bank\nD9/1/2026\nT-1.00\n^\n!Type:CCard\nD9/1/2026\nT-1.00\n^\n"));
+
+    Ledger l(":memory:");
+    NewAccountSpec s;
+    s.name = "Visa";
+    s.type = AccountType::Liability;
+    s.kind = AccountKind::CreditCard;
+    Id card = createAccount(l, s);
+    auto plan = csv::planCsvImport(l, card, *st);
+    CHECK(plan.count(OfxAction::New) == 4);
+    applyOfxImport(l, plan);
+    CHECK(l.balance(card) == Money(-4520 + 50000 - 1499 - 1499));
+    CHECK(csv::planCsvImport(l, card, *st).count(OfxAction::Duplicate) == 4);
 }

@@ -2,8 +2,10 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <stdexcept>
 
+#include "Invest.h"
 #include "QifImport.h"
 #include "Schedule.h"
 
@@ -47,7 +49,141 @@ Id resolveParent(Ledger& l, Id parentId, AccountType t) {
     return parentId;
 }
 
+// "" when the number / APR / limit fit an account of this type and kind.
+std::string checkAccountDetails(AccountType t, AccountKind k, const std::string& number, const std::optional<int>& apr,
+                                const std::optional<Money>& limit) {
+    if (auto why = validateAccountNumber(number); !why.empty()) return why;
+    // an APR or limit on a type that has none is dropped when stored (a retyped account), not refused
+    if (apr && accountHasApr(t, k) && (*apr < 0 || *apr > 100000)) return "Enter the APR as a percentage from 0 to 100, e.g. 24.99.";
+    if (limit && accountHasCreditLimit(t, k) && limit->isNegative()) return "The credit limit can't be negative.";
+    return {};
+}
+
 }  // namespace
+
+// ---------------------------------------------------------------- number, APR, limit
+
+std::string normalizeAccountNumber(const std::string& typed) {
+    std::string out;
+    for (char c : typed)
+        if (std::isalnum(static_cast<unsigned char>(c))) out += static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    return out;
+}
+
+std::string validateAccountNumber(const std::string& typed) {
+    for (char c : typed) {
+        auto u = static_cast<unsigned char>(c);
+        if (!std::isalnum(u) && c != ' ' && c != '-' && c != '.')
+            return "An account number holds only letters and digits (spaces and dashes are fine).";
+    }
+    if (normalizeAccountNumber(typed).size() > kMaxAccountNumber) return "An account number has at most 34 letters and digits.";
+    return {};
+}
+
+std::string maskAccountNumber(const std::string& number) {
+    if (number.empty()) return {};
+    std::string tail = number.size() > 4 ? number.substr(number.size() - 4) : number;
+    return "\xE2\x80\xA2\xE2\x80\xA2" + tail;  // U+2022 U+2022
+}
+
+bool accountNumberMatches(const std::string& number, const std::string& id) {
+    std::string a = normalizeAccountNumber(number), b = normalizeAccountNumber(id);
+    if (a.empty() || b.empty()) return false;
+    if (a == b) return true;
+    auto endsWith = [](const std::string& s, const std::string& tail) {
+        return s.size() >= tail.size() && s.compare(s.size() - tail.size(), tail.size(), tail) == 0;
+    };
+    // the bank sends the full number and the book keeps the last four, or the other way round
+    if (a.size() >= 4 && b.size() > a.size() && endsWith(b, a)) return true;
+    if (b.size() >= 4 && a.size() > b.size() && endsWith(a, b)) return true;
+    return false;
+}
+
+std::optional<int> parseApr(const std::string& typed, std::string* why) {
+    auto bad = [&](const char* w) -> std::optional<int> {
+        if (why) *why = w;
+        return std::nullopt;
+    };
+    std::string s = trim(typed);
+    if (!s.empty() && s.back() == '%') s = trim(s.substr(0, s.size() - 1));
+    if (s.empty()) return bad("Enter the APR as a percentage, e.g. 24.99.");
+    int64_t whole = 0, frac = 0;
+    int fracDigits = 0;
+    bool dot = false, digits = false;
+    for (char c : s) {
+        if (c == '.' && !dot) { dot = true; continue; }
+        if (!std::isdigit(static_cast<unsigned char>(c))) return bad("Enter the APR as a percentage, e.g. 24.99.");
+        digits = true;
+        if (dot) {
+            if (++fracDigits > 3) return bad("The APR can have at most 3 decimals, e.g. 7.125.");
+            frac = frac * 10 + (c - '0');
+        } else {
+            whole = whole * 10 + (c - '0');
+            if (whole > 1000) return bad("The APR is a percentage from 0 to 100.");
+        }
+    }
+    if (!digits) return bad("Enter the APR as a percentage, e.g. 24.99.");
+    while (fracDigits < 3) { frac *= 10; ++fracDigits; }
+    int64_t milli = whole * 1000 + frac;
+    if (milli > 100000) return bad("The APR is a percentage from 0 to 100.");
+    if (why) why->clear();
+    return static_cast<int>(milli);
+}
+
+std::string formatApr(int aprMilli) {
+    int whole = aprMilli / 1000, frac = aprMilli % 1000;
+    std::string s = std::to_string(whole);
+    if (frac) {
+        char buf[8];
+        std::snprintf(buf, sizeof buf, "%03d", frac);
+        std::string f = buf;
+        while (!f.empty() && f.back() == '0') f.pop_back();
+        if (f.size() == 1) f += '0';  // 24.9 -> "24.90"
+        s += "." + f;
+    }
+    return s + "%";
+}
+
+bool accountHasApr(AccountType t, AccountKind k) {
+    (void)k;
+    return t == AccountType::Liability;
+}
+
+bool accountHasCreditLimit(AccountType t, AccountKind k) { return t == AccountType::Liability && k != AccountKind::Loan; }
+
+Money estimatedMonthlyInterest(Money owed, int aprMilli) {
+    if (owed.cents <= 0 || aprMilli <= 0) return Money();
+    return Money(mulDivRound(owed.cents, aprMilli, 100000LL * 12));
+}
+
+CreditStatus creditStatus(const Account& a, Money rawBalance) {
+    CreditStatus s;
+    s.owed = displayBalance(a.type, rawBalance);
+    if (a.creditLimit && accountHasCreditLimit(a.type, a.kind)) {
+        s.hasLimit = true;
+        s.limit = *a.creditLimit;
+        s.available = s.limit - s.owed;
+        s.overLimit = s.owed > s.limit;
+        if (s.owed.cents > 0) s.utilizationBp = s.limit.cents > 0 ? static_cast<int>(std::min<int64_t>(mulDivRound(s.owed.cents, 10000, s.limit.cents), 1000000))
+                                                                  : 1000000;
+        if (s.overLimit || s.utilizationBp > 9000) s.level = CreditStatus::Level::High;
+        else if (s.utilizationBp > 3000) s.level = CreditStatus::Level::Warn;
+    }
+    if (a.aprMilli && accountHasApr(a.type, a.kind)) {
+        s.hasApr = true;
+        s.aprMilli = *a.aprMilli;
+        s.monthlyInterest = estimatedMonthlyInterest(s.owed, s.aprMilli);
+    }
+    return s;
+}
+
+std::string formatUtilization(int bp) {
+    char buf[32];
+    int tenths = (bp + 5) / 10;
+    if (tenths < 100 && tenths % 10 != 0) std::snprintf(buf, sizeof buf, "%d.%d%%", tenths / 10, tenths % 10);
+    else std::snprintf(buf, sizeof buf, "%d%%", (bp + 50) / 100);
+    return buf;
+}
 
 const std::vector<PresetInfo>& accountPresets() {
     static const std::vector<PresetInfo> p = {
@@ -165,6 +301,7 @@ Id createAccount(Ledger& l, const NewAccountSpec& s) {
     if (auto why = validateAccountName(l, parent, s.name); !why.empty()) fail(why);
     bool hasBalance = isBalanceSheetCash(s.type);
     if (hasBalance && !s.openingBalance.isZero() && !s.openingDate.valid()) fail("Enter the date of the opening balance.");
+    if (auto why = checkAccountDetails(s.type, s.kind, s.number, s.aprMilli, s.creditLimit); !why.empty()) fail(why);
 
     DbTxn tx(l.db());
     Account a;
@@ -174,6 +311,12 @@ Id createAccount(Ledger& l, const NewAccountSpec& s) {
     a.kind = s.kind;
     a.description = s.description;
     a.onBudget = hasBalance ? s.onBudget : true;
+    a.number = normalizeAccountNumber(s.number);
+    if (accountHasApr(s.type, s.kind) && s.aprMilli) {
+        a.aprMilli = s.aprMilli;
+        a.aprDate = s.aprDate;
+    }
+    if (accountHasCreditLimit(s.type, s.kind)) a.creditLimit = s.creditLimit;
     Id id = l.addAccount(a);
     if (hasBalance && !s.openingBalance.isZero()) {
         Id ob = openingBalancesAccount(l);
@@ -204,6 +347,10 @@ AccountEdit currentEdit(const Ledger& l, Id id) {
     e.kind = a.kind;
     e.onBudget = a.onBudget;
     e.description = a.description;
+    e.number = a.number;
+    e.aprMilli = a.aprMilli;
+    e.aprDate = a.aprDate;
+    e.creditLimit = a.creditLimit;
     return e;
 }
 
@@ -236,6 +383,7 @@ bool canChangeType(const Ledger& l, Id id) {
 std::string checkAccountEdit(const Ledger& l, Id id, const AccountEdit& e) {
     const Account& a = need(l, id);
     bool root = a.parentId == kNoId;
+    if (auto why = checkAccountDetails(e.type, e.kind, e.number, e.aprMilli, e.creditLimit); !why.empty()) return why;
     if (root) {
         if (trim(e.name) != a.name || e.parentId != kNoId || e.type != a.type)
             return a.name + " is a built-in group; it can't be renamed or moved.";
@@ -270,6 +418,11 @@ void editAccount(Ledger& l, Id id, const AccountEdit& e) {
     a.kind = e.kind;
     a.onBudget = e.onBudget;
     a.description = e.description;
+    a.number = normalizeAccountNumber(e.number);
+    bool apr = accountHasApr(a.type, a.kind) && e.aprMilli;
+    a.aprMilli = apr ? e.aprMilli : std::nullopt;
+    a.aprDate = apr ? e.aprDate : Date();
+    a.creditLimit = accountHasCreditLimit(a.type, a.kind) ? e.creditLimit : std::nullopt;
     l.updateAccount(a);
     if (a.type != oldType) {
         for (Id d : l.descendants(id, false)) {
@@ -410,6 +563,7 @@ void deleteAccount(Ledger& l, Id id) {
     DbTxn tx(l.db());
     for (const char* sql : {"DELETE FROM budget WHERE account_id=?", "DELETE FROM budget_category WHERE account_id=?",
                             "DELETE FROM category_meta WHERE account_id=?", "DELETE FROM reconciliations WHERE account_id=?",
+                            "DELETE FROM account_info WHERE account_id=?",
                             "DELETE FROM accounts WHERE id=?"}) {
         auto st = l.db().prepare(sql);
         st.bind(1, id);

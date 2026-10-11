@@ -1,7 +1,7 @@
 // Generated (scratch script over every historical book): every sqlite_schema row (type, name,
 // tbl_name, sql) a Track Finance book has ever held. Books made by each version that changed the
 // schema (28525e3, f579908, 684dbfe, f6733cb, 8197e19, ed190ca, 2b9c41c, 88964bc, c902aad, 3c8a201,
-// 049e280, e815e1f, 7271cf4, 2dbeff0, f55ed6d, d99d204 and the current code), raw, after being
+// 049e280, e815e1f, 7271cf4, 2dbeff0, f55ed6d, d99d204, 49e2d0f and the current code), raw, after being
 // opened (migrated) by the current code, and opened once more. Each ALTER TABLE ... ADD COLUMN the
 // app ever ran was introduced once and never changed, and each table gains columns in one version
 // only, so a book migrated through intermediate versions holds the same text as one migrated at
@@ -47,6 +47,13 @@
      "CREATE INDEX sx_occ_txn ON schedule_occ(txn_id) WHERE txn_id <> 0"},
 {"index", "tx_date", "transactions",
      "CREATE INDEX tx_date ON transactions(date)"},
+{"table", "account_info", "account_info",
+     "CREATE TABLE account_info(\n"
+     "  account_id INTEGER PRIMARY KEY,\n"
+     "  number TEXT NOT NULL DEFAULT '',\n"
+     "  apr INTEGER,\n"
+     "  apr_date INTEGER NOT NULL DEFAULT 0,\n"
+     "  credit_limit INTEGER)"},
 {"table", "accounts", "accounts",
      "CREATE TABLE accounts(\n"
      "  id INTEGER PRIMARY KEY,\n"

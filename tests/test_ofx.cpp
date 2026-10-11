@@ -2,6 +2,7 @@
 
 #include <chrono>
 
+#include "AccountOps.h"
 #include "OfxImport.h"
 #include "QifImport.h"
 
@@ -138,4 +139,125 @@ TEST_CASE("OFX: long values full of entities and deep nesting stay linear") {
     REQUIRE(st.txns.size() == 1);
     CHECK(st.txns[0].name == std::string(400000, '&'));
     CHECK(secs < 5.0);
+}
+
+// ---------------------------------------------------------------- credit cards
+
+namespace {
+Id makeAccount(Ledger& l, const char* name, AccountType t, AccountKind k, int64_t opening = 0, const char* number = "") {
+    NewAccountSpec s;
+    s.name = name;
+    s.type = t;
+    s.kind = k;
+    s.number = number;
+    s.openingBalance = Money(opening);
+    s.openingDate = Date(20260101);
+    return createAccount(l, s);
+}
+}  // namespace
+
+TEST_CASE("Credit card OFX: charges increase what is owed, payments reduce it; balance = the statement's") {
+    auto sts = parseOfxFile(kData + "/visa_sep.ofx");
+    REQUIRE(sts.size() == 1);
+    auto& st = sts[0];
+    CHECK(st.creditCard);
+    CHECK(st.acctId == "4000123456783391");
+    CHECK(st.txns.size() == 9);
+    REQUIRE(st.ledgerBalance);
+    CHECK(*st.ledgerBalance == Money(-14735));
+
+    Ledger l(":memory:");
+    Id chk = makeAccount(l, "Checking", AccountType::Asset, AccountKind::Bank, 500000);
+    Id card = makeAccount(l, "Visa", AccountType::Liability, AccountKind::CreditCard, 0, "3391");
+    REQUIRE(findAccountForStatement(l, st) == card);  // by the account number's last four
+    CHECK_FALSE(statementRefusal(l, chk, st).empty());
+
+    auto plan = planOfxImport(l, card, st);
+    CHECK(plan.count(OfxAction::New) == 9);
+    applyOfxImport(l, plan);
+    CHECK(l.balance(card) == Money(-14735));          // raw: negative = owed
+    CHECK(displayBalance(AccountType::Liability, l.balance(card)) == Money(14735));  // owes 147.35
+    // a charge raised what is owed, the payment lowered it
+    bool sawCharge = false, sawPayment = false;
+    for (auto& r : l.registerRows(card)) {
+        if (r.payee.find("Costco") != std::string::npos) { sawCharge = true; CHECK(r.amount == Money(-12847)); }
+        if (r.amount == Money(50000)) sawPayment = true;
+    }
+    CHECK(sawCharge);
+    CHECK(sawPayment);
+    CHECK(l.balance(chk) == Money(500000));  // the payment's source is not touched
+}
+
+TEST_CASE("A card payment already imported from checking matches as the transfer, not a duplicate") {
+    Ledger l(":memory:");
+    Id chk = makeAccount(l, "Checking", AccountType::Asset, AccountKind::Bank, 500000);
+    Id card = makeAccount(l, "Visa", AccountType::Liability, AccountKind::CreditCard);
+    Id unc = l.ensureAccount("Expenses:Uncategorized", AccountType::Expense);
+    {
+        // what a checking import left: the payment filed under Uncategorized
+        Transaction t;
+        t.date = Date(20260911);
+        t.payee = "Card Services Autopay";
+        Split a;
+        a.accountId = chk;
+        a.amount = Money(-50000);
+        a.fitid = "CHK-0911";
+        a.state = ClearState::Cleared;
+        Split b;
+        b.accountId = unc;
+        b.amount = Money(50000);
+        t.splits = {a, b};
+        l.addTransaction(t);
+    }
+    int txns = l.transactionCount();
+    auto st = parseOfxFile(kData + "/visa_sep.ofx")[0];
+    auto plan = planOfxImport(l, card, st);
+    int transfers = 0;
+    for (auto& it : plan.items)
+        if (it.transfer) {
+            ++transfers;
+            CHECK(it.action == OfxAction::Match);
+            CHECK(it.transferFrom == chk);
+            CHECK(it.src.amount == Money(50000));
+        }
+    CHECK(transfers == 1);
+    CHECK(plan.count(OfxAction::New) == 8);
+    applyOfxImport(l, plan);
+    CHECK(l.transactionCount() == txns + 8);         // the payment was not added again
+    CHECK(l.balance(card) == Money(-14735));          // still the statement's balance
+    CHECK(l.balance(chk) == Money(450000));
+    {
+        // it is a transfer now: checking -500.00, card +500.00, nothing left under Uncategorized
+        auto sid = l.findSplitByFitid(chk, "CHK-0911");
+        REQUIRE(sid);
+        auto q = l.db().prepare("SELECT txn_id FROM splits WHERE id=?");
+        q.bind(1, *sid);
+        REQUIRE(q.step());
+        auto t = l.transaction(q.i64(0));
+        REQUIRE(t);
+        CHECK(t->splits.size() == 2);
+        CHECK(t->amountFor(card) == Money(50000));
+        CHECK(t->amountFor(unc).isZero());
+    }
+    // and the same statement again: everything is already imported
+    auto again = planOfxImport(l, card, st);
+    CHECK(again.count(OfxAction::Duplicate) == 9);
+}
+
+TEST_CASE("A loan statement: payments reduce the balance owed") {
+    Ledger l(":memory:");
+    Id loan = makeAccount(l, "Car Loan", AccountType::Liability, AccountKind::Loan, 1500000);  // owes 15,000.00
+    CHECK(l.balance(loan) == Money(-1500000));
+    OfxStatement st;
+    st.acctType = "CREDITLINE";
+    OfxTxn p;
+    p.type = "PAYMENT";
+    p.posted = Date(20260928);
+    p.amount = Money(38666);
+    p.fitid = "LN-0928";
+    p.name = "PAYMENT RECEIVED";
+    st.txns = {p};
+    CHECK(statementRefusal(l, loan, st).empty());
+    applyOfxImport(l, planOfxImport(l, loan, st));
+    CHECK(displayBalance(AccountType::Liability, l.balance(loan)) == Money(1500000 - 38666));
 }

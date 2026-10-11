@@ -1,11 +1,13 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <filesystem>
 #include <stdexcept>
 
 #include "AccountOps.h"
 #include "Budget.h"
 #include "Commands.h"
+#include "OfxImport.h"
 #include "QifImport.h"
 
 using namespace tf;
@@ -383,4 +385,207 @@ TEST_CASE("Undo of a transaction that created its category and payee removes bot
     cs.redo();
     CHECK(l.findAccount("Expenses:Uncategorized"));
     CHECK(l.balance(jc) == Money(249900));
+}
+
+// ---------------------------------------------------------------- number, APR, credit limit
+
+TEST_CASE("Account number: letters and digits up to 34, normalized, masked, matched to a bank's id") {
+    CHECK(validateAccountNumber("") == "");
+    CHECK(validateAccountNumber("4000 1234-5678 3391") == "");
+    CHECK(normalizeAccountNumber("4000 1234-5678 3391") == "4000123456783391");
+    CHECK(validateAccountNumber("GB82 WEST 1234 5698 7654 32") == "");  // an IBAN
+    CHECK(validateAccountNumber(std::string(34, '7')) == "");
+    CHECK_FALSE(validateAccountNumber(std::string(35, '7')).empty());
+    CHECK_FALSE(validateAccountNumber("1234/5678").empty());
+    CHECK_FALSE(validateAccountNumber("12345; DROP").empty());
+    CHECK(maskAccountNumber("4000123456783391") == "\xE2\x80\xA2\xE2\x80\xA2" "3391");
+    CHECK(maskAccountNumber("77") == "\xE2\x80\xA2\xE2\x80\xA2" "77");
+    CHECK(maskAccountNumber("") == "");
+    CHECK(accountNumberMatches("4000123456783391", "4000123456783391"));
+    CHECK(accountNumberMatches("4000-1234-5678-3391", "4000123456783391"));
+    CHECK(accountNumberMatches("3391", "4000123456783391"));   // book keeps the last four
+    CHECK(accountNumberMatches("4000123456783391", "3391"));   // bank sends the last four
+    CHECK_FALSE(accountNumberMatches("4000123456783391", "4000123456789999"));
+    CHECK_FALSE(accountNumberMatches("391", "4000123456783391"));  // fewer than four is no match
+    CHECK_FALSE(accountNumberMatches("", "3391"));
+}
+
+TEST_CASE("APR: 0 to 100 percent with up to 3 decimals, stored exactly in thousandths") {
+    std::string why;
+    CHECK(parseApr("24.99") == 24990);
+    CHECK(parseApr("24.99%") == 24990);
+    CHECK(parseApr(" 7.125 ") == 7125);
+    CHECK(parseApr("0") == 0);
+    CHECK(parseApr("100") == 100000);
+    CHECK(parseApr(".5") == 500);
+    CHECK_FALSE(parseApr("100.001", &why));
+    CHECK_FALSE(why.empty());
+    CHECK_FALSE(parseApr("1.2345", &why));
+    CHECK(why.find("3 decimals") != std::string::npos);
+    CHECK_FALSE(parseApr("-1"));
+    CHECK_FALSE(parseApr("abc"));
+    CHECK_FALSE(parseApr(""));
+    CHECK_FALSE(parseApr("."));
+    CHECK(formatApr(24990) == "24.99%");
+    CHECK(formatApr(7125) == "7.125%");
+    CHECK(formatApr(0) == "0%");
+    CHECK(formatApr(24900) == "24.90%");
+    CHECK(formatApr(100000) == "100%");
+}
+
+TEST_CASE("Credit status: owed, available, utilization levels, over the limit, interest estimate") {
+    Account card;
+    card.type = AccountType::Liability;
+    card.kind = AccountKind::CreditCard;
+    card.creditLimit = Money(800000);
+    card.aprMilli = 24990;
+
+    auto s = creditStatus(card, Money(-167800));  // owes 1,678.00
+    CHECK(s.owed == Money(167800));
+    CHECK(s.hasLimit);
+    CHECK(s.available == Money(632200));            // 8,000.00 - 1,678.00
+    CHECK(s.utilizationBp == 2098);                  // 20.975% -> 20.98%
+    CHECK(formatUtilization(s.utilizationBp) == "21%");
+    CHECK(s.level == CreditStatus::Level::Ok);
+    CHECK_FALSE(s.overLimit);
+    CHECK(s.hasApr);
+    CHECK(s.monthlyInterest == Money(3494));        // 1,678.00 x 24.99% / 12 = 34.9445
+
+    s = creditStatus(card, Money(-250000));          // 31.25%
+    CHECK(s.utilizationBp == 3125);
+    CHECK(s.level == CreditStatus::Level::Warn);
+    s = creditStatus(card, Money(-240000));          // exactly 30%: not above it
+    CHECK(s.level == CreditStatus::Level::Ok);
+    s = creditStatus(card, Money(-730000));          // 91.25%
+    CHECK(s.level == CreditStatus::Level::High);
+    s = creditStatus(card, Money(-810000));          // over the limit
+    CHECK(s.overLimit);
+    CHECK(s.available == Money(-10000));
+    CHECK(s.utilizationBp == 10125);
+    CHECK(s.level == CreditStatus::Level::High);
+    CHECK(s.monthlyInterest == Money(16868));        // 8,100.00 x 24.99% / 12 = 168.6825
+
+    s = creditStatus(card, Money(5000));             // a credit balance: nothing owed
+    CHECK(s.owed == Money(-5000));
+    CHECK(s.available == Money(805000));
+    CHECK(s.utilizationBp == 0);
+    CHECK(s.monthlyInterest.isZero());
+
+    card.creditLimit = Money(0);                     // a zero limit with a balance is over it
+    s = creditStatus(card, Money(-100));
+    CHECK(s.overLimit);
+    CHECK(s.level == CreditStatus::Level::High);
+
+    CHECK(estimatedMonthlyInterest(Money(1000000), 6000) == Money(5000));  // 10,000 at 6%: 50.00 a month
+    CHECK(estimatedMonthlyInterest(Money(-500), 24990).isZero());
+    CHECK(formatUtilization(213) == "2.1%");
+    CHECK(formatUtilization(295) == "3%");
+    CHECK(formatUtilization(10125) == "101%");
+
+    Account loan;
+    loan.type = AccountType::Liability;
+    loan.kind = AccountKind::Loan;
+    CHECK(accountHasApr(loan.type, loan.kind));
+    CHECK_FALSE(accountHasCreditLimit(loan.type, loan.kind));
+    CHECK_FALSE(accountHasApr(AccountType::Asset, AccountKind::Bank));
+}
+
+TEST_CASE("Account number, APR and limit: created, edited, persisted, undone; cleared for other types") {
+    auto path = (std::filesystem::temp_directory_path() / "tf_acct_details.tfdb").string();
+    for (auto sfx : {"", "-wal", "-shm"}) std::filesystem::remove(path + sfx);
+    Id card = kNoId;
+    {
+        Ledger l(path);
+        NewAccountSpec s;
+        s.name = "Visa";
+        s.type = AccountType::Liability;
+        s.kind = AccountKind::CreditCard;
+        s.number = "4000 1234 5678 3391";
+        s.aprMilli = 24990;
+        s.aprDate = Date(20260101);
+        s.creditLimit = Money(800000);
+        card = createAccount(l, s);
+        auto* a = l.account(card);
+        CHECK(a->number == "4000123456783391");
+        CHECK(a->aprMilli == 24990);
+        CHECK(a->creditLimit == Money(800000));
+        // a bank account's APR / limit are not kept
+        NewAccountSpec b;
+        b.name = "Checking";
+        b.number = "5550004417";
+        b.aprMilli = 100;
+        b.creditLimit = Money(5);
+        Id chk = createAccount(l, b);
+        CHECK(l.account(chk)->number == "5550004417");
+        CHECK_FALSE(l.account(chk)->aprMilli);
+        CHECK_FALSE(l.account(chk)->creditLimit);
+        // a bad number is refused with nothing written
+        b.name = "Other";
+        b.number = "12/34";
+        size_t n = l.accounts().size();
+        CHECK_THROWS_AS(createAccount(l, b), std::invalid_argument);
+        CHECK(l.accounts().size() == n);
+    }
+    {
+        Ledger l(path);  // persisted
+        auto* a = l.account(card);
+        REQUIRE(a);
+        CHECK(a->number == "4000123456783391");
+        CHECK(a->aprMilli == 24990);
+        CHECK(a->aprDate == Date(20260101));
+        CHECK(a->creditLimit == Money(800000));
+
+        CommandStack cmds(l);
+        auto e = currentEdit(l, card);
+        e.aprMilli = 19990;
+        e.creditLimit = Money(1000000);
+        e.number = "";
+        cmds.run(makeSnapshot("Edit Account", [card, e](Ledger& x) { editAccount(x, card, e); }));
+        CHECK(l.account(card)->aprMilli == 19990);
+        CHECK(l.account(card)->creditLimit == Money(1000000));
+        CHECK(l.account(card)->number.empty());
+        cmds.undo();
+        CHECK(l.account(card)->aprMilli == 24990);
+        CHECK(l.account(card)->creditLimit == Money(800000));
+        CHECK(l.account(card)->number == "4000123456783391");
+        cmds.redo();
+        CHECK(l.account(card)->aprMilli == 19990);
+
+        // a negative limit is refused
+        e = currentEdit(l, card);
+        e.creditLimit = Money(-1);
+        CHECK_FALSE(checkAccountEdit(l, card, e).empty());
+        // deleting the account removes its details row too
+        cmds.run(makeSnapshot("Delete Account", [card](Ledger& x) { deleteAccount(x, card); }));
+        auto q = l.db().prepare("SELECT COUNT(*) FROM account_info WHERE account_id=?");
+        q.bind(1, card);
+        q.step();
+        CHECK(q.i64(0) == 0);
+    }
+    for (auto sfx : {"", "-wal", "-shm"}) std::filesystem::remove(path + sfx);
+}
+
+TEST_CASE("OFX statements find their account by the account number (full or last four)") {
+    Ledger l(":memory:");
+    NewAccountSpec s;
+    s.name = "Visa";
+    s.type = AccountType::Liability;
+    s.kind = AccountKind::CreditCard;
+    s.number = "3391";
+    Id card = createAccount(l, s);
+    OfxStatement st;
+    st.acctId = "4000123456783391";
+    st.creditCard = true;
+    auto found = findAccountForStatement(l, st);
+    REQUIRE(found);
+    CHECK(*found == card);
+    // the full number beats another account's last four
+    s.name = "Visa 2";
+    s.number = "4000123456783391";
+    Id card2 = createAccount(l, s);
+    CHECK(*findAccountForStatement(l, st) == card2);
+    // a card statement never goes into a bank account
+    Id chk = createAccount(l, jointChecking());
+    CHECK_FALSE(statementRefusal(l, chk, st).empty());
+    CHECK(statementRefusal(l, card, st).empty());
 }

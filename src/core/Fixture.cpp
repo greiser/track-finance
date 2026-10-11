@@ -327,6 +327,14 @@ FixtureInfo buildFixture(const std::string& dbPath, const std::string& dataDir) 
     addBrokerage(l);
     addSchedules(l);
     addAttachments(l, dataDir);
+    if (auto* card = l.findAccount("Liabilities:Credit Card")) {
+        // the card's details (no transaction or balance changes): number shown as ••3391, 24.99%, 8,000.00
+        Account a = *card;
+        a.number = "4000123456783391";
+        a.aprMilli = 24990;
+        a.creditLimit = Money(800000);
+        l.updateAccount(a);
+    }
     l.setMeta("fixture", "sample.qif+budget_2026.csv");
     l.db().exec("PRAGMA wal_checkpoint(TRUNCATE)");
     return info;

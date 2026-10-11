@@ -183,7 +183,7 @@ Digest digest(Db& db) {
 }  // namespace
 
 TEST_CASE("Books made by every earlier version still open, their data unchanged") {
-    const char* versions[] = {"28525e3", "d9d7ae1", "beaff0c", "f55ed6d_1", "2dbeff0_1"};
+    const char* versions[] = {"28525e3", "d9d7ae1", "beaff0c", "f55ed6d_1", "2dbeff0_1", "49e2d0f"};
     for (auto v : versions) {
         INFO(v);
         auto path = freshBook(std::string("old_") + v);

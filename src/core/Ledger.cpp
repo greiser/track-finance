@@ -354,6 +354,18 @@ CREATE TABLE IF NOT EXISTS attachments(
   position INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS att_txn ON attachments(txn_id);
 )SQL");
+    // Account number, APR and credit limit (Types.h). A table of its own rather than new columns
+    // of `accounts`: older books gain it empty when opened, so no account, transaction or balance
+    // changes, and `accounts` keeps the one definition every book already has. NULL apr /
+    // credit_limit mean "not set" (0% and a 0.00 limit are real values).
+    db_.exec(R"SQL(
+CREATE TABLE IF NOT EXISTS account_info(
+  account_id INTEGER PRIMARY KEY,
+  number TEXT NOT NULL DEFAULT '',
+  apr INTEGER,
+  apr_date INTEGER NOT NULL DEFAULT 0,
+  credit_limit INTEGER);
+)SQL");
     migrateBudgets();
     if (meta("schema_version").empty()) {
         DbTxn tx(db_);
@@ -491,6 +503,20 @@ void Ledger::loadAccounts() {
         a.securityId = st.i64(11);
         byId[a.id] = a;
     }
+    {
+        auto info = db_.prepare("SELECT account_id,number,apr,apr_date,credit_limit FROM account_info");
+        while (info.step()) {
+            auto it = byId.find(info.i64(0));
+            if (it == byId.end()) continue;
+            Account& a = it->second;
+            // values from the file: kept only when they are ones the app could have written
+            std::string num = info.str(1);
+            if (num.size() <= 64) a.number = num;
+            if (!info.isNull(2) && info.i64(2) >= 0 && info.i64(2) <= 100000) a.aprMilli = static_cast<int>(info.i64(2));
+            if (Date d(info.i32(3)); d.plausible()) a.aprDate = d;
+            if (!info.isNull(4) && info.i64(4) >= 0) a.creditLimit = Money(info.i64(4));
+        }
+    }
     // The parent links come from the file: a missing parent, a cycle (A -> B -> A, or an account
     // its own parent) or an absurdly deep chain would recurse or loop forever below and in every
     // walk up the tree (rollUp, Find). Such a link is cut here (in memory: the account shows as a
@@ -589,6 +615,7 @@ Id Ledger::addAccount(const Account& a) {
         .bind(10, a.sortOrder).bind(11, a.securityId);
     st.run();
     Id id = db_.lastInsertId();
+    writeAccountInfo(id, a);
     loadAccounts();
     ++revision_;
     return id;
@@ -603,8 +630,25 @@ void Ledger::updateAccount(const Account& a) {
         .bind(6, a.ofxAcctId).bind(7, a.placeholder ? 1 : 0).bind(8, a.hidden ? 1 : 0).bind(9, a.onBudget ? 1 : 0)
         .bind(10, a.sortOrder).bind(11, a.securityId).bind(12, a.id);
     st.run();
+    writeAccountInfo(a.id, a);
     loadAccounts();
     ++revision_;
+}
+
+void Ledger::writeAccountInfo(Id id, const Account& a) {
+    bool any = !a.number.empty() || a.aprMilli || a.aprDate.valid() || a.creditLimit;
+    if (!any) {
+        auto del = db_.prepare("DELETE FROM account_info WHERE account_id=?");
+        del.bind(1, id);
+        del.run();
+        return;
+    }
+    auto up = db_.prepare("INSERT OR REPLACE INTO account_info(account_id,number,apr,apr_date,credit_limit) VALUES(?,?,?,?,?)");
+    up.bind(1, id).bind(2, a.number);
+    if (a.aprMilli) up.bind(3, static_cast<int64_t>(*a.aprMilli)); else up.bindNull(3);
+    up.bind(4, a.aprDate.valid() ? a.aprDate.ymd : 0);
+    if (a.creditLimit) up.bind(5, a.creditLimit->cents); else up.bindNull(5);
+    up.run();
 }
 
 Id Ledger::ensureAccount(const std::string& fullName, AccountType type, AccountKind kind) {

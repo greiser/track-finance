@@ -52,6 +52,11 @@ struct Account {
     bool onBudget = true;      // asset/liability: participates in envelope budget ("on budget" in Actual)
     int sortOrder = 0;
     Id securityId = kNoId;     // kind Security: the security this holding account holds
+    // Stored in account_info (one row per account that has any of them; see Ledger.cpp).
+    std::string number;        // account number: optional, letters and digits, up to 34 (IBAN); shown masked
+    std::optional<int> aprMilli;       // APR in thousandths of a percent (24.99% = 24990); nullopt = not set
+    Date aprDate;                      // when that APR took effect (optional)
+    std::optional<Money> creditLimit;  // credit limit / line of credit (>= 0); nullopt = not set
 };
 
 struct Split {

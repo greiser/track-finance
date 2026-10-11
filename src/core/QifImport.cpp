@@ -1,5 +1,7 @@
 #include "QifImport.h"
 
+#include <algorithm>
+#include <cstdio>
 #include <fstream>
 #include <map>
 #include <sstream>
@@ -453,6 +455,77 @@ QifImportResult importQifFile(Ledger& ledger, const std::string& path, const Qif
     std::stringstream ss;
     ss << f.rdbuf();
     return importQifText(ledger, ss.str(), opt);
+}
+
+}  // namespace tf
+
+namespace tf {
+
+std::optional<OfxStatement> qifAsStatement(const std::string& text) {
+    OfxStatement st;
+    std::string type;
+    bool inTxn = false, any = false;
+    QifRecord rec;
+    std::map<std::string, int> seen;
+    auto flush = [&]() -> bool {
+        if (!inTxn || (rec.f.empty() && rec.splits.empty())) return true;
+        if (!rec.splits.empty()) return false;  // split records keep their lines in a whole-book import
+        auto date = Date::parse(rec.get('D'));
+        auto amt = Money::parse(rec.has('T') ? rec.get('T') : rec.get('U'));
+        if (!date || !date->plausible() || !amt) return true;
+        OfxTxn t;
+        t.posted = *date;
+        t.amount = *amt;
+        t.checkNum = rec.get('N');
+        t.name = rec.get('P');
+        t.memo = rec.get('M');
+        std::string l = trim(rec.get('L'));
+        if (!l.empty() && l.front() != '[') t.category = l.substr(0, l.find('/'));
+        // a stable id from what the record says (the 2nd identical record of a day is another item)
+        std::string key = date->iso() + "|" + std::to_string(amt->cents) + "|" + t.name + "|" + t.checkNum;
+        int n = ++seen[key];
+        uint64_t h = 1469598103934665603ULL;
+        for (char c : key + "|" + std::to_string(n)) h = (h ^ static_cast<unsigned char>(c)) * 1099511628211ULL;
+        char buf[24];
+        std::snprintf(buf, sizeof buf, "qif:%016llx", static_cast<unsigned long long>(h));
+        t.fitid = buf;
+        st.txns.push_back(t);
+        any = true;
+        return true;
+    };
+    for (std::string line : qifLines(text)) {
+        line = trim(line);
+        if (line.empty()) continue;
+        if (line[0] == '!') {
+            if (!flush()) return std::nullopt;
+            rec = QifRecord();
+            auto l = lower(line);
+            if (l.rfind("!type:", 0) != 0 || l.rfind("!type:cat", 0) == 0) return std::nullopt;  // accounts, lists: a book
+            std::string t = l.substr(6);
+            if (t != "bank" && t != "cash" && t != "ccard" && t != "oth a" && t != "oth l") return std::nullopt;
+            if (!type.empty() && type != t) return std::nullopt;  // two registers: a book
+            type = t;
+            inTxn = true;
+            continue;
+        }
+        if (line[0] == '^') {
+            if (!flush()) return std::nullopt;
+            rec = QifRecord();
+            continue;
+        }
+        if (!inTxn) return std::nullopt;
+        if (line[0] == 'S' || line[0] == 'E' || line[0] == '$') rec.splits.push_back({});
+        else rec.f[line[0]] = line.substr(1);
+    }
+    if (!flush() || !any) return std::nullopt;
+    st.creditCard = type == "ccard";
+    st.acctType = st.creditCard ? "CREDITCARD" : type == "oth l" ? "CREDITLINE" : "CHECKING";
+    st.start = st.end = st.txns.front().posted;
+    for (auto& t : st.txns) {
+        st.start = std::min(st.start, t.posted);
+        st.end = std::max(st.end, t.posted);
+    }
+    return st;
 }
 
 }  // namespace tf

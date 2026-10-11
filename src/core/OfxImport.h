@@ -70,6 +70,12 @@ struct OfxPlanItem {
     // New, CSV only: no category matched the bank's category text, so applying creates this one
     // ("Expenses:Groceries"); counterAccountId stays kNoId.
     std::string newCategoryPath;
+    // Match of a transfer: the item is already in the book from the other account's side (a card
+    // payment imported with the checking statement, still filed under a category). matchedSplitId
+    // is that category split; applying moves it into this account (bank id stamped, cleared), so
+    // the payment becomes one transfer instead of a duplicate.
+    bool transfer = false;
+    Id transferFrom = kNoId;     // the account the payment came from (or went to)
 };
 
 struct OfxPlan {
@@ -87,9 +93,22 @@ struct OfxImportOptions {
     int matchWindowDays = 5;
 };
 
-// Finds the ledger account for a statement: by stored ofx_acct_id, else nullopt.
+// Finds the ledger account for a statement: by stored ofx_acct_id (remembered from the last
+// import), else by the account number in the account's details (in full, else a unique last-four
+// match), else by "...1234" in an account's description; nullopt when none.
 std::optional<Id> findAccountForStatement(const Ledger& ledger, const OfxStatement& st);
 OfxPlan planOfxImport(const Ledger& ledger, Id accountId, const OfxStatement& st, const OfxImportOptions& opt = {});
+// Turns New items that are transfers already in the book from the other side into Match items
+// (OfxPlanItem::transfer): a two-split transaction in another bank, card or loan account for the
+// opposite amount, dated within the window, whose other split is a category that is
+// Uncategorized or reads like a payment / transfer. Called by planOfxImport and planCsvImport.
+void matchTransfers(const Ledger& ledger, OfxPlan& plan, const OfxImportOptions& opt = {});
+
+// "" when a bank / card statement may go into `accountId`, else a plain explanation: a credit card
+// statement goes into a card (or another liability), never into a bank or asset account; nothing
+// but an investment statement goes into an investment account's holdings. (A bank statement or CSV
+// into an investment account posts to its cash; the review says so.)
+std::string statementRefusal(const Ledger& ledger, Id accountId, const OfxStatement& st);
 
 struct OfxApplyResult {
     int added = 0, matched = 0, duplicates = 0;

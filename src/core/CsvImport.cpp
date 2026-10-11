@@ -1579,6 +1579,7 @@ OfxPlan planCsvImport(const Ledger& ledger, Id accountId, const OfxStatement& st
         }
         plan.items.push_back(it);
     }
+    matchTransfers(ledger, plan, opt);
     return plan;
 }
 

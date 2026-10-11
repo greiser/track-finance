@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "Ledger.h"
+#include "OfxImport.h"
 
 namespace tf {
 
@@ -48,5 +49,13 @@ struct QifImportResult {
 // Imports into `ledger` inside a single DB transaction. Throws on I/O errors.
 QifImportResult importQifFile(Ledger& ledger, const std::string& path, const QifImportOptions& opt = {});
 QifImportResult importQifText(Ledger& ledger, const std::string& text, const QifImportOptions& opt = {});
+
+// A QIF that is one register's statement (one !Type:Bank / Cash / CCard / Oth A / Oth L section,
+// no !Account blocks, category lists or split lines) as bank items, so it is reviewed and matched
+// like an OFX or CSV file into an account the user picks. Each record gets a stable id
+// ("qif:<hash>" of its date, amount, payee and check number, and its occurrence), so importing the
+// same file again is recognised. CCard amounts keep QIF's sign (a charge is negative: more owed).
+// nullopt for anything else (a whole book), which importQifText imports as before.
+std::optional<OfxStatement> qifAsStatement(const std::string& text);
 
 }  // namespace tf
