@@ -268,6 +268,8 @@ track-finance.exe --update-prices --db <file>
 | `credit_header`     | Credit Card register: header with the masked number, available credit 6,920.84 (owes 1,079.16 of 8,000.00), utilization 13% with its bar, APR 24.99% and the estimated interest 22.47 a month |  |
 | `import_cancel`     | review of `data/visa_sep.ofx` (card statement) found by the card's number (••3391): amounts as what is owed, Cancel (and Esc) in the header |  |
 | `import_brokerage`  | review of `data/brokerage_sep.ofx` against the fixture's Brokerage: transfer in, buys, shares in, dividend, sale, reinvestment, interest (9 new), the 09/29 VTI dividend already in the account, AAPL a new security |  |
+| `import_brokerage_csv` | `data/brokerage_sep.csv` (a Fidelity-style export of the same month: blank lines before, disclaimers after, newest first) on the brokerage mapping into the fixture's Brokerage: Run Date / Action / Symbol / Description / Quantity / Price / Commission / Fees / Amount mapped, Type and the settlement date ignored, each action read ("YOU BOUGHT ... -> Buy"), the reinvestment paired with its dividend, 4 buys, 1 sale, income 64.55, net cash +4,819.70 | `import_brokerage_csv_review` |
+| `import_brokerage_csv_review` | its review: the same 9 new and 1 already in the account as `import_brokerage`, AAPL a new security |  |
 | `account_close`     | Delete requested for Savings (has transactions): explains why, offers Close (balance sweep) or move-and-delete |  |
 | `categories`        | Category list with tax lines: Health expanded, Medical (Schedule A, line 1) selected, actions panel | `reference` (default), `groceries`, `expanded` |
 | `category_new`      | New category form: "Advertising" under a new "Side Gig Costs" expense category, 75.00 a month, Schedule C line 8 | |
@@ -386,6 +388,31 @@ Checking), else after the file. The **profile** (mapping and account) is saved w
 undoing an import keeps the mapping; profiles are renamed and deleted (undoably) in File > CSV Import Profiles...
 or the mapping screen's Profiles... button. Profiles live in the book (`csv_profiles`; older books gain the table
 when opened).
+
+**Brokerage CSVs** (Fidelity, Schwab, Vanguard, E*TRADE "Activity / History" exports). The mapping follows the account
+the rows go to: into an investment account the columns take the brokerage roles (Date, Action, Symbol, Security name,
+Shares, Price, Commission, Fees, Amount, Memo, Ignore) and the screen is headed "Map brokerage columns"; any other
+account takes the bank roles. A file whose header reads like a brokerage export (an Action column and a Symbol or
+Quantity column) defaults to the investment account the user was in, else the first one, and is detected by name
+("Run Date", "Action", "Price ($)", "Fees & Comm", "Transaction Type", "Investment Name", "Net Amount" over
+"Principal Amount", "TransactionDate"...; Fidelity's "Type" of Cash / Margin and the settlement date are ignored).
+Choosing an account of the other kind, on the mapping or in the review, reads the file again for it. Each row's
+action text is classified ("YOU BOUGHT", "Buy", "Sold", "REINVESTMENT", "Reinvest Shares", "DIVIDEND RECEIVED",
+"Qualified Dividend", "Capital gain (LT)", "INTEREST EARNED", "Margin Interest" (a fee), "Foreign Tax Paid", "Journal",
+"MoneyLink Transfer", "Funds Received", "Qty Added"...; the earliest action word wins, so "YOU BOUGHT ... DIVIDEND
+GROWTH FUND" is a buy) and shown beside the file's words, with an "Imports as" column ("Buy 10 AAPL", "Dividend VTI
+29.40"). Signs come from the action (a buy's amount may be negative or positive, a sale's quantity negative or
+positive), a transfer's direction from its amount, shares moved without cash from the quantity. A reinvestment row and
+the dividend row it reinvests (same day, security and amount) are one reinvestment; a reinvestment with no such row
+took cash, so it is the buy it was. Anything else (unknown words, stock splits, settlement-fund sweeps, a negative
+dividend, a fee refund) is never guessed: the row is "Left out" with the reason on the mapping, and listed with its
+line and text in the review. The rows become an investment statement with ids `csv:<hash>` (date, action, security,
+shares, amount, occurrence) and go through the investment review: securities matched by ticker or proposed new,
+duplicates by id or by the same date / action / security / shares / amount (so a CSV after the OFX of the same month
+adds nothing), transfers given their other account; one undoable step creates holdings with their cost. The profile
+is saved under the brokerage reading of the header ("inv:..."), apart from any bank mapping of the same file; with
+it the next export goes straight to the review. A brokerage mapping without an Action column brings each row's amount
+into the account's cash only, and the screen says so.
 
 | Sub-task (reference task) | Ours | Actual | GnuCash |
 |---|---|---|---|
@@ -905,6 +932,16 @@ stored as Yahoo's `regularMarketPrice` for 10/09, 8 daily closes back-filled for
   duplicates, 16 matched, 3 new; cleared = closing 14,753.35), identical rows, opening balances never matching,
   ids from other imports; profiles (save, signature lookup, rename, delete, distinct names) and migration of an
   older book.
+* Brokerage CSV import (`test_csv_brokerage.cpp`): header detection for Fidelity (the sample), Schwab (`$`, "as of"
+  dates, a totals line), Vanguard (a holdings table before, ISO dates, net over principal amount) and E*TRADE; a
+  bank file is not a brokerage one and read for an investment account is the cash only; the mapping round trip and
+  the two role menus; action words of each broker classified, unknown ones / splits / sweeps / corrections left out
+  with the reason and listed by line; signs of buys, sales, income, fees, transfers and Flip signs; the file's cash
+  figure winning over a rounded price; reinvestment pairing (Schwab, Vanguard) and an unpaired one as a buy;
+  `brokerage_sep.csv` giving the same book as `brokerage_sep.ofx` (cash 4,819.70, VTI 20.1176 at 5,030.00, AAPL 3 at
+  482.97, MSFT 3 at 900.00, realized 268.12), re-import (and the same rows in another order) all duplicates by id,
+  the OFX after the CSV all duplicates; numbers beyond the bounds or unreadable as errors, never 0; the row, line and
+  securities limits.
 * Schedules: recurrence generation (31st and last day of the month, Feb 29 yearly, semi-monthly incl. a collapsed
   30th / last day, Nth and last weekday, every N weeks / days / months, once), weekend and US bank holiday moves (the
   fixture's paycheck dates), end by count and by date; amortization (386.66, interest rounding, final payment fix-up,

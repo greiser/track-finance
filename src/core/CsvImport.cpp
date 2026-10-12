@@ -1066,7 +1066,7 @@ struct HeaderRule {
 
 const std::vector<HeaderRule>& headerRules() {
     static const std::vector<HeaderRule> r = {
-        {Role::Date, 10, {"date", "transaction date", "trans date", "txn date", "datum", "buchungstag", "buchungsdatum", "fecha", "data", "date operation", "booking date", "transactiedatum", "date de l operation", "fecha operacion", "data operazione"}, {}},
+        {Role::Date, 10, {"date", "transaction date", "trans date", "txn date", "run date", "trade date", "activity date", "process date", "datum", "buchungstag", "buchungsdatum", "fecha", "data", "date operation", "booking date", "transactiedatum", "date de l operation", "fecha operacion", "data operazione"}, {}},
         {Role::Date, 5, {"posting date", "post date", "posted date", "value date", "valuta", "valutadatum", "wertstellung", "date de valeur", "fecha valor", "settlement date", "effective date"}, {"date", "datum", "fecha"}},
         {Role::Balance, 9, {"balance", "running balance", "running bal", "saldo", "kontostand", "solde", "available balance", "ledger balance", "balance after"}, {"balance", "saldo", "kontostand"}},
         {Role::Debit, 9, {"debit", "debits", "debit amount", "withdrawal", "withdrawals", "withdrawal amount", "money out", "paid out", "outflow", "out", "soll", "belastung", "ausgang", "ausgaben", "debet", "uscite", "addebiti", "cargo", "cargos", "charge", "charges", "afschrijving", "amount debit", "debit usd"}, {"withdraw", "debit"}},

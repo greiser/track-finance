@@ -1772,7 +1772,7 @@ void ImportView::BuildModel() {
         }
     }
     if (auto a = L.account(acct); a && tf::isInvestmentAccount(*a))
-        sum_.accountHow = csv_ ? wxString("Investment account: no Action column is mapped, so each row goes to its cash only (Edit mapping to import trades)")
+        sum_.accountHow = csv_ ? wxString("Cash only: no Action column is mapped (Edit mapping for trades)")
                                : wxString("Investment account: rows go to its cash only (trades need an OFX, QIF or brokerage CSV file)");
 
     for (auto& n : st.notes) sum_.notes += (sum_.notes.empty() ? wxString() : wxString(" ")) + theme::u8(n);
@@ -2794,7 +2794,7 @@ void ImportView::UpdateChrome() {
                         : !det.formatName.empty() ? "Looks like " + theme::u8(det.formatName)
                                                   : wxString("New format");
         // a brokerage export headed for a bank account: say where its trades would go
-        if (det.brokerage && !m.investment) what += kDot + "a brokerage export: choose an investment account to import its trades";
+        if (det.brokerage && !m.investment) what += kDot + "a brokerage export: its trades need an investment account";
         else if (m.investment && !tf::csv::tradesMapped(m)) what += kDot + "cash only (no Action column)";
         wxString sub = what + kDot + wxString::Format("%d rows", static_cast<int>(p.rows.size())) + kDot + delim + "-separated, " +
                        tf::csv::encodingLabel(m.encoding);
@@ -2996,7 +2996,10 @@ void ImportView::BuildInvModel() {
         else if (p.accountId == accountHint_) invSum_.accountHow = "The account you were in";
         else if (csvAccountChosen_) invSum_.accountHow = "Chosen for this file";
         else {
-            invSum_.accountHow = wxString("CSV files carry no account number ") + kDash + " check the account";
+            int n = 0;
+            for (auto& x : L.accounts()) n += !x.hidden && tf::isInvestmentAccount(x);
+            invSum_.accountHow = n == 1 ? wxString("Your only investment account ") + kDash + " check it is the right one"
+                                        : wxString("CSV files carry no account number ") + kDash + " check the account";
             invSum_.accountRecognised = false;
         }
     } else if (!st.acctId.empty() && (a->ofxAcctId == st.acctId || tf::accountNumberMatches(a->number, st.acctId))) {
