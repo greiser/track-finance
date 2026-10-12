@@ -65,6 +65,11 @@ struct InvStatement {
 
 // The key an item's secKey refers to: OFX the UNIQUEID, QIF the security's name (or the Y text).
 std::string invSecurityKey(const InvSecurityInfo& s);
+// A buy's or sale's cash total, as the statement gives it, wins: the commission becomes whatever
+// makes shares x price + commission (buy) or - commission (sale) equal it, and it.total is set
+// (- for a buy). Without a total, it.total is worked out from shares x price and the commission.
+// A total that can't be reached that way is it.problem.
+void settleInvTrade(InvStmtItem& it, std::optional<Money> total);
 
 // What kind of statements an OFX text holds (cheap scan of aggregate tags).
 struct OfxKinds { bool bank = false, creditCard = false, investment = false; };

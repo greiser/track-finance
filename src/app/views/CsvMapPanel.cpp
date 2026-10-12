@@ -10,9 +10,11 @@
 #include <wx/textctrl.h>
 
 #include <algorithm>
+#include <cmath>
 #include <map>
 
 #include "Forms.h"
+#include "Invest.h"
 #include "Theme.h"
 #include "Widgets.h"
 
@@ -49,14 +51,67 @@ const wxFont& capsFont() {
     return f;
 }
 
-// Role picker items, in Role order.
-const std::vector<wxString>& roleItems() {
-    static const std::vector<wxString> v = {"Ignore",  "Date",     "Payee",   "Amount",          "Debit (out)", "Credit (in)",
-                                            "Memo",    "Category", "Check #", "Balance (check)", "CR / DR"};
-    return v;
+// A role as the column picker shows it.
+wxString roleItem(Role r) {
+    switch (r) {
+        case Role::Ignore: return "Ignore";
+        case Role::Date: return "Date";
+        case Role::Payee: return "Payee";
+        case Role::Amount: return "Amount";
+        case Role::Debit: return "Debit (out)";
+        case Role::Credit: return "Credit (in)";
+        case Role::Memo: return "Memo";
+        case Role::Category: return "Category";
+        case Role::CheckNum: return "Check #";
+        case Role::Balance: return "Balance (check)";
+        case Role::DrCr: return "CR / DR";
+        case Role::Action: return "Action";
+        case Role::Symbol: return "Symbol";
+        case Role::Security: return "Security name";
+        case Role::Quantity: return "Shares";
+        case Role::Price: return "Price";
+        case Role::Commission: return "Commission";
+        case Role::Fees: return "Fees";
+    }
+    return "?";
+}
+// The hint beside a role in the picker's menu.
+wxString roleHint(Role r, bool investment) {
+    if (r == Role::Amount) return investment ? wxString(L"cash in +, out \x2212") : wxString("one column, signed");
+    if (r == Role::Action) return "buy, sell, dividend, ...";
+    if (r == Role::Quantity) return "quantity";
+    if (r == Role::Security) return "description";
+    return {};
 }
 
-bool isMoneyRole(Role r) { return r == Role::Amount || r == Role::Debit || r == Role::Credit || r == Role::Balance; }
+bool isMoneyRole(Role r) {
+    return r == Role::Amount || r == Role::Debit || r == Role::Credit || r == Role::Balance || r == Role::Price || r == Role::Commission ||
+           r == Role::Fees || r == Role::Quantity;
+}
+
+// What a brokerage row imports as: "Buy 10 AAPL", "Dividend VTI 29.40", "Transfer in 10,000.00".
+wxString importsAs(const tf::csv::Row& r) {
+    if (!r.inv) return {};
+    wxString sym = theme::u8(r.symbol.empty() ? r.security : r.symbol);
+    wxString shares = theme::u8(tf::formatQty(r.qty));
+    wxString amt = theme::money(r.value);
+    switch (*r.inv) {
+        case tf::InvAction::Buy: return "Buy " + shares + " " + sym;
+        case tf::InvAction::Sell: return "Sell " + shares + " " + sym;
+        case tf::InvAction::Reinvest: return "Reinvest " + amt + " in " + sym;
+        case tf::InvAction::Dividend:
+            if (r.pairedWith >= 0) return wxString(L"\x2192 reinvested");
+            return (r.incomeKind == "CGLONG" || r.incomeKind == "CGSHORT" ? "Capital gain " : "Dividend ") + sym + " " + amt;
+        case tf::InvAction::Interest: return "Interest " + amt;
+        case tf::InvAction::Fee: return "Fee " + amt;
+        case tf::InvAction::TransferIn: return "Transfer in " + amt;
+        case tf::InvAction::TransferOut: return "Transfer out " + amt;
+        case tf::InvAction::AddShares: return "Shares in " + shares + " " + sym;
+        case tf::InvAction::RemoveShares: return "Shares out " + shares + " " + sym;
+        case tf::InvAction::Split: break;
+    }
+    return {};
+}
 
 wxString oneLine(const std::string& s) {
     wxString w = theme::u8(s);
@@ -105,8 +160,8 @@ public:
         Bind(wxEVT_KILL_FOCUS, [this](wxFocusEvent& e) { Refresh(); e.Skip(); });
         Bind(wxEVT_KEY_DOWN, [this](wxKeyEvent& e) {
             int k = e.GetKeyCode();
-            int n = static_cast<int>(roleItems().size());
-            int sel = static_cast<int>(Current());
+            int n = static_cast<int>(Choices().size());
+            int sel = Index();
             if ((k == WXK_DOWN && e.AltDown()) || k == WXK_F4 || k == WXK_SPACE) { OpenMenu(); return; }
             if (k == WXK_DOWN) { Set((sel + 1) % n); return; }
             if (k == WXK_UP) { Set((sel + n - 1) % n); return; }
@@ -117,11 +172,11 @@ public:
             wxChar ch = e.GetUnicodeKey();
             if (ch == WXK_NONE || ch < 32 || e.ControlDown() || e.AltDown()) { e.Skip(); return; }
             wxString t = wxString(ch).Lower();
-            int n = static_cast<int>(roleItems().size());
-            int sel = static_cast<int>(Current());
+            int n = static_cast<int>(Choices().size());
+            int sel = Index();
             for (int k = 1; k <= n; ++k) {
                 int i = (sel + k) % n;
-                if (roleItems()[i].Lower().StartsWith(t)) { Set(i); return; }
+                if (roleItem(Choices()[i]).Lower().StartsWith(t)) { Set(i); return; }
             }
         });
         auto* acc = new SimpleAccessible(this);
@@ -130,7 +185,7 @@ public:
             return header_ == plain ? plain + " imports as" : wxString::Format("Column %d (%s) imports as", col_ + 1, header_);
         };
         acc->role = [](int) { return wxROLE_SYSTEM_COMBOBOX; };
-        acc->value = [this](int) { return roleItems()[static_cast<int>(Current())]; };
+        acc->value = [this](int) { return roleItem(Current()); };
         acc->action = [this](int) { SetFocus(); OpenMenu(); };
         acc->actionName = [](int) { return wxString("Open"); };
         SetAccessible(acc);
@@ -141,13 +196,22 @@ public:
     }
 
 private:
-    void Set(int i) { panel_->SetRole(col_, static_cast<Role>(i)); }
+    // the roles of the mapping's kind (a bank's, or a brokerage's), and the current one's place
+    const std::vector<Role>& Choices() const { return tf::csv::rolesFor(panel_->Mapping().investment); }
+    int Index() const {
+        auto& c = Choices();
+        auto at = std::find(c.begin(), c.end(), Current());
+        return at == c.end() ? 0 : static_cast<int>(at - c.begin());
+    }
+    void Set(int i) { panel_->SetRole(col_, Choices()[static_cast<size_t>(i)]); }
     void OpenMenu() {
         wxMenu m;
-        auto& items = roleItems();
+        auto& items = Choices();
+        const bool inv = panel_->Mapping().investment;
         for (size_t i = 0; i < items.size(); ++i) {
-            auto* it = m.AppendCheckItem(static_cast<int>(i) + 1, items[i] + (i == 3 ? wxString("\tone column, signed") : wxString()));
-            if (static_cast<int>(i) == static_cast<int>(Current())) it->Check(true);
+            wxString hint = roleHint(items[i], inv);
+            auto* it = m.AppendCheckItem(static_cast<int>(i) + 1, roleItem(items[i]) + (hint.empty() ? wxString() : "\t" + hint));
+            if (static_cast<int>(i) == Index()) it->Check(true);
             if (i == 0) m.AppendSeparator();
         }
         int id = GetPopupMenuSelectionFromUser(m, wxPoint(0, GetClientSize().y + 2));
@@ -174,7 +238,7 @@ private:
         dc.SetFont(f);
         dc.SetTextForeground(on ? c.accent : c.textMuted);
         int th = dc.GetTextExtent("Ag").y;
-        theme::drawTextEllipsized(dc, roleItems()[static_cast<int>(role)], 10, (r.height - th) / 2, r.width - 32);
+        theme::drawTextEllipsized(dc, roleItem(role), 10, (r.height - th) / 2, r.width - 32);
         dc.SetPen(wxPen(on ? c.accent : c.textMuted, 1));
         int chx = r.width - 18, chy = r.height / 2;
         wxPoint chev[3] = {{chx, chy - 2}, {chx + 4, chy + 2}, {chx + 8, chy - 2}};
@@ -238,7 +302,9 @@ private:
             theme::drawTextRight(dc, "IMPORTS AS", cols.resultX + cols.resultW - kCellPad, 14);
             dc.SetFont(theme::font(Font::Small));
             dc.SetTextForeground(c.textMuted);
-            wxString why = panel_->Mapping().flipSign ? wxString("signs flipped") : wxString("money in +, out " + kMinus);
+            wxString why = panel_->Mapping().investment ? wxString("what each row becomes")
+                           : panel_->Mapping().flipSign   ? wxString("signs flipped")
+                                                          : wxString("money in +, out " + kMinus);
             int ww = dc.GetTextExtent(why).x;
             dc.DrawText(why, cols.resultX + cols.resultW - kCellPad - ww, 14 + th + 10);
         }
@@ -329,6 +395,11 @@ private:
             for (auto& e : r.errors) s += (e.column >= 0 && e.column < static_cast<int>(p.headers.size()) ? oneLine(p.headers[e.column]) + ": " : wxString()) + theme::u8(e.message) + "; ";
             return s;
         }
+        if (r.inv) {
+            s += theme::date(r.date) + ", " + oneLine(r.action) + ": " + importsAs(r) + ", cash " + amountText(r.amount);
+            if (!r.note.empty()) s += ", " + theme::u8(r.note);
+            return s;
+        }
         s += theme::date(r.date) + ", " + oneLine(r.payee) + ", " + amountText(r.amount);
         if (!r.memo.empty()) s += ", memo " + oneLine(r.memo);
         if (!r.category.empty()) s += ", category " + oneLine(r.category);
@@ -353,6 +424,10 @@ private:
                     tip = theme::u8(er.message);
                     break;
                 }
+            }
+            if (tip.empty() && !r.note.empty()) {
+                tip = theme::u8(r.note);
+                tip = tip.Left(1).Upper() + tip.Mid(1);
             }
         }
         if (tip != tip_) {
@@ -389,7 +464,27 @@ private:
                     if (rawW != out.text) out.pre = rawW + "  " + kArrow + "  ";
                 }
                 break;
+            case Role::Action:
+                // the file's words, then what they mean
+                if (r.inv) {
+                    out.text = tf::invActionName(*r.inv);
+                    out.pre = rawW + "  " + kArrow + "  ";
+                    out.bold = true;
+                }
+                break;
+            case Role::Quantity:
+            case Role::Price:
+            case Role::Commission:
+            case Role::Fees: out.right = true; break;
             case Role::Amount:
+                if (m.investment && r.inv) {
+                    // the row's effect on the cash (a share transfer has none)
+                    out.right = true;
+                    out.text = r.amount.isZero() ? (rawW.empty() ? wxString() : rawW) : amountText(r.amount, true);
+                    out.col = r.amount.cents > 0 ? colz.positive : r.amount.isZero() ? colz.textMuted : colz.text;
+                    break;
+                }
+                [[fallthrough]];
             case Role::Debit:
             case Role::Credit: {
                 out.right = true;
@@ -415,7 +510,8 @@ private:
                     out.col = r.balanceChecked && !r.balanceOk ? colz.warning : colz.textMuted;
                 }
                 break;
-            case Role::Payee: out.bold = true; break;
+            case Role::Payee:
+            case Role::Symbol: out.bold = true; break;
             case Role::CheckNum: out.text = theme::u8(r.num); break;
             default: break;
         }
@@ -531,7 +627,13 @@ private:
                 dc.SetTextForeground(bad && !r.cellError(ci) ? c.textFaint : cell.col);
                 theme::drawTextEllipsized(dc, cell.text, px, ty, x + w - px);
             }
-            if (cols.resultW > 0) {
+            if (cols.resultW > 0 && panel_->Mapping().investment) {
+                // brokerage rows: what the row becomes ("Buy 10 AAPL"), or that it is left out
+                dc.SetFont(theme::font(bad ? Font::Body : Font::BodyBold));
+                dc.SetTextForeground(bad ? c.negative : r.pairedWith >= 0 && r.inv == tf::InvAction::Dividend ? c.textMuted : c.text);
+                wxString t = bad ? wxString("Left out") : importsAs(r);
+                theme::drawTextEllipsized(dc, t, cols.resultX + kCellPad, ty, cols.resultW - 2 * kCellPad);
+            } else if (cols.resultW > 0) {
                 dc.SetFont(theme::font(Font::NumericBold));
                 dc.SetTextForeground(bad ? c.textFaint : r.amount.cents > 0 ? c.positive : c.text);
                 theme::drawTextRight(dc, bad ? wxString(L"\x2014") : amountText(r.amount, true), cols.resultX + cols.resultW - kCellPad, ty);
@@ -587,6 +689,13 @@ public:
     wxString BalanceText(bool& ok) const {
         auto& p = panel_->Parsed();
         ok = false;
+        if (panel_->Mapping().investment) {
+            // say plainly what a brokerage mapping does with the rows
+            if (!tf::csv::tradesMapped(panel_->Mapping()))
+                return "No Action column: each row's amount goes to the account's cash only. Choose the Action column to import trades.";
+            ok = true;
+            return "Buys and sales become holdings with their cost; dividends, interest, fees and transfers go to the account's cash";
+        }
         if (!p.hasBalance) return "No balance column to check against";
         if (!p.balanceChecked) return "Balance column: nothing to compare yet";
         if (p.balanceMismatches == 0) {
@@ -621,7 +730,14 @@ private:
             wxColour col;
         };
         std::vector<Piece> pieces;
-        if (p.okRows) {
+        if (p.okRows && tf::csv::tradesMapped(panel_->Mapping())) {
+            tf::Money net = p.deposits + p.withdrawals;
+            pieces.push_back({"DATES", theme::date(p.first) + L" \x2013 " + theme::date(p.last), c.text});
+            pieces.push_back({"BUYS", wxString::Format("%d", p.buys), c.text});
+            pieces.push_back({"SALES", wxString::Format("%d", p.sells), c.text});
+            pieces.push_back({"INCOME", theme::money(p.income), c.positive});
+            pieces.push_back({"NET CASH", amountText(net, true), c.text});
+        } else if (p.okRows) {
             pieces.push_back({"DATES", theme::date(p.first) + L" \x2013 " + theme::date(p.last), c.text});
             pieces.push_back({"MONEY IN", theme::money(p.deposits), c.positive});
             pieces.push_back({"MONEY OUT", theme::money(p.withdrawals.abs()), c.text});
@@ -764,7 +880,13 @@ void CsvMapPanel::BuildSettings() {
     F->SetSizer(outer);
 
     // ---- wiring
-    account_->onChange = [this](int) { if (onChanged) onChanged(); };
+    account_->onChange = [this](int) {
+        // an investment account takes the brokerage roles, any other account the bank ones
+        auto* a = ctx_.ledger->account(Account());
+        bool inv = a && tf::isInvestmentAccount(*a);
+        if (a && inv != map_.investment) SwitchKind(inv);
+        else if (onChanged) onChanged();
+    };
     profile_->Bind(wxEVT_TEXT, [this](wxCommandEvent& e) { if (!suppress_ && onChanged) onChanged(); e.Skip(); });
     dates_->onChange = [this](int i) {
         map_.dateOrder = static_cast<tf::csv::DateOrder>(i);
@@ -840,6 +962,7 @@ void CsvMapPanel::FocusFirst() {
 }
 
 bool CsvMapPanel::ShowResult() const {
+    if (map_.investment) return tf::csv::tradesMapped(map_);
     for (Role r : map_.roles)
         if (r == Role::Debit || r == Role::Credit || r == Role::DrCr) return true;
     return map_.flipSign;
@@ -917,6 +1040,7 @@ void CsvMapPanel::Redetect() {
     if (skipTop_->GetValue().ToLong(&a) && a >= 0) o.skipLeading = static_cast<int>(a);
     if (skipEnd_->GetValue().ToLong(&b) && b >= 0) o.skipTrailing = static_cast<int>(b);
     o.header = header_->GetValue();
+    o.investment = map_.investment;
     // a changed delimiter or encoding changes the columns: work the roles out again
     bool layoutChanged = *o.delimiter != map_.delimiter || *o.encoding != map_.encoding || *o.header != map_.header ||
                          static_cast<int>(a) != map_.skipLeading;
@@ -931,6 +1055,23 @@ void CsvMapPanel::Redetect() {
     m.flipSign = map_.flipSign;
     det_.dateAmbiguous = det.dateAmbiguous;
     map_ = m;
+    parsed_ = tf::csv::parse(bytes_, map_);
+    roles_->Rebuild(parsed_.headers);
+    WriteSettings();
+    Reparse();
+}
+
+void CsvMapPanel::SwitchKind(bool investment) {
+    // the same text settings, the roles of the other kind worked out afresh
+    tf::csv::TextOverrides o;
+    o.encoding = map_.encoding;
+    o.delimiter = map_.delimiter;
+    o.skipLeading = map_.skipLeading;
+    o.skipTrailing = map_.skipTrailing;
+    o.header = map_.header;
+    o.investment = investment;
+    det_ = tf::csv::detect(bytes_, o);
+    map_ = det_.mapping;
     parsed_ = tf::csv::parse(bytes_, map_);
     roles_->Rebuild(parsed_.headers);
     WriteSettings();
@@ -956,7 +1097,7 @@ void CsvMapPanel::Relayout() {
     cols_.x.assign(n, 0);
     cols_.w.assign(n, 0);
     bool result = ShowResult();
-    cols_.resultW = result ? 132 : 0;
+    cols_.resultW = !result ? 0 : map_.investment ? 230 : 132;
     int avail = W - cols_.gutter - cols_.resultW - 12;
     // natural width of each column: its header and the widest of the first rows as displayed
     wxClientDC dc(this);
@@ -966,7 +1107,7 @@ void CsvMapPanel::Relayout() {
         dc.SetFont(capsFont());
         int w = dc.GetTextExtent(theme::upper(oneLine(parsed_.headers[c]))).x + 2 * kCellPad + 6;
         dc.SetFont(theme::font(role == Role::Ignore ? Font::Body : Font::BodyBold));
-        w = std::max({w, 112, dc.GetTextExtent(roleItems()[static_cast<int>(role)]).x + 52});  // the role picker fits its label
+        w = std::max({w, 112, dc.GetTextExtent(roleItem(role)).x + 52});  // the role picker fits its label
         dc.SetFont(theme::font(role == Role::Payee ? Font::BodyBold : Font::Body));
         int k = 0;
         for (auto& r : parsed_.rows) {
@@ -974,23 +1115,41 @@ void CsvMapPanel::Relayout() {
             wxString t = c < static_cast<int>(r.raw.size()) ? oneLine(r.raw[c]) : wxString();
             if (role == Role::Date && r.date.valid() && t.Strip(wxString::both) != theme::date(r.date))
                 t = t + "  " + kArrow + "  " + theme::date(r.date);
+            if (role == Role::Action && r.inv) t = t + "  " + kArrow + "  " + tf::invActionName(*r.inv);
             w = std::max(w, dc.GetTextExtent(t).x + 2 * kCellPad + (role == Role::Balance ? 18 : 0));
         }
-        int cap = role == Role::Ignore ? 150 : (role == Role::Payee || role == Role::Memo) ? 380 : 260;
+        int cap = role == Role::Ignore ? 150 : (role == Role::Payee || role == Role::Memo || role == Role::Action) ? 380 : 260;
         nat[c] = std::min(w, cap);
     }
     int sum = 0;
     for (int v : nat) sum += v;
     if (sum > avail && sum > 0) {
-        // shrink, ignored columns first, never below 70
-        double f = static_cast<double>(avail) / sum;
-        for (auto& v : nat) v = std::max(70, static_cast<int>(v * f));
+        // shrink: ignored columns first (to a narrow strip), then the others in proportion, so a
+        // wide brokerage export still fits beside the "Imports as" column
+        auto ignored = [&](int c) { return c >= static_cast<int>(map_.roles.size()) || map_.roles[c] == Role::Ignore; };
+        int over = sum - avail;
+        for (bool pass : {true, false}) {
+            const int floor = pass ? 56 : 64;
+            int give = 0;
+            for (int c = 0; c < n; ++c)
+                if (ignored(c) == pass) give += std::max(0, nat[c] - floor);
+            if (over <= 0 || give <= 0) continue;
+            double g = std::min(1.0, static_cast<double>(over) / give);
+            for (int c = 0; c < n; ++c) {
+                if (ignored(c) != pass) continue;
+                int cut = std::min(std::max(0, nat[c] - floor), static_cast<int>(std::ceil(std::max(0, nat[c] - floor) * g)));
+                nat[c] -= cut;
+                over -= cut;
+            }
+        }
     } else if (n > 0) {
         // spare room goes to the payee (and memo) columns
         int extra = avail - sum;
         std::vector<int> grow;
         for (int c = 0; c < n; ++c)
-            if (c < static_cast<int>(map_.roles.size()) && (map_.roles[c] == Role::Payee || map_.roles[c] == Role::Memo)) grow.push_back(c);
+            if (c < static_cast<int>(map_.roles.size()) &&
+                (map_.roles[c] == Role::Payee || map_.roles[c] == Role::Memo || map_.roles[c] == Role::Action || map_.roles[c] == Role::Security))
+                grow.push_back(c);
         if (grow.empty())
             for (int c = 0; c < n; ++c) grow.push_back(c);
         for (int c : grow) nat[c] += extra / static_cast<int>(grow.size());
@@ -1098,7 +1257,7 @@ private:
                 if (r != Role::Ignore) cols += (cols.empty() ? wxString() : wxString(", ")) + tf::csv::roleShort(r);
             d = wxString::Format("%d columns: ", static_cast<int>(p->mapping.roles.size())) + cols + kDot +
                 tf::csv::dateOrderLabel(p->mapping.dateOrder) + kDot + tf::csv::numberStyleLabel(p->mapping.numbers) +
-                (p->mapping.flipSign ? kDot + "signs flipped" : wxString());
+                (p->mapping.flipSign ? kDot + "signs flipped" : wxString()) + (p->mapping.investment ? kDot + "brokerage" : wxString());
         } else {
             d = "No profiles yet. One is saved with every CSV import.";
         }

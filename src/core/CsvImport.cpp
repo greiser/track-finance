@@ -7,6 +7,9 @@
 #include <map>
 #include <set>
 #include <sstream>
+#include <stdexcept>
+
+#include "ImportLimits.h"
 
 namespace tf::csv {
 
@@ -687,9 +690,10 @@ bool stripAmount(std::string_view in, std::string& body, bool& neg) {
     body = trim(s);
     return !body.empty();
 }
-}  // namespace
 
-std::optional<Money> parseAmount(std::string_view in, NumberStyle style) {
+// A number in the file's style as plain digits with a '.' decimal point ("1.234,5678" ->
+// "1234.5678"), and its sign; nullopt when it is not a number in that style.
+std::optional<std::pair<std::string, bool>> plainNumber(std::string_view in, NumberStyle style) {
     std::string body;
     bool neg = false;
     if (!stripAmount(in, body, neg)) return std::nullopt;
@@ -719,9 +723,24 @@ std::optional<Money> parseAmount(std::string_view in, NumberStyle style) {
         }
     }
     if (!anyDigit || (sinceGroup >= 0 && sinceGroup != 3)) return std::nullopt;
-    auto m = Money::parse(digits);
+    return std::make_pair(digits, neg);
+}
+
+// A share quantity or a price in the file's style, through the import bounds (signed).
+ImportFixed fixedIn(std::string_view in, NumberStyle style, bool price) {
+    auto n = plainNumber(in, style);
+    if (!n) return {ImportValue::Unreadable, 0};
+    std::string t = (n->second ? "-" : "") + n->first;
+    return price ? importPrice(t) : importQty(t);
+}
+}  // namespace
+
+std::optional<Money> parseAmount(std::string_view in, NumberStyle style) {
+    auto n = plainNumber(in, style);
+    if (!n) return std::nullopt;
+    auto m = Money::parse(n->first);
     if (!m) return std::nullopt;
-    return neg ? -*m : *m;
+    return n->second ? -*m : *m;
 }
 
 NumberStyle detectNumberStyle(const std::vector<std::string>& values) {
@@ -771,6 +790,13 @@ const char* roleLabel(Role r) {
         case Role::CheckNum: return "Check number";
         case Role::Balance: return "Balance (check only)";
         case Role::DrCr: return "CR / DR indicator";
+        case Role::Action: return "Action (buy, sell, dividend, ...)";
+        case Role::Symbol: return "Symbol (ticker)";
+        case Role::Security: return "Security name";
+        case Role::Quantity: return "Quantity (shares)";
+        case Role::Price: return "Price per share";
+        case Role::Commission: return "Commission";
+        case Role::Fees: return "Fees";
     }
     return "?";
 }
@@ -787,8 +813,23 @@ const char* roleShort(Role r) {
         case Role::CheckNum: return "Check #";
         case Role::Balance: return "Balance";
         case Role::DrCr: return "CR/DR";
+        case Role::Action: return "Action";
+        case Role::Symbol: return "Symbol";
+        case Role::Security: return "Security";
+        case Role::Quantity: return "Shares";
+        case Role::Price: return "Price";
+        case Role::Commission: return "Commission";
+        case Role::Fees: return "Fees";
     }
     return "?";
+}
+
+const std::vector<Role>& rolesFor(bool investment) {
+    static const std::vector<Role> bank = {Role::Ignore, Role::Date,   Role::Payee,    Role::Amount,  Role::Debit, Role::Credit,
+                                           Role::Memo,   Role::Category, Role::CheckNum, Role::Balance, Role::DrCr};
+    static const std::vector<Role> broker = {Role::Ignore, Role::Date,  Role::Action,     Role::Symbol, Role::Security, Role::Quantity,
+                                             Role::Price,  Role::Commission, Role::Fees, Role::Amount, Role::Memo};
+    return investment ? broker : bank;
 }
 
 namespace {
@@ -805,6 +846,13 @@ const char* roleKey(Role r) {
         case Role::CheckNum: return "num";
         case Role::Balance: return "balance";
         case Role::DrCr: return "crdr";
+        case Role::Action: return "action";
+        case Role::Symbol: return "symbol";
+        case Role::Security: return "security";
+        case Role::Quantity: return "qty";
+        case Role::Price: return "price";
+        case Role::Commission: return "comm";
+        case Role::Fees: return "fees";
     }
     return "ignore";
 }
@@ -831,7 +879,9 @@ std::string Mapping::serialize() const {
       << ";quote=" << static_cast<int>(static_cast<unsigned char>(quote)) << ";skip=" << skipLeading << ";tail=" << skipTrailing
       << ";header=" << (header ? 1 : 0) << ";date="
       << (dateOrder == DateOrder::MDY ? "mdy" : dateOrder == DateOrder::DMY ? "dmy" : "ymd")
-      << ";num=" << (numbers == NumberStyle::DotDecimal ? "dot" : "comma") << ";flip=" << (flipSign ? 1 : 0) << ";roles=";
+      << ";num=" << (numbers == NumberStyle::DotDecimal ? "dot" : "comma") << ";flip=" << (flipSign ? 1 : 0);
+    if (investment) o << ";inv=1";
+    o << ";roles=";
     for (size_t i = 0; i < roles.size(); ++i) o << (i ? "," : "") << roleKey(roles[i]);
     return o.str();
 }
@@ -858,6 +908,7 @@ std::optional<Mapping> Mapping::deserialize(const std::string& s) {
             else if (k == "date") m.dateOrder = v == "dmy" ? DateOrder::DMY : v == "ymd" ? DateOrder::YMD : DateOrder::MDY;
             else if (k == "num") m.numbers = v == "comma" ? NumberStyle::CommaDecimal : NumberStyle::DotDecimal;
             else if (k == "flip") m.flipSign = v == "1";
+            else if (k == "inv") m.investment = v == "1";
             else if (k == "roles") {
                 std::istringstream r(v);
                 std::string x;
@@ -873,11 +924,133 @@ std::optional<Mapping> Mapping::deserialize(const std::string& s) {
 
 std::string missingRoles(const Mapping& m) {
     auto has = [&](Role r) { return std::find(m.roles.begin(), m.roles.end(), r) != m.roles.end(); };
+    if (m.investment) {
+        bool date = has(Role::Date), what = has(Role::Action) || has(Role::Amount);
+        if (!date && !what) return "Choose the Date column and the Action column.";
+        if (!date) return "Choose the Date column.";
+        if (!what) return "Choose the Action column (or an Amount column to bring in the cash only).";
+        return "";
+    }
     bool date = has(Role::Date), amount = has(Role::Amount) || has(Role::Debit) || has(Role::Credit);
     if (!date && !amount) return "Choose the Date column and the Amount column (or Debit and Credit).";
     if (!date) return "Choose the Date column.";
     if (!amount) return "Choose the Amount column (or Debit and Credit).";
     return "";
+}
+
+bool tradesMapped(const Mapping& m) {
+    return m.investment && std::find(m.roles.begin(), m.roles.end(), Role::Action) != m.roles.end();
+}
+
+// ---------------------------------------------------------------- brokerage actions
+
+static const char* const kUnknownAction = "Not an action this import knows";
+
+ActionClass classifyAction(std::string_view text, int qtySign, int amountSign) {
+    // the text as words: " you bought apple inc aapl cash "
+    std::string w = " ";
+    for (char c : fold(text)) {
+        if (std::isalnum(static_cast<unsigned char>(c))) w += c;
+        else if (w.back() != ' ') w += ' ';
+    }
+    if (w.back() != ' ') w += ' ';
+    ActionClass out;
+    if (w == " ") {
+        out.reason = "No action";
+        return out;
+    }
+    enum K { Reinv, Buy, Sell, Div, CapLong, CapShort, Int, Fee, Transfer, In, Out, Sweep, Split };
+    struct Word {
+        const char* phrase;
+        K kind;
+    };
+    static const Word words[] = {
+        {"reinvestment", Reinv}, {"reinvest", Reinv}, {"reinvested", Reinv}, {"reinv", Reinv},
+        {"you bought", Buy}, {"bought", Buy}, {"buy", Buy}, {"purchase", Buy}, {"purchased", Buy},
+        {"you sold", Sell}, {"sold", Sell}, {"sell", Sell}, {"sale", Sell}, {"redemption", Sell},
+        {"dividend", Div}, {"dividends", Div}, {"div", Div},
+        {"capital gain", CapLong}, {"capital gains", CapLong}, {"cap gain", CapLong}, {"capital gain lt", CapLong},
+        {"cap gain lt", CapLong}, {"long term cap gain", CapLong}, {"lt cap gain", CapLong}, {"long term capital gain", CapLong},
+        {"capital gain st", CapShort}, {"cap gain st", CapShort}, {"short term cap gain", CapShort}, {"st cap gain", CapShort},
+        {"short term capital gain", CapShort},
+        {"interest", Int}, {"int", Int},
+        {"fee", Fee}, {"fees", Fee}, {"commission", Fee}, {"service charge", Fee}, {"margin interest", Fee}, {"foreign tax", Fee},
+        {"tax withheld", Fee}, {"withholding", Fee}, {"nra tax", Fee},
+        {"transfer", Transfer}, {"transferred", Transfer}, {"journal", Transfer}, {"journaled", Transfer}, {"jrnl", Transfer},
+        {"wire", Transfer}, {"moneylink", Transfer}, {"electronic funds", Transfer}, {"eft", Transfer}, {"ach", Transfer},
+        {"funds received", Transfer}, {"deposit", Transfer}, {"contribution", Transfer}, {"withdrawal", Transfer},
+        {"disbursement", Transfer},
+        {"qty added", In}, {"quantity added", In}, {"shares in", In}, {"shares added", In}, {"security received", In},
+        {"qty removed", Out}, {"quantity removed", Out}, {"shares out", Out}, {"shares removed", Out}, {"security delivered", Out},
+        {"sweep", Sweep}, {"split", Split}, {"reverse split", Split},
+    };
+    // the earliest action word wins; at the same place the longer phrase
+    const Word* best = nullptr;
+    size_t bestAt = std::string::npos, bestLen = 0;
+    for (auto& wd : words) {
+        std::string needle = std::string(" ") + wd.phrase + " ";
+        size_t at = w.find(needle);
+        if (at == std::string::npos) continue;
+        size_t len = needle.size();
+        if (at < bestAt || (at == bestAt && len > bestLen)) {
+            best = &wd;
+            bestAt = at;
+            bestLen = len;
+        }
+    }
+    if (!best) {
+        out.reason = kUnknownAction;
+        return out;
+    }
+    switch (best->kind) {
+        case Reinv:
+            // the share purchase has shares; "Reinvest Dividend" without any is the dividend paid out to be reinvested
+            if (qtySign != 0) {
+                out.action = InvAction::Reinvest;
+                out.incomeKind = "DIV";
+            } else if (amountSign >= 0) {
+                out.action = InvAction::Dividend;
+                out.incomeKind = "DIV";
+            } else {
+                out.reason = "A reinvestment with no shares";
+            }
+            break;
+        case Buy: out.action = InvAction::Buy; break;
+        case Sell: out.action = InvAction::Sell; break;
+        case Div:
+        case CapLong:
+        case CapShort:
+            if (amountSign < 0) {
+                out.reason = "A negative dividend (a correction): enter it by hand";
+                break;
+            }
+            out.action = InvAction::Dividend;
+            out.incomeKind = best->kind == Div ? "DIV" : best->kind == CapLong ? "CGLONG" : "CGSHORT";
+            break;
+        case Int:
+            // interest charged is a fee
+            if (amountSign < 0) {
+                out.action = InvAction::Fee;
+            } else {
+                out.action = InvAction::Interest;
+                out.incomeKind = "INTEREST";
+            }
+            break;
+        case Fee:
+            if (amountSign > 0) out.reason = "A fee paid back to you (a refund): enter it by hand";
+            else out.action = InvAction::Fee;
+            break;
+        case Transfer:
+            if (qtySign != 0) out.action = qtySign > 0 ? InvAction::AddShares : InvAction::RemoveShares;
+            else if (amountSign != 0) out.action = amountSign > 0 ? InvAction::TransferIn : InvAction::TransferOut;
+            else out.reason = "A transfer with no amount and no shares";
+            break;
+        case In: out.action = InvAction::AddShares; break;
+        case Out: out.action = InvAction::RemoveShares; break;
+        case Sweep: out.reason = "A sweep to or from the settlement fund: the cash is already in the account"; break;
+        case Split: out.reason = "A stock split: enter it on the holding (Split shares)"; break;
+    }
+    return out;
 }
 
 // ---------------------------------------------------------------- detection helpers
@@ -893,7 +1066,7 @@ struct HeaderRule {
 
 const std::vector<HeaderRule>& headerRules() {
     static const std::vector<HeaderRule> r = {
-        {Role::Date, 10, {"date", "transaction date", "trans date", "txn date", "datum", "buchungstag", "buchungsdatum", "fecha", "data", "date operation", "booking date", "transactiedatum", "date de l operation", "fecha operacion", "data operazione"}, {}},
+        {Role::Date, 10, {"date", "transaction date", "trans date", "txn date", "run date", "trade date", "activity date", "process date", "datum", "buchungstag", "buchungsdatum", "fecha", "data", "date operation", "booking date", "transactiedatum", "date de l operation", "fecha operacion", "data operazione"}, {}},
         {Role::Date, 5, {"posting date", "post date", "posted date", "value date", "valuta", "valutadatum", "wertstellung", "date de valeur", "fecha valor", "settlement date", "effective date"}, {"date", "datum", "fecha"}},
         {Role::Balance, 9, {"balance", "running balance", "running bal", "saldo", "kontostand", "solde", "available balance", "ledger balance", "balance after"}, {"balance", "saldo", "kontostand"}},
         {Role::Debit, 9, {"debit", "debits", "debit amount", "withdrawal", "withdrawals", "withdrawal amount", "money out", "paid out", "outflow", "out", "soll", "belastung", "ausgang", "ausgaben", "debet", "uscite", "addebiti", "cargo", "cargos", "charge", "charges", "afschrijving", "amount debit", "debit usd"}, {"withdraw", "debit"}},
@@ -924,6 +1097,69 @@ std::pair<Role, int> roleForHeader(const std::string& h) {
             if (n.find(c) != std::string::npos && rule.priority > bestP) { best = rule.role; bestP = rule.priority; }
     }
     return {best, bestP};
+}
+
+// Brokerage exports: Fidelity "Run Date, Action, Symbol, Description, Type, Quantity, Price ($),
+// Commission ($), Fees ($), Accrued Interest ($), Amount ($), Settlement Date", Schwab "Date, Action,
+// Symbol, Description, Quantity, Price, Fees & Comm, Amount", Vanguard "Trade Date, Settlement Date,
+// Transaction Type, Transaction Description, Investment Name, Symbol, Shares, Share Price, Principal
+// Amount, Commission Fees, Net Amount, ...", E*TRADE "TransactionDate, TransactionType, SecurityType,
+// Symbol, Quantity, Amount, Price, Commission, Description". Low priorities lose to a better column
+// for the same role (Fidelity's "Type" is Cash / Margin, its "Action" says what happened).
+const std::vector<HeaderRule>& brokerageRules() {
+    static const std::vector<HeaderRule> r = {
+        {Role::Date, 10, {"date", "run date", "trade date", "transaction date", "transactiondate", "activity date", "trans date", "process date"}, {"trade date"}},
+        {Role::Date, 3, {"settlement date", "settle date", "settlementdate", "posted date", "post date"}, {"date"}},
+        {Role::Action, 10, {"action", "transaction type", "transactiontype", "activity type", "activity", "trans type", "transaction action"}, {"action"}},
+        {Role::Action, 4, {"type", "transaction", "transaction description"}, {}},
+        {Role::Symbol, 9, {"symbol", "ticker", "symbol/cusip", "security symbol", "sym", "ticker symbol"}, {"symbol", "ticker"}},
+        {Role::Security, 8, {"description", "security description", "security name", "investment name", "security", "name", "fund name", "investment", "fund"}, {"security name", "investment name"}},
+        {Role::Quantity, 9, {"quantity", "shares", "qty", "units", "share quantity", "number of shares", "no of shares", "shares/units"}, {"quantity"}},
+        {Role::Price, 9, {"price", "share price", "price per share", "unit price", "nav", "execution price"}, {"price"}},
+        {Role::Commission, 8, {"commission", "commissions", "commission fees", "fees comm", "fees and commissions", "commissions and fees", "comm", "commission/fees"}, {"commission"}},
+        {Role::Fees, 7, {"fees", "fee", "other fees", "regulatory fees", "sec fee", "fees/charges"}, {"fee"}},
+        {Role::Amount, 10, {"amount", "net amount", "total amount", "net", "total", "amount usd", "net cash", "cash amount"}, {"net amount"}},
+        {Role::Amount, 2, {"principal amount", "principal", "gross amount", "value"}, {"amount"}},
+        {Role::Memo, 4, {"memo", "notes", "note", "comment", "comments"}, {}},
+    };
+    return r;
+}
+
+std::pair<Role, int> roleForBrokerageHeader(const std::string& h) {
+    std::string n = normHeader(h);
+    if (n.empty()) return {Role::Ignore, 0};
+    Role best = Role::Ignore;
+    int bestP = 0;
+    for (auto& rule : brokerageRules())
+        for (auto* e : rule.exact)
+            if (n == e && rule.priority * 10 > bestP) { best = rule.role; bestP = rule.priority * 10; }
+    if (bestP) return {best, bestP};
+    for (auto& rule : brokerageRules())
+        for (auto* c : rule.contains)
+            if (n.find(c) != std::string::npos && rule.priority > bestP) { best = rule.role; bestP = rule.priority; }
+    return {best, bestP};
+}
+
+// The broker a brokerage header comes from, by the column names only it uses ("" when none).
+std::string brokerOf(const std::vector<std::string>& norm) {
+    auto has = [&](const char* h) { return std::find(norm.begin(), norm.end(), h) != norm.end(); };
+    if (has("run date") && has("action")) return "Fidelity";
+    if (has("fees comm") && has("action")) return "Schwab";
+    if (has("transaction type") && has("investment name")) return "Vanguard";
+    if (has("transactiondate") && has("transactiontype")) return "E*TRADE";
+    return "";
+}
+
+// Values of a column that read as an action: imported or not (a split, a sweep), either way round
+// (a fee or a transfer out is negative).
+int knownActions(const std::vector<std::string>& values) {
+    int n = 0;
+    for (auto& v : values) {
+        if (isBlank(v)) continue;
+        ActionClass k = classifyAction(v, 1, 1);
+        if (k.action || k.reason != kUnknownAction || classifyAction(v, 0, -1).action) ++n;
+    }
+    return n;
 }
 
 bool anyDate(const std::string& v) {
@@ -1096,7 +1332,6 @@ Detection detect(std::string_view bytes, const TextOverrides& fixed) {
         std::string h = m.header && c < static_cast<int>(table[0].fields.size()) ? collapseSpaces(table[0].fields[c]) : "";
         det.headers.push_back(h.empty() ? "Column " + std::to_string(c + 1) : h);
     }
-    det.signature = signatureOf(table, m.header, m.delimiter);
     if (m.header) {
         std::vector<std::string> norm;
         for (int c = 0; c < trimmedCount(table[0]); ++c) norm.push_back(normHeader(table[0].fields[c]));
@@ -1107,7 +1342,19 @@ Detection detect(std::string_view bytes, const TextOverrides& fixed) {
                 if (norm[i] != k.headers[i]) eq = false;
             if (eq) { det.formatName = k.name; break; }
         }
+        // a brokerage activity export: an action column, and a symbol or a quantity column
+        bool action = false, sec = false;
+        for (int c = 0; c < trimmedCount(table[0]); ++c) {
+            auto [role, p] = roleForBrokerageHeader(table[0].fields[c]);
+            action |= role == Role::Action && p >= 100;
+            sec |= role == Role::Symbol || role == Role::Quantity;
+        }
+        det.brokerage = action && sec;
+        if (det.brokerage && det.formatName.empty()) det.formatName = brokerOf(norm);
     }
+    m.investment = fixed.investment ? *fixed.investment : det.brokerage;
+    // a brokerage reading of a file is remembered apart from a bank reading of it
+    det.signature = (m.investment ? "inv:" : "") + signatureOf(table, m.header, m.delimiter);
 
     // ---- column statistics
     struct Stat {
@@ -1138,100 +1385,147 @@ Detection detect(std::string_view bytes, const TextOverrides& fixed) {
     auto mostly = [](int n, int of) { return of > 0 && n * 10 >= of * 8; };
     auto half = [](int n, int of) { return of > 0 && n * 2 >= of; };
 
-    // ---- roles from header names
     bool byHeaderDate = false, byHeaderAmount = false;
-    if (m.header) {
-        std::vector<int> prio(cols, 0);
-        for (int c = 0; c < cols; ++c) {
-            auto [role, p] = roleForHeader(c < static_cast<int>(table[0].fields.size()) ? table[0].fields[c] : "");
-            m.roles[c] = role;
-            prio[c] = p;
-        }
-        // content vetoes: a "Date" column without dates, an "Amount" without numbers, "Details" = DEBIT/CREDIT
-        for (int c = 0; c < cols; ++c) {
-            Role r = m.roles[c];
-            // (a named column keeps its role with a few bad cells: they show up as errors to fix)
-            if (r == Role::Date && !half(st[c].dates, st[c].filled)) m.roles[c] = Role::Ignore;
-            if ((r == Role::Amount || r == Role::Debit || r == Role::Credit || r == Role::Balance) && st[c].filled &&
-                !half(st[c].amounts, st[c].filled))
-                m.roles[c] = mostly(st[c].crdr, st[c].filled) ? Role::DrCr : Role::Ignore;
-            if ((r == Role::Payee || r == Role::Memo || r == Role::Ignore) && mostly(st[c].crdr, st[c].filled)) m.roles[c] = Role::DrCr;
-        }
-        // one column per role (Payee: a second one becomes the memo when there is none)
-        for (Role r : {Role::Date, Role::Amount, Role::Debit, Role::Credit, Role::Balance, Role::Category, Role::CheckNum, Role::DrCr,
-                       Role::Payee, Role::Memo}) {
-            int keep = -1;
-            for (int c = 0; c < cols; ++c)
-                if (m.roles[c] == r && (keep < 0 || prio[c] > prio[keep])) keep = c;
-            for (int c = 0; c < cols; ++c) {
-                if (m.roles[c] != r || c == keep) continue;
-                bool hasMemo = std::find(m.roles.begin(), m.roles.end(), Role::Memo) != m.roles.end();
-                m.roles[c] = (r == Role::Payee && !hasMemo) ? Role::Memo : Role::Ignore;
-            }
-        }
-        byHeaderDate = std::find(m.roles.begin(), m.roles.end(), Role::Date) != m.roles.end();
-        for (Role r : {Role::Amount, Role::Debit, Role::Credit})
-            if (std::find(m.roles.begin(), m.roles.end(), r) != m.roles.end()) byHeaderAmount = true;
-    }
     auto has = [&](Role r) { return std::find(m.roles.begin(), m.roles.end(), r) != m.roles.end(); };
-
-    // ---- roles from content where the header said nothing
-    if (!has(Role::Date)) {
-        for (int c = 0; c < cols; ++c)
-            if (m.roles[c] == Role::Ignore && mostly(st[c].dates, st[c].filled)) { m.roles[c] = Role::Date; break; }
-    }
-    if (!has(Role::Amount) && !has(Role::Debit) && !has(Role::Credit)) {
-        std::vector<int> nums;
-        for (int c = 0; c < cols; ++c)
-            if (m.roles[c] == Role::Ignore && st[c].filled && mostly(st[c].amounts, st[c].filled)) nums.push_back(c);
-        // two number columns that are never both filled: money out, money in
-        bool split = false;
-        if (nums.size() >= 2) {
-            int a = nums[0], b = nums[1];
-            bool exclusive = true;
-            int both = 0, any = 0;
-            for (size_t r = 0; r < st[a].values.size(); ++r) {
-                bool fa = !isBlank(st[a].values[r]), fb = !isBlank(st[b].values[r]);
-                both += fa && fb;
-                any += fa || fb;
+    if (m.investment) {
+        // ---- brokerage roles: from header names, then from the content
+        if (m.header) {
+            std::vector<int> prio(cols, 0);
+            for (int c = 0; c < cols; ++c) {
+                auto [role, pr] = roleForBrokerageHeader(c < static_cast<int>(table[0].fields.size()) ? table[0].fields[c] : "");
+                m.roles[c] = role;
+                prio[c] = pr;
             }
-            exclusive = both == 0 && any > 0 && st[a].filled < any && st[b].filled < any;
-            if (exclusive) {
-                m.roles[a] = Role::Debit;
-                m.roles[b] = Role::Credit;
-                split = true;
+            for (int c = 0; c < cols; ++c) {
+                Role r = m.roles[c];
+                if (r == Role::Date && !half(st[c].dates, st[c].filled)) m.roles[c] = Role::Ignore;
+                bool number = r == Role::Amount || r == Role::Quantity || r == Role::Price || r == Role::Commission || r == Role::Fees;
+                if (number && st[c].filled && !half(st[c].amounts, st[c].filled)) m.roles[c] = Role::Ignore;
+                // a weak name ("Type") is the action only in a brokerage file, and only when it says what
+                // happened in words this import knows (a bank's "Type" of DEBIT_CARD / CHECK_PAID does not)
+                if (r == Role::Action && prio[c] < 100 && (!det.brokerage || !half(knownActions(st[c].values), st[c].filled)))
+                    m.roles[c] = Role::Ignore;
+            }
+            for (Role r : rolesFor(true)) {
+                if (r == Role::Ignore) continue;
+                int keep = -1;
+                for (int c = 0; c < cols; ++c)
+                    if (m.roles[c] == r && (keep < 0 || prio[c] > prio[keep])) keep = c;
+                for (int c = 0; c < cols; ++c)
+                    if (m.roles[c] == r && c != keep) m.roles[c] = Role::Ignore;
+            }
+            byHeaderDate = has(Role::Date);
+            byHeaderAmount = has(Role::Action);
+        }
+        if (!has(Role::Date))
+            for (int c = 0; c < cols; ++c)
+                if (m.roles[c] == Role::Ignore && mostly(st[c].dates, st[c].filled)) { m.roles[c] = Role::Date; break; }
+        if (!has(Role::Action) && (det.brokerage || !m.header)) {
+            // the text column whose values read as actions
+            for (int c = 0; c < cols; ++c)
+                if (m.roles[c] == Role::Ignore && st[c].filled && half(knownActions(st[c].values), st[c].filled)) {
+                    m.roles[c] = Role::Action;
+                    break;
+                }
+        }
+        if (!has(Role::Amount)) {
+            // the amount is the last number column
+            for (int c = cols - 1; c >= 0; --c)
+                if (m.roles[c] == Role::Ignore && st[c].filled && mostly(st[c].amounts, st[c].filled)) { m.roles[c] = Role::Amount; break; }
+        }
+    } else {
+        // ---- roles from header names
+        if (m.header) {
+            std::vector<int> prio(cols, 0);
+            for (int c = 0; c < cols; ++c) {
+                auto [role, p] = roleForHeader(c < static_cast<int>(table[0].fields.size()) ? table[0].fields[c] : "");
+                m.roles[c] = role;
+                prio[c] = p;
+            }
+            // content vetoes: a "Date" column without dates, an "Amount" without numbers, "Details" = DEBIT/CREDIT
+            for (int c = 0; c < cols; ++c) {
+                Role r = m.roles[c];
+                // (a named column keeps its role with a few bad cells: they show up as errors to fix)
+                if (r == Role::Date && !half(st[c].dates, st[c].filled)) m.roles[c] = Role::Ignore;
+                if ((r == Role::Amount || r == Role::Debit || r == Role::Credit || r == Role::Balance) && st[c].filled &&
+                    !half(st[c].amounts, st[c].filled))
+                    m.roles[c] = mostly(st[c].crdr, st[c].filled) ? Role::DrCr : Role::Ignore;
+                if ((r == Role::Payee || r == Role::Memo || r == Role::Ignore) && mostly(st[c].crdr, st[c].filled)) m.roles[c] = Role::DrCr;
+            }
+            // one column per role (Payee: a second one becomes the memo when there is none)
+            for (Role r : {Role::Date, Role::Amount, Role::Debit, Role::Credit, Role::Balance, Role::Category, Role::CheckNum, Role::DrCr,
+                           Role::Payee, Role::Memo}) {
+                int keep = -1;
+                for (int c = 0; c < cols; ++c)
+                    if (m.roles[c] == r && (keep < 0 || prio[c] > prio[keep])) keep = c;
+                for (int c = 0; c < cols; ++c) {
+                    if (m.roles[c] != r || c == keep) continue;
+                    bool hasMemo = std::find(m.roles.begin(), m.roles.end(), Role::Memo) != m.roles.end();
+                    m.roles[c] = (r == Role::Payee && !hasMemo) ? Role::Memo : Role::Ignore;
+                }
+            }
+            byHeaderDate = std::find(m.roles.begin(), m.roles.end(), Role::Date) != m.roles.end();
+            for (Role r : {Role::Amount, Role::Debit, Role::Credit})
+                if (std::find(m.roles.begin(), m.roles.end(), r) != m.roles.end()) byHeaderAmount = true;
+        }
+        // ---- roles from content where the header said nothing
+        if (!has(Role::Date)) {
+            for (int c = 0; c < cols; ++c)
+                if (m.roles[c] == Role::Ignore && mostly(st[c].dates, st[c].filled)) { m.roles[c] = Role::Date; break; }
+        }
+        if (!has(Role::Amount) && !has(Role::Debit) && !has(Role::Credit)) {
+            std::vector<int> nums;
+            for (int c = 0; c < cols; ++c)
+                if (m.roles[c] == Role::Ignore && st[c].filled && mostly(st[c].amounts, st[c].filled)) nums.push_back(c);
+            // two number columns that are never both filled: money out, money in
+            bool split = false;
+            if (nums.size() >= 2) {
+                int a = nums[0], b = nums[1];
+                bool exclusive = true;
+                int both = 0, any = 0;
+                for (size_t r = 0; r < st[a].values.size(); ++r) {
+                    bool fa = !isBlank(st[a].values[r]), fb = !isBlank(st[b].values[r]);
+                    both += fa && fb;
+                    any += fa || fb;
+                }
+                exclusive = both == 0 && any > 0 && st[a].filled < any && st[b].filled < any;
+                if (exclusive) {
+                    m.roles[a] = Role::Debit;
+                    m.roles[b] = Role::Credit;
+                    split = true;
+                }
+            }
+            if (!split && !nums.empty()) {
+                int pick = nums[0];
+                for (int c : nums)
+                    if (st[c].negatives > 0) { pick = c; break; }
+                m.roles[pick] = Role::Amount;
+                // a later number column is probably the running balance
+                for (int c : nums)
+                    if (c > pick && !has(Role::Balance)) { m.roles[c] = Role::Balance; break; }
             }
         }
-        if (!split && !nums.empty()) {
-            int pick = nums[0];
-            for (int c : nums)
-                if (st[c].negatives > 0) { pick = c; break; }
-            m.roles[pick] = Role::Amount;
-            // a later number column is probably the running balance
-            for (int c : nums)
-                if (c > pick && !has(Role::Balance)) { m.roles[c] = Role::Balance; break; }
+        if (!has(Role::Payee)) {
+            int pick = -1;
+            for (int c = 0; c < cols; ++c) {
+                if ((m.roles[c] != Role::Ignore && m.roles[c] != Role::Memo) || !st[c].filled) continue;
+                if (mostly(st[c].dates + st[c].amounts, st[c].filled) || mostly(st[c].crdr, st[c].filled)) continue;
+                if (pick < 0 || st[c].avgLen > st[pick].avgLen) pick = c;
+            }
+            if (pick >= 0) m.roles[pick] = Role::Payee;
         }
-    }
-    if (!has(Role::Payee)) {
-        int pick = -1;
-        for (int c = 0; c < cols; ++c) {
-            if ((m.roles[c] != Role::Ignore && m.roles[c] != Role::Memo) || !st[c].filled) continue;
-            if (mostly(st[c].dates + st[c].amounts, st[c].filled) || mostly(st[c].crdr, st[c].filled)) continue;
-            if (pick < 0 || st[c].avgLen > st[pick].avgLen) pick = c;
+        if (!has(Role::DrCr))
+            for (int c = 0; c < cols; ++c)
+                if (m.roles[c] == Role::Ignore && st[c].filled && mostly(st[c].crdr, st[c].filled)) { m.roles[c] = Role::DrCr; break; }
+        // a CR/DR column matters only when the amounts carry no sign
+        if (has(Role::DrCr)) {
+            int amt = -1;
+            for (int c = 0; c < cols; ++c)
+                if (m.roles[c] == Role::Amount) amt = c;
+            if (amt < 0 || st[amt].negatives > 0)
+                for (auto& r : m.roles)
+                    if (r == Role::DrCr) r = Role::Ignore;
         }
-        if (pick >= 0) m.roles[pick] = Role::Payee;
-    }
-    if (!has(Role::DrCr))
-        for (int c = 0; c < cols; ++c)
-            if (m.roles[c] == Role::Ignore && st[c].filled && mostly(st[c].crdr, st[c].filled)) { m.roles[c] = Role::DrCr; break; }
-    // a CR/DR column matters only when the amounts carry no sign
-    if (has(Role::DrCr)) {
-        int amt = -1;
-        for (int c = 0; c < cols; ++c)
-            if (m.roles[c] == Role::Amount) amt = c;
-        if (amt < 0 || st[amt].negatives > 0)
-            for (auto& r : m.roles)
-                if (r == Role::DrCr) r = Role::Ignore;
     }
 
     // ---- date order and number style
@@ -1245,7 +1539,8 @@ Detection detect(std::string_view bytes, const TextOverrides& fixed) {
     {
         std::vector<std::string> nums;
         for (int c = 0; c < cols; ++c)
-            if (m.roles[c] == Role::Amount || m.roles[c] == Role::Debit || m.roles[c] == Role::Credit || m.roles[c] == Role::Balance)
+            if (m.roles[c] == Role::Amount || m.roles[c] == Role::Debit || m.roles[c] == Role::Credit || m.roles[c] == Role::Balance ||
+                m.roles[c] == Role::Price || m.roles[c] == Role::Commission || m.roles[c] == Role::Fees)
                 nums.insert(nums.end(), st[c].values.begin(), st[c].values.end());
         m.numbers = detectNumberStyle(nums);
     }
@@ -1269,7 +1564,7 @@ Detection detect(std::string_view bytes, const TextOverrides& fixed) {
     else if (!byHeaderDate || !byHeaderAmount) det.notes.push_back("Some columns were guessed from their contents.");
     if (p.errorRows) det.notes.push_back(std::to_string(p.errorRows) + (p.errorRows == 1 ? " row does" : " rows do") + " not read cleanly.");
     if (p.balanceMismatches) det.notes.push_back("The balance column disagrees with the amounts on " + std::to_string(p.balanceMismatches) + " rows.");
-    det.confident = m.header && byHeaderDate && byHeaderAmount && has(Role::Payee) && missing.empty() && !det.dateAmbiguous &&
+    det.confident = m.header && byHeaderDate && byHeaderAmount && has(m.investment ? Role::Action : Role::Payee) && missing.empty() && !det.dateAmbiguous &&
                     p.errorRows == 0 && p.okRows > 0 && p.balanceMismatches == 0;
     return det;
 }
@@ -1282,10 +1577,166 @@ Mapping overlayProfile(const Mapping& detected, const Mapping& profile) {
     m.numbers = profile.numbers;
     m.flipSign = profile.flipSign;
     m.header = profile.header;
+    m.investment = profile.investment;
     return m;
 }
 
 // ---------------------------------------------------------------- parse
+
+namespace {
+
+int signOf(int64_t v) { return v > 0 ? 1 : v < 0 ? -1 : 0; }
+
+// One row of a brokerage mapping (the date is read): the cash only without an Action column, else
+// the action, the security, shares, price, commission and fees, checked for what the action needs.
+// row.amount is the row's effect on the account's cash, row.value its size.
+template <class Get, class AmountErr>
+void readBrokerageRow(Row& row, const Get& get, const AmountErr& amountErr, int cAmt, int cAct, int cSym, int cSec, int cQty,
+                      int cPrice, int cComm, int cFees, int cMemo, const Mapping& m) {
+    if (cAmt >= 0)
+        if (std::string v = get(cAmt); !v.empty()) {
+            ImportAmount a = importAmount(v, parseAmount(v, m.numbers));
+            if (a.ok()) {
+                row.amount = m.flipSign ? -a.value : a.value;
+                row.hasAmount = true;
+            } else if (a.status == ImportValue::TooLarge) {
+                row.errors.push_back({cAmt, "Amount too large"});
+            } else {
+                row.errors.push_back({cAmt, amountErr(v)});
+            }
+        }
+    row.symbol = upperAscii(collapseSpaces(get(cSym)));
+    row.security = collapseSpaces(get(cSec));
+    row.memo = collapseSpaces(get(cMemo));
+    row.action = collapseSpaces(get(cAct));
+    row.payee = !row.security.empty() ? row.security : !row.symbol.empty() ? row.symbol : !row.action.empty() ? row.action : row.memo;
+    row.value = row.amount.abs();
+    if (cAct < 0) {
+        // no Action column: the amount goes to the cash, as a bank row would
+        if (cAmt < 0) row.errors.push_back({-1, "No amount column chosen"});
+        else if (!row.hasAmount && !row.cellError(cAmt)) row.errors.push_back({cAmt, "No amount"});
+        return;
+    }
+    int64_t q = 0, pr = 0;
+    auto fixedCell = [&](int c, bool price, int64_t& out) {
+        if (c < 0) return;
+        std::string v = get(c);
+        if (v.empty()) return;
+        ImportFixed f = fixedIn(v, m.numbers, price);
+        if (f.ok()) out = f.value;
+        else row.errors.push_back({c, f.status == ImportValue::TooLarge ? "Too large" : "Not a number"});
+    };
+    fixedCell(cQty, false, q);
+    fixedCell(cPrice, true, pr);
+    if (pr < 0) row.errors.push_back({cPrice, "A negative price"});
+    for (int c : {cComm, cFees}) {
+        if (c < 0) continue;
+        std::string v = get(c);
+        if (v.empty()) continue;
+        auto a = parseAmount(v, m.numbers);
+        if (!a) row.errors.push_back({c, amountErr(v)});
+        else if (!importableCents(*a)) row.errors.push_back({c, "Amount too large"});
+        else row.commission += a->abs();
+    }
+    row.qty = q < 0 ? -q : q;
+    row.price = pr < 0 ? 0 : pr;
+    if (row.action.empty()) {
+        row.errors.push_back({cAct, "No action"});
+        return;
+    }
+    ActionClass k = classifyAction(row.action, signOf(q), row.hasAmount ? signOf(row.amount.cents) : 0);
+    if (!k.action) {
+        row.errors.push_back({cAct, k.reason});
+        return;
+    }
+    if (!row.errors.empty()) return;
+    const InvAction a = *k.action;
+    row.inv = a;
+    row.incomeKind = k.incomeKind;
+    const int qCol = cQty >= 0 ? cQty : cAct, aCol = cAmt >= 0 ? cAmt : cAct;
+    if (actionUsesSecurity(a) && row.symbol.empty() && row.security.empty())
+        row.errors.push_back({cSym >= 0 ? cSym : cSec >= 0 ? cSec : cAct, "No symbol or security name"});
+    try {
+        switch (a) {
+            case InvAction::Buy:
+            case InvAction::Sell:
+            case InvAction::Reinvest:
+                if (row.qty == 0) {
+                    row.errors.push_back({qCol, "No quantity"});
+                } else if (!row.hasAmount && row.price == 0) {
+                    row.errors.push_back({cPrice >= 0 ? cPrice : aCol, "No price and no amount"});
+                } else if (!row.hasAmount) {
+                    // shares x price, with the commission paid on top of a buy and out of a sale
+                    Money gross = valueOf(row.qty, row.price);
+                    row.value = a == InvAction::Sell ? gross - row.commission : gross + row.commission;
+                    if (a == InvAction::Reinvest) row.value = gross;
+                }
+                if (a == InvAction::Sell && row.value.isNegative()) row.errors.push_back({aCol, "The fees are larger than the sale"});
+                row.amount = a == InvAction::Sell ? row.value : -row.value;  // a reinvestment: see pairReinvestments
+                break;
+            case InvAction::Dividend:
+            case InvAction::Interest:
+            case InvAction::TransferIn:
+                if (row.value.isZero()) row.errors.push_back({aCol, "No amount"});
+                row.amount = row.value;
+                break;
+            case InvAction::Fee:
+            case InvAction::TransferOut:
+                if (row.value.isZero()) row.errors.push_back({aCol, "No amount"});
+                row.amount = -row.value;
+                break;
+            case InvAction::AddShares:
+            case InvAction::RemoveShares:
+                // shares only: the amount, if any, is their cost (else shares x price)
+                if (row.qty == 0) row.errors.push_back({qCol, "No quantity"});
+                if (!row.hasAmount && row.price > 0) row.value = valueOf(row.qty, row.price);
+                row.amount = Money();
+                break;
+            case InvAction::Split: break;
+        }
+    } catch (const std::overflow_error&) {
+        row.errors.push_back({aCol, "Amount too large"});
+    }
+    if (!importableCents(row.value)) row.errors.push_back({aCol, "Amount too large"});
+    if (!row.errors.empty()) row.inv.reset();
+}
+
+bool sameSecurity(const Row& a, const Row& b) {
+    if (!a.symbol.empty() || !b.symbol.empty()) return a.symbol == b.symbol;
+    return lowerAscii(a.security) == lowerAscii(b.security);
+}
+
+// Brokers list a reinvestment as two rows: the dividend paid (cash in) and the shares bought with
+// it (cash out), same day, same security, same amount. The pair is one reinvestment. A reinvestment
+// with no such dividend row took cash out of the account: it is recorded as the buy it was.
+void pairReinvestments(std::vector<Row>& rows) {
+    for (size_t i = 0; i < rows.size(); ++i) {
+        Row& r = rows[i];
+        if (!r.ok() || r.inv != InvAction::Reinvest) continue;
+        for (size_t j = 0; j < rows.size(); ++j) {
+            Row& d = rows[j];
+            if (j == i || !d.ok() || d.inv != InvAction::Dividend || d.pairedWith >= 0 || d.date != r.date || d.value != r.value ||
+                !sameSecurity(r, d))
+                continue;
+            r.pairedWith = static_cast<int>(j);
+            d.pairedWith = static_cast<int>(i);
+            r.incomeKind = d.incomeKind;
+            r.note = "reinvests the dividend on line " + std::to_string(d.line);
+            d.note = "reinvested on line " + std::to_string(r.line);
+            break;
+        }
+        if (r.pairedWith >= 0) continue;
+        if (r.hasAmount && !r.amount.isZero()) {
+            r.inv = InvAction::Buy;
+            r.note = "no dividend row for this reinvestment: recorded as a buy";
+        } else {
+            r.amount = Money();  // income and shares in one step: the cash is untouched
+            r.note = "income reinvested in one step";
+        }
+    }
+}
+
+}  // namespace
 
 Parsed parse(std::string_view bytes, const Mapping& m) {
     Parsed p;
@@ -1324,7 +1775,9 @@ Parsed parse(std::string_view bytes, const Mapping& m) {
     const int cDate = col(Role::Date), cPayee = col(Role::Payee), cAmt = col(Role::Amount), cDeb = col(Role::Debit),
               cCred = col(Role::Credit), cMemo = col(Role::Memo), cCat = col(Role::Category), cNum = col(Role::CheckNum),
               cBal = col(Role::Balance), cDrCr = col(Role::DrCr);
-    p.hasBalance = cBal >= 0;
+    const int cAct = m.investment ? col(Role::Action) : -1, cSym = col(Role::Symbol), cSec = col(Role::Security),
+              cQty = col(Role::Quantity), cPrice = col(Role::Price), cComm = col(Role::Commission), cFees = col(Role::Fees);
+    p.hasBalance = cBal >= 0 && !m.investment;
     p.missing = missingRoles(m);
     const char* orderName = dateOrderLabel(m.dateOrder);
 
@@ -1335,16 +1788,28 @@ Parsed parse(std::string_view bytes, const Mapping& m) {
         row.raw.resize(std::max<size_t>(row.raw.size(), static_cast<size_t>(cols)));
         auto get = [&](int c) -> std::string { return c >= 0 && c < static_cast<int>(row.raw.size()) ? trim(row.raw[c]) : std::string(); };
         // date
-        if (cDate < 0) row.errors.push_back({-1, "No date column chosen"});
-        else if (std::string v = get(cDate); v.empty()) row.errors.push_back({cDate, "No date"});
-        else if (auto d = parseDate(v, m.dateOrder)) row.date = *d;
-        else row.errors.push_back({cDate, std::string("Not a date in ") + orderName + " order"});
+        if (cDate < 0) {
+            row.errors.push_back({-1, "No date column chosen"});
+        } else {
+            std::string v = get(cDate);
+            // a brokerage's "09/22/2026 as of 09/19/2026": the date the row was booked
+            if (m.investment)
+                if (size_t k = lowerAscii(v).find(" as of "); k != std::string::npos) v = trim(v.substr(0, k));
+            if (v.empty()) row.errors.push_back({cDate, "No date"});
+            else if (auto d = parseDate(v, m.dateOrder)) row.date = *d;
+            else row.errors.push_back({cDate, std::string("Not a date in ") + orderName + " order"});
+        }
         // amount
         auto amountErr = [&](const std::string& v) {
             if (anyAmount(v) && !parseAmount(v, m.numbers))
                 return std::string("Not a ") + numberStyleLabel(m.numbers) + " style number";
             return std::string("Not a number");
         };
+        if (m.investment) {
+            readBrokerageRow(row, get, amountErr, cAmt, cAct, cSym, cSec, cQty, cPrice, cComm, cFees, cMemo, m);
+            p.rows.push_back(std::move(row));
+            continue;
+        }
         if (cAmt >= 0) {
             std::string v = get(cAmt);
             if (v.empty()) row.errors.push_back({cAmt, "No amount"});
@@ -1391,11 +1856,18 @@ Parsed parse(std::string_view bytes, const Mapping& m) {
             }
         p.rows.push_back(std::move(row));
     }
+    if (cAct >= 0) pairReinvestments(p.rows);
     // order of the file and totals
     Date firstD, lastD;
     for (auto& r : p.rows) {
         if (!r.ok()) { ++p.errorRows; continue; }
         ++p.okRows;
+        if (r.inv) {
+            if (*r.inv == InvAction::Buy || *r.inv == InvAction::Reinvest) ++p.buys;
+            if (*r.inv == InvAction::Sell) ++p.sells;
+            if (*r.inv == InvAction::Dividend || *r.inv == InvAction::Interest) p.income += r.value;
+            if (*r.inv == InvAction::Reinvest && r.pairedWith < 0) p.income += r.value;  // reinvested in one step
+        }
         if (!firstD.valid()) firstD = r.date;
         lastD = r.date;
         (r.amount.cents > 0 ? p.deposits : p.withdrawals) += r.amount;
@@ -1454,6 +1926,108 @@ OfxStatement toStatement(const Parsed& p) {
         st.ledgerBalance = p.closingBalance;
         st.ledgerBalanceDate = p.closingDate;
     }
+    return st;
+}
+
+InvStatement toInvStatement(const Parsed& p) {
+    InvStatement st;
+    // the securities: one per symbol (its first name in the file), else per name
+    std::map<std::string, std::string> bySymbol, byName;  // upper symbol / lower name -> key
+    std::set<std::string> keys;
+    auto securityOf = [&](const Row& r) -> std::string {
+        if (!r.symbol.empty())
+            if (auto f = bySymbol.find(r.symbol); f != bySymbol.end()) return f->second;
+        if (r.symbol.empty())
+            if (auto f = byName.find(lowerAscii(r.security)); f != byName.end()) return f->second;
+        InvSecurityInfo s;
+        s.ticker = r.symbol;
+        s.name = r.security;
+        // the key is the name: another symbol's name in the same file keeps them apart
+        if (!s.name.empty() && keys.count(invSecurityKey(s))) s.name += " (" + s.ticker + ")";
+        std::string key = invSecurityKey(s);
+        keys.insert(key);
+        checkImportCount(keys.size(), kMaxImportSecurities, "securities");
+        st.securities.push_back(s);
+        if (!r.symbol.empty()) bySymbol[r.symbol] = key;
+        else byName[lowerAscii(r.security)] = key;
+        return key;
+    };
+    std::map<std::string, int> seen;
+    int left = 0;
+    const int kNoteRows = 20;
+    for (auto& r : p.rows) {
+        if (!r.ok() || !r.inv) {
+            if (r.ok()) continue;  // (a mapping without an Action column: not a statement)
+            if (++left > kNoteRows) continue;
+            const CellError& e = r.errors.front();
+            std::string why = e.message;
+            if (!why.empty()) why[0] = static_cast<char>(std::tolower(static_cast<unsigned char>(why[0])));
+            st.notes.push_back("Left out line " + std::to_string(r.line) + (r.action.empty() ? std::string() : " (\"" + r.action + "\")") +
+                               ": " + why + ".");
+            continue;
+        }
+        if (*r.inv == InvAction::Dividend && r.pairedWith >= 0) continue;  // part of its reinvestment
+        InvStmtItem it;
+        it.date = r.date;
+        it.action = *r.inv;
+        if (actionUsesSecurity(it.action)) it.secKey = securityOf(r);
+        it.qty = r.qty;
+        it.price = r.price;
+        it.commission = r.commission;
+        it.incomeKind = r.incomeKind;
+        it.name = r.action;
+        it.memo = r.memo;
+        it.rawType = r.action;
+        try {
+            switch (it.action) {
+                case InvAction::Buy:
+                case InvAction::Sell: {
+                    if (it.price == 0) {
+                        Money net = it.action == InvAction::Buy ? r.value - it.commission : r.value + it.commission;
+                        if (net.cents > 0) it.price = priceOf(net, it.qty);
+                    }
+                    settleInvTrade(it, r.value);
+                    break;
+                }
+                case InvAction::Reinvest:
+                    it.amount = r.value;
+                    if (it.price == 0 && it.qty > 0) it.price = priceOf(r.value, it.qty);
+                    break;
+                case InvAction::Dividend:
+                case InvAction::Interest:
+                case InvAction::TransferIn:
+                    it.amount = r.value;
+                    it.total = r.value;
+                    break;
+                case InvAction::Fee:
+                case InvAction::TransferOut:
+                    it.amount = r.value;
+                    it.total = -r.value;
+                    break;
+                case InvAction::AddShares:
+                case InvAction::RemoveShares: it.amount = r.value; break;
+                case InvAction::Split: break;
+            }
+        } catch (const std::overflow_error&) {
+            it.problem = "The file's numbers for this row are too large to be real.";
+        }
+        // the same row twice (two buys of 10 at the same price on a day) are two items
+        std::string k = std::to_string(it.date.ymd) + "|" + std::to_string(static_cast<int>(it.action)) + "|" + it.secKey + "|" +
+                        std::to_string(it.qty) + "|" + std::to_string(r.value.cents);
+        int n = seen[k]++;
+        char buf[32];
+        std::snprintf(buf, sizeof buf, "%016llx", static_cast<unsigned long long>(fnv1a(k + "|" + std::to_string(n))));
+        it.fitid = std::string("csv:") + buf;
+        if (!st.start.valid() || it.date < st.start) st.start = it.date;
+        if (!st.end.valid() || it.date > st.end) st.end = it.date;
+        checkImportItemCount(st.items.size() + 1);
+        st.items.push_back(std::move(it));
+    }
+    if (left > kNoteRows) st.notes.push_back("Left out " + std::to_string(left - kNoteRows) + " more rows (see the column mapping).");
+    // the statement goes oldest first, as it happened (many brokers list the newest first)
+    if (p.newestFirst) std::reverse(st.items.begin(), st.items.end());
+    std::stable_sort(st.items.begin(), st.items.end(), [](const InvStmtItem& a, const InvStmtItem& b) { return a.date < b.date; });
+    st.asOf = st.end;
     return st;
 }
 

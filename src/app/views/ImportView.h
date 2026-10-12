@@ -10,6 +10,9 @@
 //              recognised with confidence, or on "Edit mapping". A known format (stored profile, by
 //              header signature) or a confidently detected one goes straight to the review, which
 //              is the same table as OFX (duplicates, matches, new items with payee and category).
+//              Into an investment account the columns take the brokerage roles (Action, Symbol,
+//              Shares, Price, ...), and the review is the investment statement's (PreviewInv); a
+//              brokerage format is mapped by a person the first time.
 //   Done    -> the target account's register right after the import: a bank-reconciliation strip
 //              (bank opening -> cleared = bank closing, not yet cleared, register balance), then
 //              the register newest first, grouped into "this statement" and earlier, with every row
@@ -17,6 +20,7 @@
 //              "Undo import" + "Reconcile now" (prefilled from the statement's ledger balance).
 #pragma once
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "CsvImport.h"
@@ -112,7 +116,8 @@ public:
 
     ImportView(wxWindow* parent, AppContext& ctx);
     void Reload() override;
-    // "default"/"preview" (sample OFX), "empty", "done"; "csv_map" / "csv_review" (sample CSV)
+    // "default"/"preview" (sample OFX), "empty", "done"; "csv_map" / "csv_review" (sample CSV);
+    // "import_brokerage_csv" / "import_brokerage_csv_review" (sample brokerage CSV into Brokerage)
     bool ApplyState(const wxString& state) override;
     wxString Title() const override { return "Import"; }
     // after an import, the account it went into (the next CSV of a new format defaults to it)
@@ -175,12 +180,17 @@ public:
 
 private:
     bool LoadCsv(const std::string& bytes);
+    void UseCsvKindOf(tf::Id account);
+    bool ShowCsv(bool direct);
+    bool ReviewParsedCsv(const tf::csv::Parsed& parsed);
+    void SwitchCsvAccount(tf::Id account);
+    std::optional<tf::csv::Profile> CsvProfileToSave(tf::Id account) const;
     bool LoadInvestments(std::vector<tf::InvStatement> sts);
     void ReplanInv(tf::Id account);
     void BuildInvModel();
     void DoImportInv();
     void Reset();
-    tf::Id DefaultAccount() const;
+    tf::Id DefaultAccount(bool brokerage = false) const;
     void UpdateChrome();
     void Replan(tf::Id account);
     void BuildModel();

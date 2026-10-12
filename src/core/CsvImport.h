@@ -16,12 +16,22 @@
 //
 // Mapping profiles: the mapping that worked for a file is stored in the book under the file's
 // header signature, so the next file in the same format imports with no mapping at all.
+//
+// Brokerage activity exports (Fidelity, Schwab, Vanguard, E*TRADE "History" CSVs) are read with a
+// second set of roles (Mapping::investment): Date, Action, Symbol, Security name, Quantity, Price,
+// Commission, Fees and Amount. Each row's action text is classified (classifyAction) into a buy,
+// sale, dividend, reinvestment, interest, fee, transfer or shares in / out; a row whose action is
+// unknown is left out with the reason, never guessed. A reinvestment row and the dividend row it
+// reinvests become one reinvestment. toInvStatement() turns the rows into an InvStatement with
+// stable synthetic FITIDs, planned and applied like an OFX investment statement (InvImport.h).
+// Such a mapping is stored under its own signature ("inv:..."), apart from the bank one.
 #pragma once
 #include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "InvImport.h"
 #include "Ledger.h"
 #include "OfxImport.h"
 
@@ -76,10 +86,16 @@ NumberStyle detectNumberStyle(const std::vector<std::string>& values);
 int creditDebitSign(std::string_view s);
 
 // ---------------------------------------------------------------- mapping
-enum class Role { Ignore, Date, Payee, Amount, Debit, Credit, Memo, Category, CheckNum, Balance, DrCr };
-constexpr int kRoleCount = 11;
+// Bank roles first, then the brokerage ones (Date, Amount, Memo and Ignore serve both).
+enum class Role {
+    Ignore, Date, Payee, Amount, Debit, Credit, Memo, Category, CheckNum, Balance, DrCr,
+    Action, Symbol, Security, Quantity, Price, Commission, Fees,
+};
+constexpr int kRoleCount = 18;
 const char* roleLabel(Role r);  // "Date", "Payee / description", "Amount (signed)", ...
 const char* roleShort(Role r);  // "Date", "Payee", "Amount", ...
+// The roles a column can take, in menu order: a bank export's, or a brokerage export's.
+const std::vector<Role>& rolesFor(bool investment);
 
 struct Mapping {
     Encoding encoding = Encoding::Utf8;
@@ -91,6 +107,7 @@ struct Mapping {
     DateOrder dateOrder = DateOrder::MDY;
     NumberStyle numbers = NumberStyle::DotDecimal;
     bool flipSign = false;    // amounts are from the other side (a card company's "charges positive")
+    bool investment = false;  // a brokerage export: the brokerage roles (rolesFor(true))
     std::vector<Role> roles;  // one per column
 
     // Stored in a profile as "key=value;..." text; unknown keys are ignored when read back.
@@ -101,7 +118,11 @@ struct Mapping {
 
 // What a mapping must have before it can import: a date, an amount (or a debit or credit
 // column) and a payee. Empty when complete, else a plain sentence of what is missing.
+// A brokerage mapping needs a date and an action column (or, for the cash only, an amount).
 std::string missingRoles(const Mapping& m);
+// A brokerage mapping with an Action column: rows import as trades, income and transfers. A
+// brokerage mapping without one imports each row's amount into the account's cash only.
+bool tradesMapped(const Mapping& m);
 
 struct Detection {
     Mapping mapping;
@@ -111,6 +132,7 @@ struct Detection {
     bool confident = false;            // header names matched, dates unambiguous, no row errors
     bool dateAmbiguous = false;
     bool flipFromBalance = false;      // the balance column showed the amounts the wrong way round
+    bool brokerage = false;            // the header reads like a brokerage activity export
     std::vector<std::string> notes;    // why it is not confident, in plain words
 };
 // Text settings the user fixed on the mapping screen; detection works out the rest under them.
@@ -119,6 +141,9 @@ struct TextOverrides {
     std::optional<char> delimiter;
     std::optional<int> skipLeading, skipTrailing;
     std::optional<bool> header;
+    // read with the brokerage roles (true) or the bank ones (false); unset: brokerage when the
+    // header reads like a brokerage export (Detection::brokerage)
+    std::optional<bool> investment;
 };
 Detection detect(std::string_view bytes, const TextOverrides& fixed = {});
 
@@ -126,6 +151,21 @@ Detection detect(std::string_view bytes, const TextOverrides& fixed = {});
 // header names joined with '|' (plus the delimiter); a file without a header row is keyed on its
 // column count and the kind of value in each column.
 std::string signatureOf(const std::vector<Record>& table, bool header, char delimiter);
+
+// What a brokerage row's action text means. qtySign / amountSign (-1, 0, +1) are the row's own
+// quantity and amount: they say which way a transfer goes, and whether a "reinvest" row is the
+// share purchase (it has shares) or the dividend paid out to be reinvested (it has none).
+struct ActionClass {
+    std::optional<InvAction> action;  // nullopt: the row is not imported (`reason` says why)
+    std::string incomeKind;           // Dividend / Reinvest: "DIV", "CGLONG", "CGSHORT"; Interest: "INTEREST"
+    std::string reason;
+};
+// Words, not positions: "YOU BOUGHT APPLE INC (AAPL)", "Buy", "Sell", "REINVESTMENT", "Reinvest
+// Shares", "DIVIDEND RECEIVED", "Qualified Dividend", "Capital gain (LT)", "INTEREST EARNED", "Fee",
+// "Margin Interest", "Foreign Tax Paid", "Journal", "MoneyLink Transfer", "Funds Received",
+// "Electronic Funds Transfer Received", "Qty Added", "Shares In", ... The earliest action word in
+// the text wins, so a fund named "... Dividend Growth" bought with "YOU BOUGHT" is a buy.
+ActionClass classifyAction(std::string_view text, int qtySign, int amountSign);
 
 // ---------------------------------------------------------------- parse with a mapping
 struct CellError {
@@ -140,6 +180,17 @@ struct Row {
     std::string payee, memo, category, num;
     std::optional<Money> balance;
     bool balanceChecked = false, balanceOk = true;  // agrees with the previous row's balance + amount
+    // brokerage mapping with an Action column (amount above: the row's effect on the cash)
+    std::string action;            // the action text as in the file
+    std::optional<InvAction> inv;  // what the row imports as (ok rows)
+    std::string incomeKind;        // ActionClass::incomeKind
+    std::string symbol, security;  // ticker (upper case) and the security's name
+    int64_t qty = 0, price = 0;    // shares and price per share, positive (kQtyScale / kPriceScale)
+    Money commission;              // commission + fees, positive
+    Money value;                   // the amount as a positive figure (else shares x price, +/- the commission)
+    bool hasAmount = false;        // the file gives the amount (else worked out from shares x price)
+    int pairedWith = -1;           // a reinvestment and the dividend row it reinvests (index in Parsed::rows)
+    std::string note;              // how the row was read, when not plain ("no dividend row to pair: a buy")
     std::vector<CellError> errors;
     bool ok() const { return errors.empty(); }
     bool cellError(int col) const {
@@ -165,6 +216,10 @@ struct Parsed {
     std::optional<Money> closingBalance;  // on the newest row
     Date closingDate;
     std::string missing;           // missingRoles()
+    // brokerage rows (ok ones): buys (with reinvestments), sales, income received (dividends and
+    // interest, reinvested or not)
+    int buys = 0, sells = 0;
+    Money income;
 };
 Parsed parse(std::string_view bytes, const Mapping& m);
 
@@ -173,6 +228,12 @@ Parsed parse(std::string_view bytes, const Mapping& m);
 // re-import of the same rows is recognised exactly. The closing balance is used only when the
 // balance column agrees on every row.
 OfxStatement toStatement(const Parsed& p);
+
+// A brokerage mapping's rows as an investment statement (tradesMapped): one item per ok row, a
+// reinvestment and its dividend row as one item. Each gets a stable id "csv:<hash>" of its date,
+// action, security, shares and amount and its occurrence, so a re-import is recognised exactly.
+// The rows left out are named in the notes, with their line, action text and reason.
+InvStatement toInvStatement(const Parsed& p);
 
 // Duplicate matching against the register of `accountId`:
 //   1. a split already carrying the row's id -> Duplicate (imported before)

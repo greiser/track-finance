@@ -291,6 +291,8 @@ const char* kNegativePrice = "The statement shows a negative price per share.";
 
 }  // namespace
 
+void settleInvTrade(InvStmtItem& it, std::optional<Money> total) { totalWins(it, total); }
+
 // ---------------------------------------------------------------- statement
 
 std::string invSecurityKey(const InvSecurityInfo& s) {
