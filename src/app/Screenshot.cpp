@@ -110,6 +110,8 @@ bool resolve(const std::string& view, const std::string& stateOverride, AppConte
     else if (view == "csv_map" || view == "csv_review") { r.view = ViewId::Import; r.state = view; }
     // the review of data/visa_sep.ofx with its Cancel button; a brokerage OFX into the fixture's Brokerage
     else if (view == "import_cancel" || view == "import_brokerage") { r.view = ViewId::Import; r.state = view; }
+    // data/brokerage_sep.csv into the fixture's Brokerage: the brokerage column mapping, its review
+    else if (view == "import_brokerage_csv" || view == "import_brokerage_csv_review") { r.view = ViewId::Import; r.state = view; }
     else if (view == "credit_header") {
         // the fixture's credit card register: limit, available, utilization, APR in the header
         r.view = ViewId::Register;

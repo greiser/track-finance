@@ -1658,7 +1658,7 @@ ImportView::ImportView(wxWindow* parent, AppContext& ctx) : ViewBase(parent, ctx
             ReviewCsv();
             return;
         }
-        if (e.ControlDown() && !e.AltDown() && e.GetKeyCode() == 'M' && csv_ && stage_ == Stage::PreviewOfx) {
+        if (e.ControlDown() && !e.AltDown() && e.GetKeyCode() == 'M' && csv_ && (stage_ == Stage::PreviewOfx || stage_ == Stage::PreviewInv)) {
             EditMapping();
             return;
         }
@@ -1772,7 +1772,8 @@ void ImportView::BuildModel() {
         }
     }
     if (auto a = L.account(acct); a && tf::isInvestmentAccount(*a))
-        sum_.accountHow = "Investment account: rows go to its cash only (trades need an OFX or QIF investment file)";
+        sum_.accountHow = csv_ ? wxString("Investment account: no Action column is mapped, so each row goes to its cash only (Edit mapping to import trades)")
+                               : wxString("Investment account: rows go to its cash only (trades need an OFX, QIF or brokerage CSV file)");
 
     for (auto& n : st.notes) sum_.notes += (sum_.notes.empty() ? wxString() : wxString(" ")) + theme::u8(n);
     if (const auto& chk = plan_->acctIdCheck; chk.state == tf::AcctIdMemory::Conflict) {
@@ -2264,12 +2265,21 @@ void ImportView::Replan(tf::Id account) {
 // Where a CSV in a format never seen before most likely goes: an account named in the file name
 // ("savings_sept.csv"), else the account the user was looking at unless another bank format already
 // goes there, else a bank account no format goes to yet, else the account in view, else the first.
-tf::Id ImportView::DefaultAccount() const {
+tf::Id ImportView::DefaultAccount(bool brokerage) const {
     auto& L = *ctx_.ledger;
     auto usable = [&](const tf::Account* a) {
         return a && !a->placeholder && !a->hidden && a->kind != tf::AccountKind::Security &&
                (a->type == tf::AccountType::Asset || a->type == tf::AccountType::Liability);
     };
+    if (brokerage) {
+        // a brokerage export: the investment account the user was in (or whose holding), else the first
+        if (L.account(accountHint_) && tf::invImportRefusal(L, accountHint_).empty()) {
+            tf::Id inv = tf::investmentAccountOf(L, accountHint_);
+            if (usable(L.account(inv))) return inv;
+        }
+        for (auto& a : L.accounts())
+            if (usable(&a) && tf::isInvestmentAccount(a)) return a.id;
+    }
     std::set<tf::Id> claimed;
     for (auto& p : tf::csv::profiles(L)) claimed.insert(p.accountId);
     wxString stem = wxFileName(path_).GetName().Lower();
@@ -2297,54 +2307,135 @@ bool ImportView::LoadCsv(const std::string& bytes) {
     csv_ = true;
     csvBytes_ = bytes;
     csvDet_ = tf::csv::detect(bytes);
-    csvMap_ = csvDet_.mapping;
-    csvFromProfile_ = false;
     csvAccountChosen_ = false;
-    csvProfileAccount_ = tf::kNoId;
-    csvAccount_ = DefaultAccount();
-    wxString stem = wxFileName(path_).GetName();
-    csvProfileName_ = csvDet_.formatName.empty() ? stem : theme::u8(csvDet_.formatName);
-    csvFormat_ = csvDet_.formatName.empty() ? wxString("New CSV format") : theme::u8(csvDet_.formatName) + " CSV";
-    if (auto prof = tf::csv::profileBySignature(*ctx_.ledger, csvDet_.signature)) {
-        csvMap_ = tf::csv::overlayProfile(csvDet_.mapping, prof->mapping);
-        csvFromProfile_ = true;
-        csvProfileName_ = theme::u8(prof->name);
-        csvFormat_ = theme::u8(prof->name);
-        if (auto* a = ctx_.ledger->account(prof->accountId); a && !a->hidden) {
-            csvAccount_ = prof->accountId;
-            csvProfileAccount_ = prof->accountId;
+    // a profile for the file read either way: a bank layout once imported into an investment
+    // account's cash is remembered under its brokerage reading
+    auto prof = tf::csv::profileBySignature(*ctx_.ledger, csvDet_.signature);
+    if (!prof) {
+        tf::csv::TextOverrides o;
+        o.investment = !csvDet_.mapping.investment;
+        auto other = tf::csv::detect(bytes, o);
+        if (auto p = tf::csv::profileBySignature(*ctx_.ledger, other.signature)) {
+            csvDet_ = other;
+            prof = p;
         }
     }
-    csvAutoName_.clear();
-    if (!csvFromProfile_) {
-        csvAutoName_ = csvProfileName_;
-        SuggestProfileName();
-    }
+    csvAccount_ = DefaultAccount(csvDet_.brokerage);
+    if (prof)
+        if (auto* a = ctx_.ledger->account(prof->accountId); a && !a->hidden) csvAccount_ = prof->accountId;
     if (csvAccount_ == tf::kNoId) {
         wxMessageBox("Create an account first (or import a QIF).", "Import", wxICON_INFORMATION, this);
         csv_ = false;
         stage_ = Stage::Empty;
         return false;
     }
-    auto parsed = tf::csv::parse(bytes, csvMap_);
-    bool ready = parsed.okRows > 0 && parsed.missing.empty() && parsed.errorRows == 0;
-    if (ready && (csvFromProfile_ || csvDet_.confident)) {
-        stmts_ = {tf::csv::toStatement(parsed)};
-        plan_ = std::make_unique<tf::OfxPlan>(tf::csv::planCsvImport(*ctx_.ledger, csvAccount_, stmts_.front()));
-        TidyPayees();
-        stage_ = Stage::PreviewOfx;
-        canvas_->ResetLimits();
-        return true;
+    UseCsvKindOf(csvAccount_);
+    return ShowCsv(true);
+}
+
+// The kind of mapping follows the account the rows go to: an investment account takes the
+// brokerage roles, any other the bank ones. Reads the file again that way when it was read the
+// other way, with the profile stored for that reading (if any).
+void ImportView::UseCsvKindOf(tf::Id account) {
+    auto* acct = ctx_.ledger->account(account);
+    const bool inv = acct && tf::isInvestmentAccount(*acct);
+    if (inv != csvDet_.mapping.investment) {
+        tf::csv::TextOverrides o;
+        o.investment = inv;
+        csvDet_ = tf::csv::detect(csvBytes_, o);
     }
+    csvMap_ = csvDet_.mapping;
+    csvFromProfile_ = false;
+    csvProfileAccount_ = tf::kNoId;
+    wxString stem = wxFileName(path_).GetName();
+    csvProfileName_ = csvDet_.formatName.empty() ? stem : theme::u8(csvDet_.formatName);
+    csvFormat_ = csvDet_.formatName.empty() ? wxString(inv ? "New brokerage CSV format" : "New CSV format") : theme::u8(csvDet_.formatName) + " CSV";
+    if (auto prof = tf::csv::profileBySignature(*ctx_.ledger, csvDet_.signature)) {
+        csvMap_ = tf::csv::overlayProfile(csvDet_.mapping, prof->mapping);
+        csvFromProfile_ = true;
+        csvProfileName_ = theme::u8(prof->name);
+        csvFormat_ = theme::u8(prof->name);
+        if (auto* a = ctx_.ledger->account(prof->accountId); a && !a->hidden) csvProfileAccount_ = prof->accountId;
+    }
+    csvAutoName_.clear();
+    if (!csvFromProfile_) {
+        csvAutoName_ = csvProfileName_;
+        SuggestProfileName();
+    }
+}
+
+// Straight to the review when nothing needs a person's eye (a stored profile, or a bank format
+// recognised with confidence and read cleanly), else the column mapping. A brokerage format is
+// shown the first time: what its action words become is worth a look.
+bool ImportView::ShowCsv(bool direct) {
+    auto parsed = tf::csv::parse(csvBytes_, csvMap_);
+    bool ready = parsed.okRows > 0 && parsed.missing.empty() && parsed.errorRows == 0;
+    if (direct && ready && (csvFromProfile_ || (csvDet_.confident && !csvMap_.investment))) return ReviewParsedCsv(parsed);
+    plan_.reset();
+    invPlan_.reset();
+    stmts_.clear();
     stage_ = Stage::MapCsv;
     map_->Load(csvBytes_, csvDet_, csvMap_, csvAccount_, csvProfileName_, csvFromProfile_);
     return true;
 }
 
+// The review of the CSV's rows as mapped: a brokerage mapping with an Action column is an
+// investment statement (trades, income, transfers), anything else bank items.
+bool ImportView::ReviewParsedCsv(const tf::csv::Parsed& parsed) {
+    auto& L = *ctx_.ledger;
+    plan_.reset();
+    invPlan_.reset();
+    stmts_.clear();
+    if (tf::csv::tradesMapped(csvMap_)) {
+        if (auto why = tf::invImportRefusal(L, csvAccount_); !why.empty()) {
+            wxMessageBox(theme::u8(why), "This file can't go into that account", wxICON_INFORMATION | wxOK, this);
+            return false;
+        }
+        invPlan_ = std::make_unique<tf::InvPlan>(tf::planInvImport(L, csvAccount_, tf::csv::toInvStatement(parsed)));
+        tf::revalidateInvPlan(L, *invPlan_);
+        stage_ = Stage::PreviewInv;
+    } else {
+        stmts_ = {tf::csv::toStatement(parsed)};
+        plan_ = std::make_unique<tf::OfxPlan>(tf::csv::planCsvImport(L, csvAccount_, stmts_.front()));
+        TidyPayees();
+        stage_ = Stage::PreviewOfx;
+    }
+    canvas_->ResetLimits();
+    return true;
+}
+
+// The review's account picker chose an account of the other kind (a brokerage file into a bank
+// account, a bank file into an investment account): the file is mapped again for it.
+void ImportView::SwitchCsvAccount(tf::Id account) {
+    csvAccount_ = account;
+    csvAccountChosen_ = true;
+    UseCsvKindOf(account);
+    ShowCsv(true);
+    UpdateChrome();
+    if (stage_ == Stage::MapCsv) map_->FocusFirst();
+    else canvas_->SetFocus();
+}
+
+// The CSV mapping profile the import saves inside its own undoable step (nothing is written before
+// the import: a cancelled review leaves no profile behind).
+std::optional<tf::csv::Profile> ImportView::CsvProfileToSave(tf::Id account) const {
+    if (!csv_) return std::nullopt;
+    tf::csv::Profile p;
+    p.name = theme::s8(csvProfileName_);
+    p.signature = csvDet_.signature;
+    p.mapping = csvMap_;
+    p.accountId = account;
+    if (auto old = tf::csv::profileBySignature(*ctx_.ledger, p.signature); old && old->name == p.name) p.name.clear();
+    else if (old && !tf::csv::checkProfileName(*ctx_.ledger, p.name, old->id).empty()) p.name.clear();
+    return p;
+}
+
 void ImportView::EditMapping() {
     if (!csv_) return;
     if (plan_) csvAccount_ = plan_->accountId;
+    if (invPlan_) csvAccount_ = invPlan_->accountId;
     plan_.reset();
+    invPlan_.reset();
     stmts_.clear();
     stage_ = Stage::MapCsv;
     map_->Load(csvBytes_, csvDet_, csvMap_, csvAccount_, csvProfileName_, csvFromProfile_);
@@ -2364,6 +2455,11 @@ void ImportView::ReviewCsv() {
         return;
     }
     csvMap_ = map_->Mapping();
+    // the mapping screen read the file the other way (its account changed kind): its signature
+    if (csvMap_.investment != csvDet_.mapping.investment) {
+        csvDet_ = map_->Detected();
+        csvFromProfile_ = false;
+    }
     if (acct != csvAccount_) csvAccountChosen_ = true;
     csvAccount_ = acct;
     wxString name = map_->ProfileName();
@@ -2373,11 +2469,10 @@ void ImportView::ReviewCsv() {
     } else {
         SuggestProfileName();
     }
-    stmts_ = {tf::csv::toStatement(map_->Parsed())};
-    plan_ = std::make_unique<tf::OfxPlan>(tf::csv::planCsvImport(*ctx_.ledger, acct, stmts_.front()));
-    TidyPayees();
-    stage_ = Stage::PreviewOfx;
-    canvas_->ResetLimits();
+    if (!ReviewParsedCsv(map_->Parsed())) {
+        stage_ = Stage::MapCsv;
+        return;
+    }
     UpdateChrome();
     canvas_->SetFocus();
 }
@@ -2484,6 +2579,18 @@ void ImportView::PickAccount(const wxPoint& screenPos) {
     int chosen = GetPopupMenuSelectionFromUser(menu, ScreenToClient(screenPos));
     if (chosen < 1000 || chosen >= 1000 + static_cast<int>(ids.size())) return;
     tf::Id to = ids[chosen - 1000];
+    if (csv_) {
+        auto* a = ctx_.ledger->account(to);
+        if (a && tf::isInvestmentAccount(*a) != csvMap_.investment) {
+            SwitchCsvAccount(to);
+            return;
+        }
+        if (stage_ == Stage::PreviewInv) {
+            csvAccountChosen_ = csvAccountChosen_ || to != csvAccount_;
+            csvAccount_ = to;
+            SuggestProfileName();
+        }
+    }
     // a file whose kind can't go into that account is refused, in words, and nothing changes
     std::string why = stage_ == Stage::PreviewInv ? tf::invImportRefusal(*ctx_.ledger, to)
                                                   : tf::statementRefusal(*ctx_.ledger, to, stmts_.front());
@@ -2521,17 +2628,7 @@ void ImportView::DoImport() {
         }
         // The CSV mapping profile is saved by the import itself, inside its one undoable step:
         // nothing is written before the import (a cancelled review leaves no profile behind).
-        std::optional<tf::csv::Profile> prof;
-        if (csv_) {
-            tf::csv::Profile p;
-            p.name = theme::s8(csvProfileName_);
-            p.signature = csvDet_.signature;
-            p.mapping = csvMap_;
-            p.accountId = plan_->accountId;
-            if (auto old = tf::csv::profileBySignature(*ctx_.ledger, p.signature); old && old->name == p.name) p.name.clear();
-            else if (old && !tf::csv::checkProfileName(*ctx_.ledger, p.name, old->id).empty()) p.name.clear();
-            prof = p;
-        }
+        std::optional<tf::csv::Profile> prof = CsvProfileToSave(plan_->accountId);
         tf::OfxPlan plan = *plan_;
         tf::OfxApplyResult res;
         tf::Id pid = tf::kNoId;
@@ -2629,7 +2726,7 @@ void ImportView::UpdateChrome() {
         Layout();
     }
     import_->Show(ofx || stage_ == Stage::PreviewQif || mapping || inv);
-    editMap_->Show(ofx && csv_);
+    editMap_->Show((ofx || inv) && csv_);
     profiles_->Show(mapping);
     bool ofxDone = stage_ == Stage::Done && done_.account != tf::kNoId;
     reconcile_->Show(ofxDone);
@@ -2645,7 +2742,9 @@ void ImportView::UpdateChrome() {
         import_->SetEnabledLook(s.nIncluded > 0 && s.errors == 0);
         header_->SetTitle("Review " + wxFileName(path_).GetFullName());
         const auto& st = invPlan_->stmt;
-        wxString sub = wxString("Investment statement") + kDot + wxString::Format("%d transactions", static_cast<int>(st.items.size()));
+        wxString sub = csv_ ? csvFormat_ + (csvFromProfile_ ? wxString(", mapped by its profile") : wxString(", brokerage columns"))
+                            : wxString("Investment statement");
+        sub += kDot + wxString::Format("%d transactions", static_cast<int>(st.items.size()));
         if (st.start.valid() && st.end.valid()) sub += kDot + theme::date(st.start) + " " + kDash + " " + theme::date(st.end);
         sub += kDot + wxString::Format("%d new, %d already in the account", invPlan_->count(tf::InvImportAction::New),
                                        invPlan_->count(tf::InvImportAction::Duplicate) + invPlan_->count(tf::InvImportAction::Match));
@@ -2686,12 +2785,17 @@ void ImportView::UpdateChrome() {
         import_->SetLabelText(wxString::Format(n == 1 ? "Review 1 transaction" : "Review %d transactions", n));
         import_->SetAccessibleName("Review the transactions (Enter)");
         import_->SetEnabledLook(map_->Ready() && map_->Account() != tf::kNoId);
-        header_->SetTitle("Map columns: " + wxFileName(path_).GetFullName());
+        // which roles the columns take: a brokerage's (into an investment account) or a bank's
+        header_->SetTitle((map_->Mapping().investment ? "Map brokerage columns: " : "Map columns: ") + wxFileName(path_).GetFullName());
         const auto& m = map_->Mapping();
         wxString delim = m.delimiter == ';' ? "semicolon" : m.delimiter == '\t' ? "tab" : m.delimiter == '|' ? "pipe" : "comma";
+        const auto& det = map_->Detected();
         wxString what = map_->FromProfile() ? L"Profile \x201C" + csvFormat_ + L"\x201D"
-                        : !csvDet_.formatName.empty() ? "Looks like " + theme::u8(csvDet_.formatName)
-                                                      : wxString("New format");
+                        : !det.formatName.empty() ? "Looks like " + theme::u8(det.formatName)
+                                                  : wxString("New format");
+        // a brokerage export headed for a bank account: say where its trades would go
+        if (det.brokerage && !m.investment) what += kDot + "a brokerage export: choose an investment account to import its trades";
+        else if (m.investment && !tf::csv::tradesMapped(m)) what += kDot + "cash only (no Action column)";
         wxString sub = what + kDot + wxString::Format("%d rows", static_cast<int>(p.rows.size())) + kDot + delim + "-separated, " +
                        tf::csv::encodingLabel(m.encoding);
         if (m.header) sub += wxString::Format(", header on line %d", m.skipLeading + 1);
@@ -2755,6 +2859,15 @@ bool ImportView::ApplyState(const wxString& state) {
     if (state == "import_cancel") {
         // the card statement (data/visa_sep.ofx) under review, found by the card's number, Cancel in the header
         return LoadFile(wxFileName(ctx_.dataDir, "visa_sep.ofx").GetFullPath());
+    }
+    if (state == "import_brokerage_csv" || state == "import_brokerage_csv_review") {
+        // data/brokerage_sep.csv (a Fidelity-style export of the same month) into the fixture's
+        // Brokerage: the brokerage column mapping, then its review
+        if (auto* b = ctx_.ledger->findAccount("Assets:Brokerage")) accountHint_ = b->id;
+        if (!LoadFile(wxFileName(ctx_.dataDir, "brokerage_sep.csv").GetFullPath())) return false;
+        if (state == "import_brokerage_csv_review" && stage_ == Stage::MapCsv) ReviewCsv();
+        if (ctx_.screenshotMode) SetFocus();
+        return true;
     }
     if (state == "import_brokerage") {
         // data/brokerage_sep.ofx reviewed against the fixture's Brokerage: buys, a sale, dividends, a reinvestment
@@ -2876,7 +2989,17 @@ void ImportView::BuildInvModel() {
     invSum_.accountName = theme::u8(a->name);
     const auto& st = p.stmt;
     wxString last4 = st.acctId.size() >= 4 ? theme::u8(st.acctId.substr(st.acctId.size() - 4)) : theme::u8(st.acctId);
-    if (!st.acctId.empty() && (a->ofxAcctId == st.acctId || tf::accountNumberMatches(a->number, st.acctId))) {
+    if (csv_) {
+        // a CSV names no account: the profile's, the one the user was in or chose, else a guess
+        invSum_.accountRecognised = true;
+        if (csvFromProfile_ && p.accountId == csvProfileAccount_) invSum_.accountHow = "Remembered for this file format";
+        else if (p.accountId == accountHint_) invSum_.accountHow = "The account you were in";
+        else if (csvAccountChosen_) invSum_.accountHow = "Chosen for this file";
+        else {
+            invSum_.accountHow = wxString("CSV files carry no account number ") + kDash + " check the account";
+            invSum_.accountRecognised = false;
+        }
+    } else if (!st.acctId.empty() && (a->ofxAcctId == st.acctId || tf::accountNumberMatches(a->number, st.acctId))) {
         invSum_.accountHow = wxString(L"\x2022\x2022") + last4 + kDot + "matched by account number";
         invSum_.accountRecognised = true;
     } else if (!st.acctId.empty() && theme::u8(a->name).CmpNoCase(theme::u8(st.acctId)) == 0) {
@@ -3031,15 +3154,24 @@ void ImportView::DoImportInv() {
     }
     tf::InvPlan plan = *invPlan_;
     tf::InvApplyResult res;
+    // a brokerage CSV: its mapping profile is saved by the import itself, in its one undoable step
+    std::optional<tf::csv::Profile> prof = CsvProfileToSave(plan.accountId);
     try {
-        ctx_.run(tf::makeSnapshot("Import " + theme::s8(wxFileName(path_).GetFullName()),
-                                  [&](tf::Ledger& l) { res = tf::applyInvImport(l, plan); }));
+        ctx_.run(tf::makeSnapshot("Import " + theme::s8(wxFileName(path_).GetFullName()), [&](tf::Ledger& l) {
+            tf::DbTxn tx(l.db());
+            if (prof) tf::csv::saveProfile(l, *prof);
+            res = tf::applyInvImport(l, plan);
+            tx.commit();
+        }));
     } catch (const std::exception& e) {
         L.reload();
         wxMessageBox(theme::u8(e.what()) + "\n\nNothing was imported.", "Import", wxICON_INFORMATION | wxOK, this);
         return;
     }
     tf::Id acct = plan.accountId;
+    wxString profName;
+    if (prof)
+        if (auto saved = tf::csv::profileBySignature(L, prof->signature)) profName = theme::u8(saved->name);
     hasReturn_ = false;
     Reset();
     UpdateChrome();
@@ -3048,6 +3180,7 @@ void ImportView::DoImportInv() {
         wxString s = wxString::Format("Imported %d investment transaction%s", res.added, res.added == 1 ? "" : "s");
         if (res.matched) s += wxString::Format(", %d matched", res.matched);
         if (res.securitiesCreated) s += wxString::Format(", %d new securit%s", res.securitiesCreated, res.securitiesCreated == 1 ? "y" : "ies");
+        if (!profName.empty()) s += L". The column mapping is saved as \x201C" + profName + L"\x201D";
         ctx_.setStatus(s + ". Ctrl+Z undoes all of it.");
     }
 }
