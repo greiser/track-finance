@@ -16,6 +16,8 @@
 // (and shows the progress while an update runs). All actions are also toolbar buttons and
 // context-menu items, and every mutation is one undoable command.
 #pragma once
+#include <vector>
+
 #include "Invest.h"
 #include "ViewBase.h"
 
@@ -57,6 +59,9 @@ public:
 private:
     void Layout_();
     void UpdateNote();
+    // Fits the holdings toolbar to its width: the less used buttons (and then the note) fold into
+    // More actions when there is no room for them.
+    void FitToolbar();
     bool HandleKey(wxKeyEvent& e);
     // Where the keyboard goes back to once a form closes: a table and the row the change is about.
     struct Return {
@@ -85,4 +90,11 @@ private:
     FlatButton* buy_ = nullptr;
     FlatButton* sell_ = nullptr;
     FlatButton* online_ = nullptr;
+    wxWindow* bar_ = nullptr;
+    wxStaticText* holdNote_ = nullptr;
+    struct Fold {
+        FlatButton* button;
+        wxString menuLabel;  // its More actions item while folded
+    };
+    std::vector<Fold> folds_;  // in the order they fold
 };

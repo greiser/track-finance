@@ -116,12 +116,12 @@ bool resolve(const std::string& view, const std::string& stateOverride, AppConte
         r.state = "top";
         if (auto* card = ctx.ledger->findAccount("Liabilities:Credit Card")) r.accountId = card->id;
     }
-    else if (view == "account_new" || view == "account_edit" || view == "account_close" || view == "account_edit_credit") {
+    else if (view == "account_new" || view == "account_new_property" || view == "account_edit" || view == "account_close" || view == "account_edit_credit") {
         // The Accounts screen behind a dialog (opened by run() once the screen has painted).
         r.view = ViewId::Accounts;
         if (view == "account_edit_credit") {
             if (auto* card = ctx.ledger->findAccount("Liabilities:Credit Card")) r.accountId = card->id;
-        } else if (view != "account_new") {
+        } else if (view != "account_new" && view != "account_new_property") {
             if (auto* sav = ctx.ledger->findAccount("Assets:Savings")) r.accountId = sav->id;
         }
     }

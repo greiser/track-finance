@@ -537,6 +537,10 @@ public:
     tf::Id CreatedId() const { return created_; }
     wxTextCtrl* NameCtrl() { return name_; }
     wxTextCtrl* AmountCtrl() { return amount_; }
+    void SetPreset(tf::AccountPreset p) {
+        types_->SetValue(p);
+        if (types_->onChange) types_->onChange();
+    }
     wxTextCtrl* DateCtrl() { return date_; }
 
 private:
@@ -572,7 +576,10 @@ private:
 
         bool showBal = !id_ && info.hasBalance;
         bool owe = info.type == tf::AccountType::Liability;
-        balLabel_->SetLabel(owe ? "Amount &owed" : info.preset == tf::AccountPreset::Investment ? "Opening &cash" : "Opening &balance");
+        balLabel_->SetLabel(owe ? "Amount &owed"
+                            : info.preset == tf::AccountPreset::Investment ? "Opening &cash"
+                            : info.preset == tf::AccountPreset::Property   ? "Current &value"
+                                                                           : "Opening &balance");
         for (wxWindow* w : std::initializer_list<wxWindow*>{balLabel_, amount_, asOf_, date_}) w->Show(showBal);
         if (!showBal) balErr_->Hide();
         budgetLabel_->Show(info.hasBalance);
@@ -759,8 +766,9 @@ private:
             s = wxString::Format(L"Creates %s%s%s", where, kSep, nmw);
             if (info.hasBalance && !bal.isZero() && when.valid()) {
                 bool owe = info.type == tf::AccountType::Liability;
+                bool value = info.preset == tf::AccountPreset::Property;
                 s += wxString::Format(L" with %s %s on %s, offset to Equity%sOpening Balances.",
-                                      owe ? "a debt of" : (bal.isNegative() ? "an overdraft of" : "an opening balance of"),
+                                      owe ? "a debt of" : value ? "a value of" : (bal.isNegative() ? "an overdraft of" : "an opening balance of"),
                                       theme::money(bal.abs()), theme::date(when), kSep);
             } else {
                 s += info.hasBalance ? " with a zero balance." : ".";
@@ -1238,10 +1246,13 @@ bool HandleAccountItem(int choice, wxWindow* parent, AppContext& ctx, tf::Id id,
 
 wxWindow* ShowForShot(wxWindow* frame, AppContext& ctx, const std::string& which) {
     auto& L = *ctx.ledger;
-    if (which == "account_new") {
+    if (which == "account_new" || which == "account_new_property") {
+        // account_new_property: a house, whose amount is its current value
+        const bool house = which == "account_new_property";
         auto* d = new AccountFormDialog(frame, ctx, tf::kNoId, tf::kNoId);
-        d->NameCtrl()->ChangeValue("Joint Checking");
-        d->AmountCtrl()->ChangeValue("2,500.00");
+        if (house) d->SetPreset(tf::AccountPreset::Property);
+        d->NameCtrl()->ChangeValue(house ? "House" : "Joint Checking");
+        d->AmountCtrl()->ChangeValue(house ? "425,000.00" : "2,500.00");
         d->DateCtrl()->SetValue("10/01/2026");  // fires the live summary
         d->ShowStatic();
         d->Body()->forcedFocus = d->DateCtrl();

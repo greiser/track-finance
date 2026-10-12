@@ -48,6 +48,34 @@ double ratio(tf::Money a, tf::Money b) {
 }
 tf::Date todayOf(const AppContext& ctx) { return ctx.today.valid() ? ctx.today : tf::Date::today(); }
 
+int textW(const wxWindow* w, const wxString& s, const wxFont& f) {
+    int x = 0, y = 0;
+    w->GetTextExtent(s, &x, &y, nullptr, nullptr, &f);
+    return x;
+}
+
+// Column widths that fit `avail`: each column's usual width when there is room, shrinking
+// evenly toward the least it needs (its header and its widest value) when there is not.
+std::vector<int> fitWidths(const std::vector<int>& base, const std::vector<int>& need, int avail) {
+    int sumBase = 0, sumNeed = 0;
+    std::vector<int> b(base.size());
+    for (size_t i = 0; i < base.size(); ++i) {
+        b[i] = std::max(base[i], need[i]);
+        sumBase += b[i];
+        sumNeed += need[i];
+    }
+    if (avail >= sumBase) return b;
+    double t = sumBase > sumNeed ? std::clamp(static_cast<double>(avail - sumNeed) / (sumBase - sumNeed), 0.0, 1.0) : 0.0;
+    std::vector<int> out(b.size());
+    for (size_t i = 0; i < b.size(); ++i) out[i] = need[i] + static_cast<int>(std::lround(t * (b[i] - need[i])));
+    return out;
+}
+int sum(const std::vector<int>& v) {
+    int n = 0;
+    for (int x : v) n += x;
+    return n;
+}
+
 wxColour actionColour(tf::InvAction a) {
     auto& c = colors();
     switch (a) {
@@ -444,6 +472,7 @@ public:
     }
     void Set(const tf::Portfolio& p) {
         p_ = p;
+        Measure();
         if (sel_ >= RowCount()) sel_ = RowCount() - 1;
         ClampScroll();
         Refresh();
@@ -465,19 +494,68 @@ protected:
 
     struct Cols {
         int name, shares, price, value, cost, gain, pct, right;  // right edges (name: left)
+        bool showPct;                                              // % of account (dropped when narrow)
     };
+    // What each column needs to show its header and its widest value without overlapping.
+    struct Need {
+        int name = 0, shares = 0, price = 0, value = 0, cost = 0, gain = 0, pct = 0;
+    };
+    void Measure() {
+        const wxFont& head = theme::font(Font::SmallBold);
+        const wxFont& num = theme::font(Font::Numeric);
+        const wxFont& bold = theme::font(Font::NumericBold);
+        const wxFont& note = theme::font(Font::Small);
+        const wxFont chip = theme::fontAt(Font::Small, 7.5);
+        Need n;
+        n.name = textW(this, "Total", theme::font(Font::BodyBold));
+        n.shares = textW(this, "SHARES", head);
+        n.price = textW(this, "PRICE", head);
+        n.value = textW(this, "MARKET VALUE", head);
+        n.cost = textW(this, "COST BASIS", head);
+        n.gain = textW(this, "GAIN / LOSS", head);
+        n.pct = std::max(textW(this, "% OF ACCOUNT", head), textW(this, "100.0%", bold));
+        auto more = [](int& m, int w) { m = std::max(m, w); };
+        for (const auto& h : p_.holdings) {
+            more(n.name, textW(this, theme::u8(h.security.symbol), theme::font(Font::BodyBold)) + 8 +
+                             textW(this, theme::u8(tf::securityTypeName(h.security.type)), chip) + 10);
+            more(n.shares, textW(this, qtyText(h.qty), num));
+            more(n.price, textW(this, priceText(h.price), num));
+            more(n.price, textW(this, h.priced ? theme::date(h.priceDate) : wxString("avg. cost"), note));
+            more(n.value, textW(this, theme::money(h.value), bold));
+            more(n.cost, textW(this, theme::money(h.cost), num));
+            if (h.qty) more(n.cost, textW(this, priceText(tf::mulDivRound(tf::priceOf(h.cost, h.qty), 1, 100) * 100) + " / sh", note));
+            more(n.gain, textW(this, theme::moneySigned(h.gain), num));
+        }
+        more(n.value, textW(this, theme::money(p_.total), bold));
+        more(n.cost, textW(this, theme::money(p_.cost + p_.cash), bold));
+        more(n.gain, textW(this, theme::moneySigned(p_.gain), bold));
+        need_ = n;
+    }
     Cols Geo() const {
+        const int gap = 18;
         int w = GetClientSize().x;
         Cols c{};
-        c.right = w - 20;
-        c.pct = c.right;
-        int pctW = w > 1100 ? 180 : 130;
-        c.gain = c.pct - pctW - 8;
-        c.cost = c.gain - 140;
-        c.value = c.cost - 132;
-        c.price = c.value - 140;
-        c.shares = c.price - 118;
         c.name = 18;
+        c.right = w - 20;
+        c.showPct = true;
+        // columns right of Shares, right to left: % of account, gain, cost, value, price
+        std::vector<int> base{(w > 1100 ? 180 : 130) + 8, 140, 132, 140, 118};
+        std::vector<int> need{need_.pct + gap, need_.gain + gap, need_.cost + gap, need_.value + gap, need_.price + gap};
+        // the holding's symbol and type, then its shares, keep their room
+        int avail = c.right - (c.name + 14 + std::max(need_.name, 110) + gap + need_.shares);
+        if (avail < sum(need)) {
+            c.showPct = false;
+            base.erase(base.begin());
+            need.erase(need.begin());
+        }
+        auto wd = fitWidths(base, need, avail);
+        size_t i = 0;
+        c.pct = c.right;
+        c.gain = c.showPct ? c.pct - wd[i++] : c.right;
+        c.cost = c.gain - wd[i++];
+        c.value = c.cost - wd[i++];
+        c.price = c.value - wd[i++];
+        c.shares = c.price - wd[i++];
         return c;
     }
 
@@ -493,7 +571,7 @@ protected:
         theme::drawTextRight(dc, "MARKET VALUE", L.value, y);
         theme::drawTextRight(dc, "COST BASIS", L.cost, y);
         theme::drawTextRight(dc, "GAIN / LOSS", L.gain, y);
-        theme::drawTextRight(dc, "% OF ACCOUNT", L.pct, y);
+        if (L.showPct) theme::drawTextRight(dc, "% OF ACCOUNT", L.pct, y);
     }
 
     wxString RowSpoken(int r) const override {
@@ -536,6 +614,7 @@ protected:
             }
         };
         auto pctBar = [&](tf::Money v, const wxColour& col) {
+            if (!L.showPct) return;
             double share = ratio(v, p_.total);
             wxString t = pctText(share, false);
             dc.SetFont(theme::font(Font::Numeric));
@@ -567,7 +646,7 @@ protected:
             dc.DrawText(type, sx + 5, top + 3);
             dc.SetFont(theme::font(Font::Small));
             dc.SetTextForeground(c.textMuted);
-            theme::drawTextEllipsized(dc, theme::u8(h.security.name), L.name + 14, low, L.shares - 110 - L.name - 14);
+            theme::drawTextEllipsized(dc, theme::u8(h.security.name), L.name + 14, low, L.shares - need_.shares - 24 - L.name - 14);
             money2(qtyText(h.qty), {}, L.shares, c.text, c.textMuted, false);
             money2(priceText(h.price), h.priced ? theme::date(h.priceDate) : wxString("avg. cost"), L.price, c.text, c.textMuted, false);
             money2(theme::money(h.value), {}, L.value, c.text, c.textMuted, true);
@@ -595,9 +674,11 @@ protected:
             money2(theme::money(p_.cost + p_.cash), {}, L.cost, c.text, c.textMuted, true);
             wxColour gc = p_.gain.cents < 0 ? c.negative : p_.gain.cents > 0 ? c.positive : c.textMuted;
             money2(theme::moneySigned(p_.gain), pctText(ratio(p_.gain, p_.cost)), L.gain, gc, gc, true);
-            dc.SetFont(theme::font(Font::NumericBold));
-            dc.SetTextForeground(c.text);
-            theme::drawTextRight(dc, p_.total.isZero() ? wxString(L"\x2013") : wxString("100.0%"), L.pct, mid);
+            if (L.showPct) {
+                dc.SetFont(theme::font(Font::NumericBold));
+                dc.SetTextForeground(c.text);
+                theme::drawTextRight(dc, p_.total.isZero() ? wxString(L"\x2013") : wxString("100.0%"), L.pct, mid);
+            }
         }
     }
 
@@ -605,6 +686,7 @@ protected:
 
 private:
     tf::Portfolio p_;
+    Need need_;
 };
 
 // ---------------------------------------------------------------- transactions table
@@ -618,6 +700,7 @@ public:
     void Set(std::vector<tf::InvRegisterRow> rows) {
         rows_ = std::move(rows);
         std::reverse(rows_.begin(), rows_.end());  // newest first
+        Measure();
         if (sel_ >= RowCount()) sel_ = RowCount() - 1;
         ClampScroll();
         Refresh();
@@ -635,19 +718,87 @@ protected:
 
     struct Cols {
         int date, action, sec, desc, shares, price, amount, gain, cash;  // date..desc: left; rest: right edges
+        int sharesW;                                                      // desc < 0: no room for descriptions
+        bool showPrice, showGain;                                         // dropped, in that order, when narrow
     };
+    struct Need {
+        int date = 0, chip = 0, sec = 0, shares = 0, price = 0, amount = 0, gain = 0, cash = 0;
+    };
+    wxString ActionLabel(const tf::InvRegisterRow& r) const {
+        if (!r.stored && r.action == tf::InvAction::TransferIn && isEquity && isEquity(r.otherAccountId)) return "Opening cash";
+        return theme::u8(tf::invActionName(r.action));
+    }
+    wxString AmountText(const tf::InvRegisterRow& r) const {
+        if (!r.cashEffect.isZero()) return theme::moneySigned(r.cashEffect);
+        if (!r.amount.isZero()) return theme::money(r.amount) + (r.action == tf::InvAction::Reinvest ? " reinvested" : " basis");
+        return {};
+    }
+    void Measure() {
+        const wxFont& head = theme::font(Font::SmallBold);
+        const wxFont& body = theme::font(Font::Body);
+        const wxFont& num = theme::font(Font::Numeric);
+        Need n;
+        n.date = textW(this, "DATE", head);
+        n.chip = textW(this, "ACTION", head);
+        n.sec = textW(this, "SECURITY", head);
+        n.shares = textW(this, "SHARES", head);
+        n.price = textW(this, "PRICE", head);
+        n.amount = textW(this, "CASH AMOUNT", head);
+        n.gain = textW(this, "REALIZED GAIN", head);
+        n.cash = textW(this, "CASH BALANCE", head);
+        auto more = [](int& m, int w) { m = std::max(m, w); };
+        for (const auto& r : rows_) {
+            more(n.date, textW(this, theme::date(r.date), body));
+            more(n.chip, textW(this, ActionLabel(r), head) + 16);
+            more(n.sec, textW(this, theme::u8(r.symbol), theme::font(Font::BodyBold)));
+            if (r.qty) more(n.shares, textW(this, "+" + qtyText(r.qty < 0 ? -r.qty : r.qty), num));
+            if (r.price) more(n.price, textW(this, priceText(r.price), num));
+            more(n.amount, textW(this, AmountText(r), num));
+            if (r.action == tf::InvAction::Sell) more(n.gain, textW(this, theme::moneySigned(r.gain), num));
+            more(n.cash, textW(this, theme::money(r.cashBalance), num));
+        }
+        need_ = n;
+    }
     Cols Geo() const {
         int w = GetClientSize().x;
         Cols c{};
         c.date = 18;
-        c.action = 112;
-        c.sec = 230;
-        c.desc = 300;
         c.cash = w - 20;
-        c.gain = c.cash - 128;
-        c.amount = c.gain - 112;
-        c.price = c.amount - 120;
-        c.shares = c.price - 100;
+        c.showPrice = c.showGain = true;
+        // columns, right to left: cash balance, realized gain, cash amount, price, shares
+        std::vector<int> base{128, 112, 120, 100, 90};
+        auto needs = [&](int gap) {
+            return std::vector<int>{need_.cash + gap, need_.gain + gap, need_.amount + gap, need_.price + gap, need_.shares + gap};
+        };
+        // the usual left columns; packed to what they hold when narrow
+        int action = 0, sec = 0, desc = 0;
+        auto pack = [&](int gap) {
+            action = std::min(112, c.date + need_.date + gap);
+            sec = std::min(230, action + need_.chip + gap);
+            desc = std::min(300, sec + need_.sec + gap);
+        };
+        auto need = needs(16);
+        pack(16);
+        std::vector<int> wd;
+        if (c.cash - (300 + 140) >= sum(need)) {
+            c.action = 112, c.sec = 230, c.desc = 300;
+            wd = fitWidths(base, need, c.cash - (300 + 140));
+        } else if (c.cash - (desc + 100) >= sum(need)) {
+            c.action = action, c.sec = sec, c.desc = desc;
+            wd = fitWidths(base, need, c.cash - (desc + 100));
+        } else {
+            // no descriptions; then tighter gaps; then without the price, then the realized gain
+            if (c.cash - desc < sum(need)) need = needs(10), pack(10);
+            if (c.cash - desc < sum(need)) c.showPrice = false, need[3] = base[3] = 0;
+            if (c.cash - desc < sum(need)) c.showGain = false, need[1] = base[1] = 0;
+            c.action = action, c.sec = sec, c.desc = -1;
+            wd = fitWidths(base, need, c.cash - desc);
+        }
+        c.gain = c.cash - wd[0];
+        c.amount = c.gain - wd[1];
+        c.price = c.amount - wd[2];
+        c.shares = c.price - wd[3];
+        c.sharesW = wd[4];
         return c;
     }
 
@@ -660,11 +811,11 @@ protected:
         dc.DrawText("DATE", L.date, y);
         dc.DrawText("ACTION", L.action, y);
         dc.DrawText("SECURITY", L.sec, y);
-        dc.DrawText("DESCRIPTION", L.desc, y);
+        if (L.desc >= 0) dc.DrawText("DESCRIPTION", L.desc, y);
         theme::drawTextRight(dc, "SHARES", L.shares, y);
-        theme::drawTextRight(dc, "PRICE", L.price, y);
+        if (L.showPrice) theme::drawTextRight(dc, "PRICE", L.price, y);
         theme::drawTextRight(dc, "CASH AMOUNT", L.amount, y);
-        theme::drawTextRight(dc, "REALIZED GAIN", L.gain, y);
+        if (L.showGain) theme::drawTextRight(dc, "REALIZED GAIN", L.gain, y);
         theme::drawTextRight(dc, "CASH BALANCE", L.cash, y);
     }
 
@@ -694,8 +845,7 @@ protected:
         dc.DrawText(theme::date(r.date), L.date, y);
         // action chip
         wxColour ac = actionColour(r.action);
-        wxString an = theme::u8(tf::invActionName(r.action));
-        if (!r.stored && r.action == tf::InvAction::TransferIn && isEquity && isEquity(r.otherAccountId)) an = "Opening cash";
+        wxString an = ActionLabel(r);
         dc.SetFont(theme::font(Font::SmallBold));
         auto as = dc.GetTextExtent(an);
         wxRect chip(L.action, rr.y + (rr.height - as.y - 6) / 2, as.x + 16, as.y + 6);
@@ -707,13 +857,13 @@ protected:
         dc.DrawText(theme::u8(r.symbol), L.sec, y);
         dc.SetFont(theme::font(Font::Body));
         dc.SetTextForeground(c.textMuted);
-        theme::drawTextEllipsized(dc, theme::u8(r.description), L.desc, y, L.shares - 90 - L.desc);
+        if (L.desc >= 0) theme::drawTextEllipsized(dc, theme::u8(r.description), L.desc, y, L.shares - L.sharesW - L.desc);
         dc.SetFont(theme::font(Font::Numeric));
         if (r.qty) {
             dc.SetTextForeground(c.text);
             theme::drawTextRight(dc, (r.qty > 0 ? wxString("+") : wxString(L"\x2212")) + qtyText(r.qty < 0 ? -r.qty : r.qty), L.shares, y);
         }
-        if (r.price) {
+        if (r.price && L.showPrice) {
             dc.SetTextForeground(c.text);
             theme::drawTextRight(dc, priceText(r.price), L.price, y);
         }
@@ -724,7 +874,7 @@ protected:
             dc.SetTextForeground(c.textMuted);
             theme::drawTextRight(dc, theme::money(r.amount) + (r.action == tf::InvAction::Reinvest ? " reinvested" : " basis"), L.amount, y);
         }
-        if (r.action == tf::InvAction::Sell) {
+        if (r.action == tf::InvAction::Sell && L.showGain) {
             dc.SetTextForeground(r.gain.cents < 0 ? c.negative : r.gain.cents > 0 ? c.positive : c.textMuted);
             theme::drawTextRight(dc, theme::moneySigned(r.gain), L.gain, y);
         }
@@ -743,6 +893,7 @@ protected:
 
 private:
     std::vector<tf::InvRegisterRow> rows_;
+    Need need_;
 };
 
 // ---------------------------------------------------------------- view
@@ -759,7 +910,8 @@ HoldingsView::HoldingsView(wxWindow* parent, AppContext& ctx) : ViewBase(parent,
     holdTitle_ = new wxStaticText(bar, wxID_ANY, "Holdings");
     holdTitle_->SetFont(theme::fontAt(Font::BodyBold, 11));
     holdTitle_->SetForegroundColour(c.text);
-    auto* holdNote = new wxStaticText(bar, wxID_ANY, wxEmptyString);
+    bar_ = bar;
+    auto* holdNote = holdNote_ = new wxStaticText(bar, wxID_ANY, wxEmptyString);
     holdNote->SetFont(theme::font(Font::Small));
     holdNote->SetForegroundColour(c.textMuted);
     holdNote->SetName("holdingsNote");
@@ -787,6 +939,10 @@ HoldingsView::HoldingsView(wxWindow* parent, AppContext& ctx) : ViewBase(parent,
     buy_->SetAccessibleName("Buy (B)");
     more->onClick = [this, more] {
         wxMenu m;
+        // buttons folded away for lack of room come first
+        for (size_t i = 0; i < folds_.size(); ++i)
+            if (!folds_[i].button->IsShown()) m.Append(300 + static_cast<int>(i), folds_[i].menuLabel);
+        if (m.GetMenuItemCount()) m.AppendSeparator();
         const tf::InvAction acts[] = {tf::InvAction::Reinvest, tf::InvAction::Interest, tf::InvAction::Fee,
                                       tf::InvAction::TransferIn, tf::InvAction::TransferOut, tf::InvAction::AddShares,
                                       tf::InvAction::RemoveShares, tf::InvAction::Split};
@@ -800,7 +956,8 @@ HoldingsView::HoldingsView(wxWindow* parent, AppContext& ctx) : ViewBase(parent,
         m.Append(202, "Online &quote settings...");
         m.Append(200, "&Edit security...");
         int id = more->GetPopupMenuSelectionFromUser(m, wxPoint(0, more->GetSize().y + 2));
-        if (id >= 100 && id < 108) StartAction(acts[id - 100]);
+        if (id >= 300 && id < 300 + static_cast<int>(folds_.size())) folds_[id - 300].button->Click();
+        else if (id >= 100 && id < 108) StartAction(acts[id - 100]);
         else if (id == 200) EditSelectedSecurity();
         else if (id == 201) ShowPriceHistory();
         else if (id == 202) ShowQuoteSettings();
@@ -820,6 +977,14 @@ HoldingsView::HoldingsView(wxWindow* parent, AppContext& ctx) : ViewBase(parent,
     bs->Add(buy_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, kMargin);
     bar->SetSizer(bs);
     bar->SetMinSize(wxSize(-1, 48));
+    folds_ = {{exportBtn, "E&xport...	Ctrl+E"},
+              {prices, "Enter &prices by hand...	P"},
+              {online_, "Update prices o&nline	U"},
+              {div, "&Dividend...	D"}};
+    bar->Bind(wxEVT_SIZE, [this](wxSizeEvent& e) {
+        e.Skip();
+        FitToolbar();
+    });
     s->Add(bar, 0, wxEXPAND);
 
     holdings_ = new HoldingsTable(this);
@@ -1083,10 +1248,30 @@ void HoldingsView::UpdateNote() {
         auto* st = static_cast<wxStaticText*>(hn);
         if (st->GetLabel() != note) {
             st->SetLabel(note);
-            st->GetParent()->Layout();
+            FitToolbar();
         }
     }
     if (online_) online_->SetEnabledLook(running.empty());
+}
+
+void HoldingsView::FitToolbar() {
+    if (!bar_ || folds_.empty()) return;
+    int avail = bar_->GetClientSize().x;
+    if (avail <= 0) return;
+    auto* bs = bar_->GetSizer();
+    bool changed = false;
+    auto show = [&](wxWindow* w, bool on) {
+        if (w->IsShown() != on) { w->Show(on); changed = true; }
+    };
+    for (auto& f : folds_) show(f.button, true);
+    show(holdNote_, true);
+    // fold the export and hand-entered prices first, then the note, then the rest
+    wxWindow* order[] = {folds_[0].button, folds_[1].button, holdNote_, folds_[2].button, folds_[3].button};
+    for (wxWindow* w : order) {
+        if (bs->GetMinSize().x <= avail) break;
+        show(w, false);
+    }
+    if (changed) bar_->Layout();
 }
 
 void HoldingsView::Layout_() {
