@@ -149,6 +149,7 @@ add_executable(ledger_tests
   tests/test_invest.cpp
   tests/test_find.cpp
   tests/test_csv.cpp
+  tests/test_csv_brokerage.cpp
   tests/test_schedule.cpp
   tests/test_reports.cpp
   tests/test_export.cpp
