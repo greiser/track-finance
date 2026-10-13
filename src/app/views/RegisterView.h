@@ -88,6 +88,11 @@ public:
     void EndInline(tf::Id select);
     // "+ New transaction": the split editor (AutoSplit / Journal) or the entry row (Basic).
     void NewTransaction();
+    // Transfer (toolbar, Edit > Transfer Between Accounts, Ctrl+Shift+M): the transfer form with this
+    // account preselected; Pay card / Make payment (a card's or loan's header): pay into it. The new
+    // transfer is selected here when it touches this account.
+    void Transfer();
+    void PayAccount();
     // Attachments of a transaction: the viewer, or the file chooser when it has none.
     void OpenAttachments(tf::Id txnId);
     // Edit > Attach File (0, Ctrl+Shift+A) / Paste as Attachment (1, Ctrl+Shift+V): the entry row's
@@ -107,6 +112,8 @@ public:
 
 private:
     void OnSizeChanged();
+    void FitToolbar();
+    void SelectAfterTransfer(tf::Id txnId);
     void UpdateSummary(const std::vector<tf::RegisterRow>& rowsAsc);
     void Refilter();
     bool IsClosed() const;        // the shown account is closed (hidden): history is read-only
@@ -126,6 +133,9 @@ private:
     FlatButton* printChecks_ = nullptr;
     FlatButton* exportBtn_ = nullptr;
     FlatButton* attachBtn_ = nullptr;
+    FlatButton* transferBtn_ = nullptr;
+    FlatButton* payBtn_ = nullptr;      // on the summary band, next to a card's or loan's balance
+    wxPanel* bar_ = nullptr;
     RegisterSearchBox* search_;
     RegisterColumnHeader* colHeader_;
     RegisterEntryRow* entry_;

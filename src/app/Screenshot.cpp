@@ -34,6 +34,7 @@
 #include "Reports.h"
 #include "ScheduleDialogs.h"
 #include "Theme.h"
+#include "TransferDialogs.h"
 #include "ViewBase.h"
 #include "views/LotsView.h"
 #include "views/ReportView.h"
@@ -112,6 +113,13 @@ bool resolve(const std::string& view, const std::string& stateOverride, AppConte
     else if (view == "import_cancel" || view == "import_brokerage") { r.view = ViewId::Import; r.state = view; }
     // data/brokerage_sep.csv into the fixture's Brokerage: the brokerage column mapping, its review
     else if (view == "import_brokerage_csv" || view == "import_brokerage_csv_review") { r.view = ViewId::Import; r.state = view; }
+    else if (view == "transfer" || view == "pay_card") {
+        // transfer: the Transfer form from the Checking register (500.00 to the card);
+        // pay_card: the credit card header's Pay card (the balance owed, from Checking)
+        r.view = ViewId::Register;
+        r.state = "top";
+        if (auto* a = ctx.ledger->findAccount(view == "transfer" ? "Assets:Checking" : "Liabilities:Credit Card")) r.accountId = a->id;
+    }
     else if (view == "credit_header") {
         // the fixture's credit card register: limit, available, utilization, APR in the header
         r.view = ViewId::Register;
@@ -540,6 +548,11 @@ void run(MainFrame* frame, AppContext& ctx, const std::string& view, const std::
     }
     if (view == "register_attach") {
         t->StartOnce(900);  // the hover preview opens after layout
+        return;
+    }
+    if (view == "transfer" || view == "pay_card") {
+        t->pre = [frame, &ctx, view] { return xferui::ShowForShot(frame, ctx, view); };
+        t->StartOnce(450);
         return;
     }
     if (view == "check_print") {

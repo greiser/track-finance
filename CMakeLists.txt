@@ -72,6 +72,7 @@ add_library(ledger_core STATIC
   src/core/Quotes.cpp
   src/core/Journal.cpp
   src/core/InvImport.cpp
+  src/core/Transfer.cpp
 )
 target_include_directories(ledger_core PUBLIC src/core)
 target_link_libraries(ledger_core PUBLIC unofficial::sqlite3::sqlite3)
@@ -123,6 +124,7 @@ set(TF_APP_SOURCES
   src/app/views/SplitEditor.cpp
   src/app/Http.cpp
   src/app/QuoteDialogs.cpp
+  src/app/TransferDialogs.cpp
 )
 add_executable(track-finance WIN32 ${TF_APP_SOURCES} src/app/app.rc src/app/track-finance.manifest)
 target_include_directories(track-finance PRIVATE src/app)
@@ -163,6 +165,7 @@ add_executable(ledger_tests
   tests/test_inv_import.cpp
   tests/test_import_security.cpp
   tests/test_import_limits.cpp
+  tests/test_transfer.cpp
 )
 target_link_libraries(ledger_tests PRIVATE ledger_core Catch2::Catch2WithMain)
 target_compile_definitions(ledger_tests PRIVATE TF_DATA_DIR="${CMAKE_SOURCE_DIR}/data" TF_TEST_DATA_DIR="${CMAKE_SOURCE_DIR}/tests/data")

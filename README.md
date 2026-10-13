@@ -73,6 +73,9 @@ src/core/            ledger_core: UI-independent static library (no wx)
                      unreachable provider is skipped for the rest of a run), merging (manual prices kept, one row per
                      security and date), last result per security
   Json.h             minimal JSON reader for provider responses (numbers kept as text)
+  Transfer.h         transfers between your own accounts (pay a card from checking, move savings, a loan payment):
+                     the accounts offered, checks, the one balanced transaction, the amount owed, where a card is
+                     usually paid from, form defaults and the summary sentence
   Journal.h          general journal (period, accounts with their sub-accounts, words; debits first; totals with
                      debits = credits) and split editing checks (an account per line, two lines, no holdings,
                      balanced) with balance-to-an-account
@@ -266,6 +269,8 @@ track-finance.exe --update-prices --db <file>
 | `account_edit`      | Edit account dialog for Savings mid-rename to "High-Yield Savings" |  |
 | `account_edit_credit` | Edit account dialog for the fixture's Credit Card: number masked as ••3391 (eye to reveal), APR 24.99% focused, credit limit 8,000.00 with what is owed and available |  |
 | `credit_header`     | Credit Card register: header with the masked number, available credit 6,920.84 (owes 1,079.16 of 8,000.00), utilization 13% with its bar, APR 24.99% and the estimated interest 22.47 a month |  |
+| `transfer`          | Checking register behind the Transfer form: From Checking (balance 14,671.28), To Credit Card (owes 1,079.16), 500.00 on 09/30/2026, payee "Credit card payment", the summary sentence and the "Balance owed 1,079.16" quick amount |  |
+| `pay_card`          | Credit Card register behind its header's **Pay card**: Pay Credit Card, the amount owed 1,079.16, from Checking (its last payment came from there) |  |
 | `import_cancel`     | review of `data/visa_sep.ofx` (card statement) found by the card's number (••3391): amounts as what is owed, Cancel (and Esc) in the header |  |
 | `import_brokerage`  | review of `data/brokerage_sep.ofx` against the fixture's Brokerage: transfer in, buys, shares in, dividend, sale, reinvestment, interest (9 new), the 09/29 VTI dividend already in the account, AAPL a new security |  |
 | `import_brokerage_csv` | `data/brokerage_sep.csv` (a Fidelity-style export of the same month: blank lines before, disclaimers after, newest first) on the brokerage mapping into the fixture's Brokerage: Run Date / Action / Symbol / Description / Quantity / Price / Commission / Fees / Amount mapped, Type and the settlement date ignored, each action read ("YOU BOUGHT ... -> Buy"), the reinvestment paired with its dividend, 4 buys, 1 sale, income 64.55, net cash +4,819.70 | `import_brokerage_csv_review` |
@@ -493,6 +498,27 @@ listed (dimmed, CLOSED) on the Accounts screen, where they can be reopened. A cl
 read-only (no entry row, no new or edited transactions) until it is reopened. The balance-transfer picker only
 preselects an account of the same type; otherwise the user must choose. F2 opens Edit with the whole name selected,
 so typing replaces it. Ctrl+Z / Ctrl+Y report what they undid or redid in the status bar.
+
+## Transfers between accounts: model and interaction count
+
+A transfer (paying a credit card from checking, moving money to savings, a loan payment) is **one** balanced
+transaction with two splits: it shows in both registers, moves both balances and touches no category, so the budget
+never counts it as spending (moving money to an off-budget account takes it out of the budget's cash instead). Entry
+points: the register toolbar's **Transfer** button, Edit > **Transfer Between Accounts...** (Ctrl+Shift+M, from any
+screen), a card's or loan's register header (**Pay card** / **Make payment**), and the entry row itself: typing an
+account in Category picks "Transfer : Savings" (the field's placeholder says "Category or Transfer : account" where it
+fits). The form preselects the register's account as From, or as To in a card or loan register (you pay into it); Pay
+card fills the amount owed and the account the card was last paid from (else the first bank account), with a
+"Balance owed" quick amount. A sentence says what will happen ("Moves 500.00 from Checking to Credit Card on 10/13/2026:
+Checking goes down and the amount owed on Credit Card goes down. Not spending: no budget category changes."); errors
+show under their field. Investment accounts are not offered: cash moves in and out of a brokerage account through its
+Transfer in / Transfer out actions. Ctrl+Z removes the transfer from both registers in one step; Cancel or Esc writes
+nothing.
+
+| Sub-task | Ours |
+|---|---|
+| From the Checking register, pay 500.00 to the credit card | Transfer (or Ctrl+Shift+M), choose Credit Card in To (focused), Tab, 500, Enter |
+| From the card's register, pay its whole balance | Pay card, Enter: **1 click + 1 key** |
 
 ## Category management: interaction count
 
@@ -975,6 +1001,10 @@ stored as Yahoo's `regularMarketPrice` for 10/09, 8 daily closes back-filled for
   earlier purchase changes, split / reinvest / interest / fee / transfers / add and remove shares, the negative-cash
   warning, price history, undo/redo through snapshot commands, the investment register, migration of a pre-investment
   book, and the fixture brokerage (other balances unchanged); every test checks that the books balance.
+* Transfers: one balanced transaction (checking -500.00, the card's amount owed -500.00, no budget activity, one undo
+  removes it from both), checks in plain words (no investment accounts, no closed ones), the accounts offered, the
+  amount owed (zero for a credit balance), where a card is paid from (its last payment's bank account, a later charge
+  ignored, a closed source skipped), form defaults per register, and the summary sentence.
 
 ## Conventions for builders
 
