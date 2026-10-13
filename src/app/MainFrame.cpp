@@ -16,6 +16,7 @@
 #include "CategoryDialogs.h"
 #include "InvestDialogs.h"
 #include "QuoteDialogs.h"
+#include "TransferDialogs.h"
 #include "Invest.h"
 #include "NavSidebar.h"
 #include "Theme.h"
@@ -103,6 +104,7 @@ enum MenuIds {
     ID_ATTACH,
     ID_ATTACH_PASTE,
     ID_ATTACH_LINK,
+    ID_TRANSFER,
     ID_ATTACH_LIST,
     ID_REG_BASIC,
     ID_REG_AUTOSPLIT,
@@ -246,6 +248,8 @@ void MainFrame::BuildMenu() {
     edit->Append(wxID_REDO, "&Redo\tCtrl+Y");
     edit->AppendSeparator();
     edit->Append(ID_FIND, "&Find in All Accounts...\tCtrl+Shift+F");
+    edit->AppendSeparator();
+    edit->Append(ID_TRANSFER, "&Transfer Between Accounts...\tCtrl+Shift+M");
     edit->AppendSeparator();
     edit->Append(ID_ATTACH, "&Attach File to Transaction...\tCtrl+Shift+A");
     edit->Append(ID_ATTACH_PASTE, "&Paste as Attachment\tCtrl+Shift+V");
@@ -608,6 +612,12 @@ void MainFrame::BuildMenu() {
     }, ID_SCHED_SHOW_IN_REG);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(ctx_.ledger->meta("register_show_scheduled", "1") != "0"); }, ID_SCHED_SHOW_IN_REG);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { NavigateTo(NavRequest{ViewId::Categories}); }, ID_CAT_LIST);
+    // Transfer: in a register, from (or, for a card or loan, to) its account and selected there
+    // afterwards; elsewhere the selected account (if it can take a transfer), else the first bank
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) {
+        if (current_ == ViewId::Register) { static_cast<RegisterView*>(View(ViewId::Register))->Transfer(); return; }
+        xferui::Transfer(this, ctx_, SelectedAccount());
+    }, ID_TRANSFER);
     // Attachments: the selected transaction of the current view (register, find results, the list)
     auto attachTarget = [this]() -> tf::Id {
         auto* v = CurrentView();

@@ -19,6 +19,8 @@
 #include "Attach.h"
 #include "Attachments.h"
 #include "ScheduleDialogs.h"
+#include "Transfer.h"
+#include "TransferDialogs.h"
 #include "Widgets.h"
 #include "Journal.h"
 #include "views/RegisterEntry.h"
@@ -121,6 +123,7 @@ public:
     explicit RegisterSummary(wxWindow* parent) : wxWindow(parent, wxID_ANY, wxDefaultPosition, wxSize(-1, kSummaryH)) {
         SetBackgroundStyle(wxBG_STYLE_PAINT);
         SetMinSize(wxSize(-1, kSummaryH));
+        SetBackgroundColour(colors().appBg);  // child buttons paint on it
         Bind(wxEVT_PAINT, &RegisterSummary::OnPaint, this);
         Bind(wxEVT_SIZE, [this](wxSizeEvent& e) { Refresh(); e.Skip(); });
     }
@@ -128,6 +131,7 @@ public:
         d_ = std::move(d);
         Refresh();
     }
+    FlatButton* pay = nullptr;  // a child: placed next to the balance when shown
 
 private:
     void OnPaint(wxPaintEvent&) {
@@ -151,7 +155,16 @@ private:
         dc.SetTextForeground(d_.balance.cents < 0 ? c.negative : c.text);
         wxString bal = theme::money(d_.balance, true);
         dc.DrawText(bal, x0 - 1, 48);
-        int heroRight = x0 + std::max(dc.GetTextExtent(bal).x, tsz.x + ksz.x + 10);
+        auto bsz = dc.GetTextExtent(bal);
+        int heroW = bsz.x;
+        if (pay && pay->IsShown()) {
+            // Pay card / Make payment sits right of the balance it pays, centred on it
+            auto psz = pay->GetBestSize();
+            wxPoint at(x0 + bsz.x + 16, 48 + (bsz.y - psz.y) / 2);
+            if (pay->GetPosition() != at || pay->GetSize() != psz) pay->SetSize(wxRect(at, psz));
+            heroW = bsz.x + 16 + psz.x;
+        }
+        int heroRight = x0 + std::max(heroW, tsz.x + ksz.x + 10);
 
         // Stat columns.
         struct Stat {
@@ -1604,8 +1617,11 @@ RegisterView::RegisterView(wxWindow* parent, AppContext& ctx) : ViewBase(parent,
     auto* s = new wxBoxSizer(wxVERTICAL);
     summary_ = new RegisterSummary(this);
     s->Add(summary_, 0, wxEXPAND);
+    payBtn_ = summary_->pay = new FlatButton(summary_, "Pay card", ButtonStyle::Secondary);
+    payBtn_->onClick = [this] { PayAccount(); };
+    payBtn_->Hide();
 
-    auto* bar = new wxPanel(this, wxID_ANY, wxDefaultPosition, wxSize(-1, kToolbarH));
+    auto* bar = bar_ = new wxPanel(this, wxID_ANY, wxDefaultPosition, wxSize(-1, kToolbarH));
     bar->SetBackgroundColour(colors().appBg);
     auto* bs = new wxBoxSizer(wxHORIZONTAL);
     status_ = new SegmentedControl(bar, {"All", "Uncleared", "Cleared", "Reconciled"});
@@ -1643,6 +1659,12 @@ RegisterView::RegisterView(wxWindow* parent, AppContext& ctx) : ViewBase(parent,
     rec->onClick = [this] { ctx_.navigate(NavRequest{ViewId::Reconcile, account_}); };
     auto* add = add_ = new FlatButton(bar, "+ New transaction", ButtonStyle::Primary);
     add->onClick = [this] { NewTransaction(); };
+    // One entry that shows in both registers (paying a card from checking, moving savings). The
+    // entry row does the same when its Category names an account ("Transfer : Savings").
+    transferBtn_ = new FlatButton(bar, "Transfer", ButtonStyle::Secondary);
+    transferBtn_->SetAccessibleName("Transfer money to or from another account (Ctrl+Shift+M)");
+    transferBtn_->SetToolTip("Move money between your accounts in one entry, e.g. pay a credit card from checking (Ctrl+Shift+M)");
+    transferBtn_->onClick = [this] { Transfer(); };
     bs->Add(status_, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, kMargin);
     bs->Add(search_, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, 12);
     bs->Add(modeToggle_, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, 10);
@@ -1652,8 +1674,11 @@ RegisterView::RegisterView(wxWindow* parent, AppContext& ctx) : ViewBase(parent,
     bs->Add(exportBtn_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4);
     bs->Add(schedBtn_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4);
     bs->Add(rec, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
+    bs->Add(transferBtn_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
     bs->Add(add, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, kMargin);
     bar->SetSizer(bs);
+    // FitToolbar() fits the buttons to the window; never let them widen the view past it
+    bar->SetMinSize(wxSize(200, kToolbarH));
     s->Add(bar, 0, wxEXPAND);
 
     colHeader_ = new RegisterColumnHeader(this, this);
@@ -1747,6 +1772,80 @@ void RegisterView::NewTransaction() {
     entry_->FocusPayee();
 }
 
+void RegisterView::Transfer() {
+    if (RefuseIfClosed()) return;
+    SelectAfterTransfer(xferui::Transfer(this, ctx_, account_));
+}
+
+void RegisterView::PayAccount() {
+    if (RefuseIfClosed()) return;
+    SelectAfterTransfer(xferui::Pay(this, ctx_, account_));
+}
+
+void RegisterView::SelectAfterTransfer(tf::Id txnId) {
+    if (txnId == tf::kNoId) return;
+    if (grid_->InlineTxn() != tf::kNoId) EndInline(grid_->InlineTxn());
+    auto t = ctx_.ledger->transaction(txnId);
+    if (t && !t->amountFor(account_).isZero()) {
+        grid_->SelectTxn(txnId);
+        grid_->SetFocus();
+    }
+}
+
+// Fits the toolbar to the window. The search box gives up a little width first, then the buttons
+// with a menu equivalent give way, from the least used: Attach (Edit > Attach File, Ctrl+Shift+A),
+// Export (Ctrl+E), Show scheduled (View menu), then "+ New transaction" shortens to "+ New", the
+// view-mode toggle goes (View menu, Ctrl+Shift+1/2/3) and last Reconcile (Ctrl+R). Search, the
+// status filter, Transfer and New stay.
+void RegisterView::FitToolbar() {
+    if (!bar_) return;
+    const int avail = bar_->GetClientSize().x;
+    if (avail <= 0) return;
+    auto bw = [](wxWindow* w) { return w->GetBestSize().x; };
+    bool closed = IsClosed();
+    if (add_->LabelText() != "+ New transaction") add_->SetLabelText("+ New transaction");
+    constexpr int kSearchW = 172, kSearchNarrowW = 150;
+    // always there: margins, status filter, search, (Transfer, New)
+    int need = kMargin + bw(status_) + 12 + kSearchW + kMargin + 4;
+    if (!closed) need += bw(transferBtn_) + 8 + bw(add_);
+    if (printChecks_->IsShown()) need += bw(printChecks_) + 4;
+    struct Opt {
+        wxWindow* w;
+        int extra;
+        bool show = true;
+    };
+    // in the order they give way
+    Opt opts[] = {{attachBtn_, 4}, {exportBtn_, 4}, {schedBtn_, 4}, {nullptr, 0}, {modeToggle_, 10}, {rec_, 8}};
+    int total = need;
+    for (auto& o : opts)
+        if (o.w && (o.w != rec_ || !closed)) total += bw(o.w) + o.extra;
+    // first the search box gives up a little width
+    int searchW = total > avail ? kSearchNarrowW : kSearchW;
+    total -= kSearchW - searchW;
+    if (search_->GetMinSize().x != searchW) {
+        search_->SetMinSize(wxSize(searchW, 34));
+        search_->SetSize(wxSize(searchW, 34));
+    }
+    for (auto& o : opts) {
+        if (total <= avail) break;
+        if (!o.w) {
+            // shorten the primary button
+            if (closed) continue;
+            int before = bw(add_);
+            add_->SetLabelText("+ New");
+            total -= before - bw(add_);
+            continue;
+        }
+        if (o.w == rec_ && closed) continue;
+        o.show = false;
+        total -= bw(o.w) + o.extra;
+    }
+    for (auto& o : opts)
+        if (o.w) o.w->Show(o.show && (o.w != rec_ || !closed));
+    add_->SetAccessibleName(add_->LabelText() == "+ New" ? "New transaction" : "");
+    bar_->Layout();
+}
+
 void RegisterView::EditInline(tf::Id txnId) {
     if (RefuseIfClosed()) return;
     if (!gridEditor_->Load(txnId)) return;
@@ -1768,6 +1867,7 @@ void RegisterView::EndInline(tf::Id select) {
 }
 
 void RegisterView::OnSizeChanged() {
+    FitToolbar();
     cols_.layout(GetClientSize().x);
     summary_->Refresh();
     colHeader_->Refresh();
@@ -1916,8 +2016,24 @@ void RegisterView::Reload() {
     if (add_->IsShown() == closed) {
         add_->Show(!closed);
         rec_->Show(!closed);
+        transferBtn_->Show(!closed);
         add_->GetParent()->Layout();
     }
+    {
+        // a card or loan pays from its header: Pay card / Make payment
+        auto* a = ctx_.ledger->account(account_);
+        bool pay = a && !closed && tf::isPayable(*a) && tf::isTransferAccount(*ctx_.ledger, *a);
+        if (pay) {
+            wxString label = xferui::PayLabel(*a);
+            payBtn_->SetLabelText(label);
+            payBtn_->SetAccessibleName(label + " " + theme::u8(a->name) + ": transfer the amount owed from a bank account");
+            payBtn_->SetToolTip(wxString::Format("Pay %s from a bank account in one entry (amount owed %s)", theme::u8(a->name),
+                                                 theme::money(tf::amountOwed(*ctx_.ledger, account_))));
+        }
+        payBtn_->Show(pay);
+        summary_->Refresh();
+    }
+    FitToolbar();
     ShowEntryForMode();
     Layout();
     colHeader_->Refresh();

@@ -128,6 +128,7 @@ private:
     std::optional<tf::BudgetMonth> budget_;
     int budgetKey_ = 0;
     bool suppress_ = false;             // ignore text events while filling programmatically
+    wxString catHint_ = "Category";     // the Category placeholder that fits (Place)
 
     // assist strip, drawn in OnPaint
     struct Run {

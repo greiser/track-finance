@@ -792,7 +792,7 @@ private:
         if (k == WXK_INSERT || k == WXK_NUMPAD_INSERT) { NewCategory(e.ShiftDown()); return; }
         if (!n) { e.Skip(); return; }
         int page = std::max(1, ViewH() / kRowH - 1);
-        if (e.ControlDown() && (k == 'H' || k == 'M')) {
+        if (e.ControlDown() && !e.ShiftDown() && (k == 'H' || k == 'M')) {  // Ctrl+Shift+M is Transfer
             if (row && !row->root()) {
                 if (k == 'H') catui::ToggleHidden(this, ctx_, row->id);
                 else Reselect(catui::MergeCategory(this, ctx_, row->id));

@@ -1658,7 +1658,7 @@ ImportView::ImportView(wxWindow* parent, AppContext& ctx) : ViewBase(parent, ctx
             ReviewCsv();
             return;
         }
-        if (e.ControlDown() && !e.AltDown() && e.GetKeyCode() == 'M' && csv_ && (stage_ == Stage::PreviewOfx || stage_ == Stage::PreviewInv)) {
+        if (e.ControlDown() && !e.AltDown() && !e.ShiftDown() && e.GetKeyCode() == 'M' && csv_ && (stage_ == Stage::PreviewOfx || stage_ == Stage::PreviewInv)) {
             EditMapping();
             return;
         }

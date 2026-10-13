@@ -124,6 +124,7 @@ set(TF_APP_SOURCES
   src/app/views/SplitEditor.cpp
   src/app/Http.cpp
   src/app/QuoteDialogs.cpp
+  src/app/TransferDialogs.cpp
 )
 add_executable(track-finance WIN32 ${TF_APP_SOURCES} src/app/app.rc src/app/track-finance.manifest)
 target_include_directories(track-finance PRIVATE src/app)

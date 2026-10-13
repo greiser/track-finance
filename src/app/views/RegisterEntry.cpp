@@ -646,7 +646,8 @@ RegisterEntryRow::RegisterEntryRow(wxWindow* parent, RegisterView* view, AppCont
     f_[FDate] = MakeField("mm/dd/yyyy");
     f_[FNum] = MakeField("Num");
     f_[FPayee] = MakeField("Payee");
-    f_[FCat] = MakeField("Category");
+    f_[FCat] = MakeField(catHint_);
+    f_[FCat]->SetName("Category, or Transfer : an account to move money there");
     f_[FMemo] = MakeField("Memo");
     f_[FOut] = MakeField("", wxTE_RIGHT);
     f_[FIn] = MakeField("", wxTE_RIGHT);
@@ -665,8 +666,10 @@ RegisterEntryRow::RegisterEntryRow(wxWindow* parent, RegisterView* view, AppCont
         t->Bind(wxEVT_CHAR_HOOK, [this, i](wxKeyEvent& e) { OnFieldKey(i, e); });
         t->Bind(wxEVT_SET_FOCUS, [this, i](wxFocusEvent& e) {
             focus_ = i;
-            if (i == FCat) ShowCategorySuggestions();
-            else if (i == FPayee && !f_[FPayee]->GetValue().empty() && editing_ == tf::kNoId) ShowPayeeSuggestions();
+            if (i == FCat) {
+                UpdateAssist();  // says how to transfer while the field is empty
+                ShowCategorySuggestions();
+            } else if (i == FPayee && !f_[FPayee]->GetValue().empty() && editing_ == tf::kNoId) ShowPayeeSuggestions();
             else HidePopup();
             Refresh();
             e.Skip();
@@ -675,6 +678,7 @@ RegisterEntryRow::RegisterEntryRow(wxWindow* parent, RegisterView* view, AppCont
             if (focus_ == i) focus_ = -1;
             CallAfter([this] {
                 if (focus_ != FPayee && focus_ != FCat) HidePopup();
+                UpdateAssist();
                 Refresh();
             });
             e.Skip();
@@ -1292,7 +1296,7 @@ void RegisterEntryRow::UpdateGhosts() {
         bool emptyAmounts = f_[FOut]->GetValue().empty() && f_[FIn]->GetValue().empty();
         if (emptyAmounts && !p.lastAmount.isZero()) (p.lastAmount.cents < 0 ? gOut : gIn) = theme::money(p.lastAmount.abs());
     }
-    setGhost(FCat, gCat, "Category");
+    setGhost(FCat, gCat, catHint_);
     setGhost(FMemo, ghostPayee_ >= 0 ? RepeatMemo(payees_[ghostPayee_]) : wxString(), "Memo");
     setGhost(FOut, gOut, "");
     setGhost(FIn, gIn, "");
@@ -1318,6 +1322,14 @@ void RegisterEntryRow::UpdateAssist() {
         if (!f_[FCat]->GetValue().Trim().empty()) {
             add(f_[FCat]->GetValue().Trim(), Font::BodyBold, c.text);
             add("  is a new category; it will be created when you save", Font::Body, c.textMuted);
+        } else if (focus_ == FCat) {
+            // the one-entry transfer: an account in Category posts to both registers
+            wxString example = "Transfer : Savings";
+            for (auto& label : view_->CategoryChoices())
+                if (label.StartsWith("Transfer : ")) { example = label; break; }
+            add("Type a category, or an account to move money there: ", Font::Body, c.textMuted);
+            add(example, Font::BodyBold, c.text);
+            add(" (one entry in both registers; or use Transfer above)", Font::Body, c.textMuted);
         } else {
             add("Type a payee: ", Font::Body, c.textMuted);
             add("Tab", Font::BodyBold, c.text);
@@ -1415,6 +1427,17 @@ void RegisterEntryRow::Place() {
         // the date box reaches closer to its edges, so the date clears the calendar button
         int leftInset = i == FDate ? 4 : 7, rightInset = i == FDate ? 1 : 7;
         f_[i]->SetSize(r.x + leftInset, r.y + (r.height - h) / 2, std::max(10, r.width - leftInset - rightInset), h);
+    }
+    {
+        // the Category hint names the transfer when the field is wide enough
+        int w = f_[FCat]->GetClientSize().x - 6;
+        wxString fit = "Category";
+        for (const wxString& h : {wxString("Category or Transfer : account"), wxString("Category or account")})
+            if (f_[FCat]->GetTextExtent(h).x <= w) { fit = h; break; }
+        if (fit != catHint_) {
+            catHint_ = fit;
+            UpdateGhosts();
+        }
     }
     int by = kStripTop + (kStripH - 28) / 2;
     auto sb = save_->GetBestSize();
