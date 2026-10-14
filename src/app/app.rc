@@ -1,3 +1,6 @@
 // Standard wx resources (icons, cursors). The manifest comes from track-finance.manifest.
+// The app icon sorts first by name, so Explorer and the taskbar use it for the exe.
+appicon ICON "track-finance.ico"
+
 #define wxUSE_NO_MANIFEST 1
 #include "wx/msw/wx.rc"

@@ -5,6 +5,7 @@
 #include <wx/filedlg.h>
 #include <wx/filename.h>
 #include <wx/filefn.h>
+#include <wx/iconbndl.h>
 #include <wx/log.h>
 #include <wx/menu.h>
 #include <wx/msgdlg.h>
@@ -118,6 +119,7 @@ enum MenuIds {
 
 MainFrame::MainFrame(AppContext& ctx, const wxSize& clientSize)
     : wxFrame(nullptr, wxID_ANY, "Track Finance"), ctx_(ctx) {
+    SetIcons(wxIconBundle("appicon", nullptr));  // every size in app.rc's icon, for title bar and Alt+Tab
     SetBackgroundColour(theme::colors().appBg);
     BuildMenu();
     auto* sb = CreateStatusBar(2);
