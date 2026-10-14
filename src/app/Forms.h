@@ -20,6 +20,7 @@
 class FormPanel : public wxPanel {
 public:
     explicit FormPanel(wxWindow* parent);
+    ~FormPanel() override;
     static constexpr int kFieldPad = 8;  // sizer border around a boxed text control
     // Borderless text control; add it to a sizer with wxALL kFieldPad so its box has room.
     wxTextCtrl* AddText(const wxString& value = {}, long style = 0, const wxString& hint = {});
@@ -41,6 +42,7 @@ private:
         wxColour fill, stroke;
     };
     void OnPaint(wxPaintEvent&);
+    void Track(const Box& b);
     std::vector<Box> boxes_;
 };
 

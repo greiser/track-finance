@@ -45,6 +45,19 @@ FormPanel::FormPanel(wxWindow* parent) : wxPanel(parent, wxID_ANY, wxDefaultPosi
     Bind(wxEVT_PAINT, &FormPanel::OnPaint, this);
 }
 
+// Children go while boxes_ still exists: each one's destroy handler below edits it.
+FormPanel::~FormPanel() { DestroyChildren(); }
+
+// A field removed while the form stays open (a split line) leaves no dangling box behind.
+void FormPanel::Track(const Box& b) {
+    boxes_.push_back(b);
+    wxWindow* w = b.w;
+    w->Bind(wxEVT_DESTROY, [this, w](wxWindowDestroyEvent& e) {
+        if (e.GetWindow() == w) std::erase_if(boxes_, [w](const Box& x) { return x.w == w; });
+        e.Skip();
+    });
+}
+
 wxTextCtrl* FormPanel::AddText(const wxString& value, long style, const wxString& hint) {
     auto* t = new wxTextCtrl(this, wxID_ANY, value, wxDefaultPosition, wxDefaultSize, wxBORDER_NONE | style);
     t->SetBackgroundColour(colors().surface);
@@ -53,7 +66,7 @@ wxTextCtrl* FormPanel::AddText(const wxString& value, long style, const wxString
     if (!hint.empty()) t->SetHint(hint);
     t->Bind(wxEVT_SET_FOCUS, [this](wxFocusEvent& e) { Refresh(); e.Skip(); });
     t->Bind(wxEVT_KILL_FOCUS, [this](wxFocusEvent& e) { Refresh(); e.Skip(); });
-    boxes_.push_back({t});
+    Track({t});
     return t;
 }
 
@@ -76,7 +89,7 @@ void FormPanel::AddCallout(wxWindow* w, const wxColour& fill, const wxColour& st
     b.callout = true;
     b.fill = fill;
     b.stroke = stroke;
-    boxes_.push_back(b);
+    Track(b);
     w->SetBackgroundColour(fill);
 }
 

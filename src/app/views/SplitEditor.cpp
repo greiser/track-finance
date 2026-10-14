@@ -158,7 +158,8 @@ SplitEditor::SplitEditor(wxWindow* parent, RegisterView* view, AppContext& ctx, 
             int f = 0;
             int i = LineOf(FindFocus(), &f);
             if (i >= 0) {
-                RemoveLine(i);
+                // after the key returns: the focused field receiving it is among the windows destroyed
+                CallAfter([this, i] { RemoveLine(i); });
                 return;
             }
         }

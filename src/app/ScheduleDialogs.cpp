@@ -637,22 +637,25 @@ private:
         ln.amt->Bind(wxEVT_TEXT, [this](wxCommandEvent& e) { if (!loading_) Recompute(); e.Skip(); });
         ln.cat->Bind(wxEVT_TEXT, [this](wxCommandEvent& e) { if (!loading_) Recompute(); e.Skip(); });
         wxTextCtrl* key = ln.amt;
-        ln.del->onClick = [this, key] {
-            for (size_t i = 0; i < lines_.size(); ++i)
-                if (lines_[i].amt == key) {
-                    auto ln2 = lines_[i];
-                    lines_.erase(lines_.begin() + static_cast<long>(i));
-                    linesBox_->Detach(ln2.row);
-                    ln2.row->Clear(true);
-                    delete ln2.row;
-                    break;
-                }
-            SyncVisibility();
-            Refit();
-            Recompute();
-        };
+        // after the click returns: the line's own remove button is among the windows deleted
+        ln.del->onClick = [this, key] { CallAfter([this, key] { RemoveLine(key); }); };
         lines_.push_back(ln);
         SyncVisibility();
+    }
+
+    void RemoveLine(wxTextCtrl* key) {
+        for (size_t i = 0; i < lines_.size(); ++i)
+            if (lines_[i].amt == key) {
+                auto ln2 = lines_[i];
+                lines_.erase(lines_.begin() + static_cast<long>(i));
+                linesBox_->Detach(ln2.row);
+                ln2.row->Clear(true);
+                delete ln2.row;
+                break;
+            }
+        SyncVisibility();
+        Refit();
+        Recompute();
     }
 
     void StartSplit() {

@@ -668,10 +668,13 @@ public:
         }
         auto* reset = new FlatButton(F, "Reset options", ButtonStyle::Ghost);
         reset->SetToolTip("Back to this report's standard options");
+        // after the click returns: Build destroys this button along with the rest of the form
         reset->onClick = [this] {
-            auto s = tf::defaultReportSpec(view_->Spec().kind);
-            view_->SetSpec(s);
-            Build(s);
+            CallAfter([this] {
+                auto s = tf::defaultReportSpec(view_->Spec().kind);
+                view_->SetSpec(s);
+                Build(s);
+            });
         };
         v->AddSpacer(12);
         v->Add(reset, 0);
