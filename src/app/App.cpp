@@ -124,6 +124,7 @@ private:
     // opened (BookSchema.h); the user may open a cleaned copy instead: a new book with only that
     // book's plain data. nullptr when nothing was opened (the reason was shown).
     std::unique_ptr<tf::Ledger> openBook(const std::string& path) {
+        if (!canWriteBook(path)) return openWritableCopy(path);
         try {
             return std::make_unique<tf::Ledger>(path);
         } catch (const tf::UntrustedBookError& e) {
@@ -160,7 +161,63 @@ private:
         }
     }
 
-public:
+    // A book is edited in place, and SQLite keeps its journal files next to it, so both the file
+    // and its folder must be writable. A new book (no file yet) only needs the folder.
+    static bool canWriteBook(const std::string& path) {
+        wxFileName fn(theme::u8(path));
+        fn.MakeAbsolute();
+        std::wstring file = fn.GetFullPath().ToStdWstring();
+        if (GetFileAttributesW(file.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            HANDLE h = CreateFileW(file.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                   nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (h == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_SHARING_VIOLATION;  // open elsewhere: let SQLite say so
+            CloseHandle(h);
+        }
+        wchar_t probe[MAX_PATH];
+        if (!GetTempFileNameW(fn.GetPath().wc_str(), L"tf", 0, probe)) return false;  // creates the file
+        DeleteFileW(probe);
+        return true;
+    }
+
+    // A book in a folder that cannot be written (e.g. the samples under Program Files): offer to
+    // save a copy somewhere writable and open that. The original file is not changed.
+    std::unique_ptr<tf::Ledger> openWritableCopy(const std::string& path) {
+        wxFileName src(theme::u8(path));
+        if (!src.FileExists()) {
+            wxMessageBox("Track Finance cannot create a book in " + src.GetPath() + ". Choose a folder you can save files in.",
+                         "Cannot open book", wxICON_ERROR);
+            return nullptr;
+        }
+        wxMessageDialog dlg(nullptr,
+                            src.GetFullName() + " is in a folder Track Finance cannot save to:\n" + src.GetPath() +
+                                "\n\nTrack Finance can save a copy of it somewhere you can edit it, such as your Documents folder, "
+                                "and open the copy. The original file is not changed.",
+                            "Book is read-only", wxYES_NO | wxYES_DEFAULT | wxICON_INFORMATION);
+        dlg.SetYesNoLabels(L"&Save a copy\x2026", "Cancel");
+        if (dlg.ShowModal() != wxID_YES) return nullptr;
+        wxFileDialog save(nullptr, "Save a copy of the book as", wxStandardPaths::Get().GetDocumentsDir(), src.GetFullName(),
+                          "Track Finance books (*.tfdb)|*.tfdb", wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
+        if (save.ShowModal() != wxID_OK) return nullptr;
+        std::string dst = theme::s8(save.GetPath());
+        if (!canWriteBook(dst)) {
+            wxMessageBox("Track Finance cannot save to " + wxFileName(save.GetPath()).GetPath() + ". Choose a different folder.",
+                         "Book not opened", wxICON_ERROR);
+            return nullptr;
+        }
+        bool copied;
+        {
+            wxLogNull quiet;  // one message below, not wx's as well
+            copied = wxCopyFile(src.GetFullPath(), save.GetPath(), true);  // the overwrite prompt confirmed it
+        }
+        if (!copied) {
+            wxMessageBox("Could not copy the book to " + save.GetPath() + ".", "Book not opened", wxICON_ERROR);
+            return nullptr;
+        }
+        std::wstring copy = save.GetPath().ToStdWstring();  // a read-only original makes a read-only copy
+        if (DWORD a = GetFileAttributesW(copy.c_str()); a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_READONLY))
+            SetFileAttributesW(copy.c_str(), a & ~FILE_ATTRIBUTE_READONLY);
+        return openBook(dst);
+    }
 
 private:
     AppContext ctx_;
