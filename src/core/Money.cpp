@@ -1,6 +1,7 @@
 #include "Money.h"
 
 #include <cctype>
+#include <cmath>
 
 namespace tf {
 
@@ -81,6 +82,18 @@ std::string Money::format(bool withSymbol) const {
     if (withSymbol) out += '$';
     out += grouped;
     return out;
+}
+
+std::string formatShare(Money part, Money whole) {
+    if (whole.isZero()) return {};
+    double tenths = std::round(static_cast<double>(part.cents) / static_cast<double>(whole.cents) * 1000.0);
+    if (tenths == 0 && !part.isZero()) return part.isNegative() != whole.isNegative() ? "-<0.1%" : "<0.1%";
+    long long t = static_cast<long long>(tenths);
+    std::string out = t < 0 ? "-" : "";
+    long long a = t < 0 ? -t : t;
+    out += std::to_string(a / 10);
+    if (a % 10) out += "." + std::to_string(a % 10);
+    return out + "%";
 }
 
 }  // namespace tf

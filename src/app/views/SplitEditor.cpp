@@ -881,6 +881,12 @@ void SplitEditor::OnPaint(wxPaintEvent&) {
         dc.SetTextForeground(c.positive);
         theme::drawTextRight(dc, theme::money(self), cols.x[RegisterColumns::In] + cols.w[RegisterColumns::In] - 12, ty);
     }
+    // each line's share of its side (debits or credits), under Balance, once a side has two lines
+    int nDebit = 0, nCredit = 0;
+    for (auto& l : lines_) {
+        if (Amount(l.debit).value_or(tf::Money()).cents > 0) ++nDebit;
+        if (Amount(l.credit).value_or(tf::Money()).cents > 0) ++nCredit;
+    }
     // lines
     for (size_t i = 0; i < lines_.size(); ++i) {
         int row = static_cast<int>(i) + 1;
@@ -894,6 +900,18 @@ void SplitEditor::OnPaint(wxPaintEvent&) {
         box(l.memo, FieldRect(row, RegisterColumns::Memo));
         box(l.credit, FieldRect(row, RegisterColumns::Out));
         box(l.debit, FieldRect(row, RegisterColumns::In));
+        {
+            tf::Money d = Amount(l.debit).value_or(tf::Money()), cr = Amount(l.credit).value_or(tf::Money());
+            wxString share = d.cents > 0 && nDebit >= 2    ? theme::u8(tf::formatShare(d, debits_))
+                             : cr.cents > 0 && nCredit >= 2 ? theme::u8(tf::formatShare(cr, credits_))
+                                                            : wxString();
+            if (!share.empty()) {
+                dc.SetFont(theme::font(Font::Numeric));
+                dc.SetTextForeground(c.textMuted);
+                theme::drawTextRight(dc, share, cols.x[RegisterColumns::Balance] + cols.w[RegisterColumns::Balance] - 12,
+                                     ly + (kRowH - dc.GetCharHeight()) / 2);
+            }
+        }
         // what the typed account resolves to: a dot in its type's colour, or "new" for a name to create
         wxString text = l.acct->GetValue().Strip(wxString::both);
         if (!text.empty()) {

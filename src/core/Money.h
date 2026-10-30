@@ -39,4 +39,8 @@ struct Money {
     std::string format(bool withSymbol = false) const;
 };
 
+// `part` as a share of `whole`, for split lines: "60%", "33.3%" (tenths only when not whole),
+// "<0.1%" for a sliver, negative for a line against the others ("-10%"). Empty when whole is zero.
+std::string formatShare(Money part, Money whole);
+
 }  // namespace tf

@@ -1088,6 +1088,19 @@ private:
     }
 
     // Other-account splits of a transaction, from this register's point of view.
+    // A line's share of its side (debits or credits) among `lines`, once that side has two lines.
+    static wxString ShareOf(const std::vector<tf::Split>& lines, const tf::Split& sp) {
+        if (sp.amount.isZero()) return {};
+        tf::Money side;
+        int n = 0;
+        for (auto& o : lines)
+            if (!o.amount.isZero() && o.amount.isNegative() == sp.amount.isNegative()) {
+                side += o.amount;
+                ++n;
+            }
+        return n >= 2 ? theme::u8(tf::formatShare(sp.amount, side)) : wxString();
+    }
+
     const std::vector<tf::Split>& SplitsOf(tf::Id txnId) {
         auto it = splitCache_.find(txnId);
         if (it != splitCache_.end()) return it->second;
@@ -1455,6 +1468,8 @@ private:
                 dc.SetTextForeground(self ? c.text : c.textMuted);
                 if (credit) rightText(theme::money(-sp.amount), RegisterColumns::Out);
                 else rightText(theme::money(sp.amount), RegisterColumns::In);
+                dc.SetTextForeground(c.textMuted);
+                rightText(ShareOf(AllSplitsOf(r.txnId), sp), RegisterColumns::Balance);
                 if (sp.state != tf::ClearState::Uncleared) {
                     dc.SetFont(theme::font(Font::Small));
                     dc.SetTextForeground(sp.state == tf::ClearState::Reconciled ? c.positive : c.textFaint);
@@ -1488,6 +1503,7 @@ private:
                 dc.SetTextForeground(c.textMuted);
                 if (effect.cents < 0) rightText(theme::money(-effect), RegisterColumns::Out);
                 else rightText(theme::money(effect), RegisterColumns::In);
+                rightText(ShareOf(SplitsOf(r.txnId), sp), RegisterColumns::Balance);
                 continue;
             }
 

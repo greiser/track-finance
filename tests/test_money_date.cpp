@@ -20,6 +20,18 @@ TEST_CASE("Money parse and format") {
     CHECK((Money(100) + Money(-250)).cents == -150);
 }
 
+TEST_CASE("Split line share of the total") {
+    CHECK(formatShare(Money(6000), Money(10000)) == "60%");
+    CHECK(formatShare(Money(3333), Money(10000)) == "33.3%");
+    CHECK(formatShare(Money(1), Money(3)) == "33.3%");
+    CHECK(formatShare(Money(-6000), Money(-10000)) == "60%");   // both on the credit side
+    CHECK(formatShare(Money(-1000), Money(10000)) == "-10%");   // a refund line in a payment
+    CHECK(formatShare(Money(1), Money(10000000)) == "<0.1%");
+    CHECK(formatShare(Money(0), Money(10000)) == "0%");
+    CHECK(formatShare(Money(10000), Money(10000)) == "100%");
+    CHECK(formatShare(Money(500), Money(0)).empty());
+}
+
 TEST_CASE("Date parse and arithmetic") {
     CHECK(Date::parse("01/31/2026")->ymd == 20260131);
     CHECK(Date::parse("2026-02-28")->ymd == 20260228);

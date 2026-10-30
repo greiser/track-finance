@@ -30,6 +30,7 @@ namespace schedui {
 namespace {
 
 constexpr wchar_t kGlyphCheck = 0xE73E, kGlyphClose = 0xE711, kGlyphSync = 0xE895, kGlyphBell = 0xEA8F;
+constexpr int kPctW = 48;  // a split line's share column ("33.3%")
 const wxString kSep = wxString(L" \x203A ");
 const wxString kDot = wxString(L" \x00B7 ");
 const wxString kArrowR = wxString(L" \x2192 ");
@@ -323,7 +324,7 @@ public:
         linesFoot->Add(addLine_, 0, wxALIGN_CENTER_VERTICAL);
         linesTotal_ = B->AddNote({}, c.textMuted);
         linesFoot->AddStretchSpacer(1);
-        linesFoot->Add(linesTotal_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 40);
+        linesFoot->Add(linesTotal_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 40 + kPctW);
         catCol->Add(linesFoot, 0, wxEXPAND | wxTOP, 2);
         catNote_ = B->AddNote({}, c.textMuted);
         catCol->Add(catNote_, 0, wxLEFT | wxTOP, 4);
@@ -516,6 +517,7 @@ private:
     struct Line {
         wxTextCtrl* cat;
         wxTextCtrl* amt;
+        wxStaticText* pct;  // the line's share of the total
         IconButton* del;
         wxBoxSizer* row;
         std::string memo;
@@ -627,11 +629,14 @@ private:
         ln.amt = B->AddText(amt, wxTE_RIGHT, "0.00");
         nameIt(ln.amt, wxString::Format("Line %d amount", static_cast<int>(lines_.size()) + 1));
         ln.amt->SetMinSize(wxSize(96, -1));
+        ln.pct = new wxStaticText(B, wxID_ANY, {}, wxDefaultPosition, wxSize(kPctW, -1), wxALIGN_RIGHT | wxST_NO_AUTORESIZE);
+        ln.pct->SetForegroundColour(colors().textMuted);
         ln.del = new IconButton(B, kGlyphClose, "Remove line");
         ln.memo = memo;
         ln.row->Add(ln.cat, 1, wxALL, FormPanel::kFieldPad);
         ln.row->Add(ln.amt, 0, wxALL, FormPanel::kFieldPad);
         ln.row->InsertSpacer(1, 4);
+        ln.row->Add(ln.pct, 0, wxALIGN_CENTER_VERTICAL);
         ln.row->Add(ln.del, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, 2);
         linesBox_->Add(ln.row, 0, wxEXPAND | wxBOTTOM, 3);
         ln.amt->Bind(wxEVT_TEXT, [this](wxCommandEvent& e) { if (!loading_) Recompute(); e.Skip(); });
@@ -705,6 +710,7 @@ private:
         for (auto& ln : lines_) {
             ln.cat->Show(split);
             ln.amt->Show(split);
+            ln.pct->Show(split);
             ln.del->Show(split);
         }
         catLabel_->SetLabel(transfer ? "&To account" : split ? "Cate&gories" : "Cate&gory");
@@ -812,6 +818,14 @@ private:
         if (Split() && amt) {
             amount_->ChangeValue(theme::money(*amt));
             linesTotal_->SetLabel("Total " + theme::money(*amt));
+        }
+        // each line's share of the total, once two lines have amounts
+        int priced = 0;
+        for (auto& ln : lines_)
+            if (parseAmount(ln.amt->GetValue())) ++priced;
+        for (auto& ln : lines_) {
+            auto v = parseAmount(ln.amt->GetValue());
+            ln.pct->SetLabel(amt && v && priced >= 2 ? theme::u8(tf::formatShare(*v, *amt)) : wxString());
         }
         // category note: what will be created
         wxString note;
