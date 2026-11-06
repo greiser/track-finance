@@ -555,8 +555,8 @@ public:
             const wxString names[] = {"Date", "Num", "Payee", "Category", "Memo", "", cc ? "Charge" : "Payment",
                                       cc ? "Payment" : "Deposit", "", "Balance"};
             int y = (kColHeadH - dc.GetTextExtent("Ag").y) / 2;
-            if (lines) {
-                // split lines read as debits and credits: say so under the amount columns
+            if (view_->Mode() == RegisterMode::Journal) {
+                // the journal's lines read as debits and credits: say so under the amount columns
                 int y1 = 3, y2 = 3 + dc.GetTextExtent("Ag").y - 1;
                 for (int i : {RegisterColumns::Out, RegisterColumns::In}) {
                     dc.SetFont(theme::font(Font::SmallBold));
@@ -566,6 +566,8 @@ public:
                     dc.SetTextForeground(c.textFaint);
                     theme::drawTextRight(dc, i == RegisterColumns::Out ? "credit" : "debit", cols.x[i] + cols.w[i] - kCellPad, y2);
                 }
+            }
+            if (lines) {
                 dc.SetFont(theme::font(Font::SmallBold));
                 dc.SetTextForeground(c.textMuted);
                 dc.DrawText(wxString(L"Category  \x00B7  lines"), cols.x[RegisterColumns::Category] + kCellPad, y);
@@ -580,7 +582,8 @@ public:
                     drawGlyph(dc, glyph::Check, 8, c.textMuted, cols.x[i] + cols.w[i] / 2, kColHeadH / 2);
                     dc.SetFont(theme::font(Font::SmallBold));
                     dc.SetTextForeground(c.textMuted);
-                } else if (lines && (i == RegisterColumns::Out || i == RegisterColumns::In || i == RegisterColumns::Category)) {
+                } else if ((lines && i == RegisterColumns::Category) ||
+                           (view_->Mode() == RegisterMode::Journal && (i == RegisterColumns::Out || i == RegisterColumns::In))) {
                     // drawn above
                 } else if (right) {
                     theme::drawTextRight(dc, names[i], cols.x[i] + cols.w[i] - kCellPad, y);
@@ -1448,9 +1451,10 @@ private:
                 dc.DrawLine(cx, y - 2, cx, lastChild ? y + kRowH / 2 : y + kRowH);
                 dc.DrawLine(cx, y + kRowH / 2, cx + 8, y + kRowH / 2);
                 bool self = sp.accountId == view_->AccountId();
+                bool journal = mode_ == RegisterMode::Journal;
                 bool credit = sp.amount.cents < 0;
-                // debits first; credits a step to the right, as a journal reads
-                int ax = cx + 14 + (credit ? 18 : 0);
+                // journal: debits first, credits a step to the right, as a journal reads
+                int ax = cx + 14 + (credit && journal ? 18 : 0);
                 if (self) {
                     auto* a = ctx_.ledger->account(sp.accountId);
                     drawGlyph(dc, glyph::Transfer, 8.5, c.accent, ax + 6, ty + textH / 2 + 1);
@@ -1466,8 +1470,11 @@ private:
                     theme::drawTextEllipsized(dc, theme::u8(sp.memo), cols.x[RegisterColumns::Memo] + kCellPad, ty, cols.w[RegisterColumns::Memo] - 2 * kCellPad);
                 dc.SetFont(theme::font(Font::Numeric));
                 dc.SetTextForeground(self ? c.text : c.textMuted);
-                if (credit) rightText(theme::money(-sp.amount), RegisterColumns::Out);
-                else rightText(theme::money(sp.amount), RegisterColumns::In);
+                // journal: credit under Payment, debit under Deposit; Auto-split reads as this
+                // account does (a category paid for from it under Payment, like its own line)
+                tf::Money shown = journal || self ? sp.amount : -sp.amount;
+                if (shown.cents < 0) rightText(theme::money(-shown), RegisterColumns::Out);
+                else rightText(theme::money(shown), RegisterColumns::In);
                 dc.SetTextForeground(c.textMuted);
                 rightText(ShareOf(AllSplitsOf(r.txnId), sp), RegisterColumns::Balance);
                 if (sp.state != tf::ClearState::Uncleared) {
@@ -1762,6 +1769,8 @@ void RegisterView::SetMode(RegisterMode m, bool remember) {
     if (remember && account_ != tf::kNoId) ctx_.ledger->setMeta("register_mode:" + std::to_string(account_), std::to_string(static_cast<int>(m)));
     bool was = mode_ != RegisterMode::Basic;
     mode_ = m;
+    if (newSplit_) newSplit_->SyncMode();
+    if (gridEditor_) gridEditor_->SyncMode();
     modeToggle_->SetSelection(static_cast<int>(m));
     grid_->SetMode(m);
     if (!was && m != RegisterMode::Basic) newSplit_->StartNew();
