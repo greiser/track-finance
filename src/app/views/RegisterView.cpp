@@ -882,6 +882,7 @@ public:
     void ScrollBottom() { Scroll(0, static_cast<int>(items_.size())); PlaceEditor(); }
     void SetMode(RegisterMode m) {
         mode_ = m;
+        allSplitCache_.clear();  // the order of the lines depends on the mode
         tf::Id selTxn = SelectedRow() ? SelectedRow()->txnId : tf::kNoId;
         Rebuild();
         Reselect(selTxn);
@@ -1036,17 +1037,22 @@ private:
         for (size_t i = 0; i < items_.size(); ++i)
             if (items_[i].kind == Item::Txn && rows_[items_[i].row].txnId == txn) sel_ = static_cast<int>(i);
     }
-    // Every split of a transaction: this account's first, then the debits, then the credits.
+    // Every split of a transaction: this account's first, then the debits, then the credits
+    // (Auto-split: the lines on this account's side first, as the split editor lists them).
     const std::vector<tf::Split>& AllSplitsOf(tf::Id txnId) {
         auto it = allSplitCache_.find(txnId);
         if (it != allSplitCache_.end()) return it->second;
         std::vector<tf::Split> v;
         if (auto t = ctx_.ledger->transaction(txnId)) v = t->splits;
         tf::Id self = view_->AccountId();
-        std::stable_sort(v.begin(), v.end(), [self](const tf::Split& a, const tf::Split& b) {
+        tf::Money own;
+        for (auto& s : v)
+            if (s.accountId == self) own += s.amount;
+        bool debitsFirst = mode_ == RegisterMode::Journal || own.cents <= 0;
+        std::stable_sort(v.begin(), v.end(), [self, debitsFirst](const tf::Split& a, const tf::Split& b) {
             bool ao = a.accountId == self, bo = b.accountId == self;
             if (ao != bo) return ao;
-            return (a.amount.cents >= 0) > (b.amount.cents >= 0);
+            return debitsFirst ? (a.amount.cents >= 0) > (b.amount.cents >= 0) : (a.amount.cents < 0) > (b.amount.cents < 0);
         });
         return allSplitCache_.emplace(txnId, std::move(v)).first->second;
     }
@@ -1173,7 +1179,11 @@ private:
             }
             if (mode_ == RegisterMode::Journal || (mode_ == RegisterMode::AutoSplit && r.txnId == openTxn_)) {
                 auto& sp = AllSplitsOf(r.txnId);
+                // Auto-split: the transaction's own row stands for this account's line; the lines below are the rest
+                int ownLines = 0;
+                for (auto& x : sp) ownLines += x.accountId == view_->AccountId() ? 1 : 0;
                 for (size_t k = 0; k < sp.size(); ++k) {
+                    if (mode_ == RegisterMode::AutoSplit && ownLines == 1 && k == 0) continue;
                     Item c;
                     c.kind = Item::Child;
                     c.all = true;
@@ -1476,7 +1486,11 @@ private:
                 if (shown.cents < 0) rightText(theme::money(-shown), RegisterColumns::Out);
                 else rightText(theme::money(shown), RegisterColumns::In);
                 dc.SetTextForeground(c.textMuted);
-                rightText(ShareOf(AllSplitsOf(r.txnId), sp), RegisterColumns::Balance);
+                // Auto-split: shares among the lines shown (this account's own line is the row above)
+                int ownLines = 0;
+                for (auto& x : AllSplitsOf(r.txnId)) ownLines += x.accountId == view_->AccountId() ? 1 : 0;
+                bool ownShown = journal || ownLines != 1;
+                rightText(ShareOf(ownShown ? AllSplitsOf(r.txnId) : SplitsOf(r.txnId), sp), RegisterColumns::Balance);
                 if (sp.state != tf::ClearState::Uncleared) {
                     dc.SetFont(theme::font(Font::Small));
                     dc.SetTextForeground(sp.state == tf::ClearState::Reconciled ? c.positive : c.textFaint);
@@ -1532,7 +1546,9 @@ private:
                 dc.DrawText("Split", catX + 16, ty);
                 int sx = catX + 16 + dc.GetTextExtent("Split").x;
                 dc.SetTextForeground(c.textMuted);
-                dc.DrawText(wxString::Format(L"  %d lines", r.splitCount), sx, ty);
+                int shown = 0;  // the lines listed below (Auto-split leaves out this account's own)
+                for (int k = i + 1; k < static_cast<int>(items_.size()) && items_[k].kind == Item::Child; ++k) ++shown;
+                dc.DrawText(wxString::Format(L"  %d lines", shown), sx, ty);
             } else if (r.splitCount > 2) {
                 bool open = expanded_.count(r.txnId) > 0;
                 drawGlyph(dc, open ? glyph::ChevronDown : glyph::ChevronRight, 7, c.accent, catX + 5, y + kRowH / 2);

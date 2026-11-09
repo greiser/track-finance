@@ -7,10 +7,10 @@
 // "Balance to [account]" while it is off, and Cancel / Save.
 //
 // The amount columns read two ways:
-// * Basic and Auto-split (the account's view): every line reads as this register does. A payment
-//   of 100 for Groceries 60 and Household 40 has all three under Payment; it balances when this
-//   account's line equals the other lines. While this account's line has not been typed in, it
-//   follows the other lines (their total), so typing the categories is enough.
+// * Basic and Auto-split (the account's view): the lines are the categories (and other accounts)
+//   only, each read as this register does. A payment of 100 for Groceries 60 and Household 40 is
+//   two lines, both under Payment; this account's own line is not shown and always takes their
+//   total, so the transaction balances by itself (the header shows this account's amount).
 // * Transaction journal: Payment is the line's credit and Deposit its debit; debits = credits.
 // Either way the transaction saved is the same; switching modes moves the typed amounts across.
 //
@@ -53,7 +53,7 @@ public:
     tf::Id EditingTxn() const { return editing_; }
     bool IsNew() const { return editing_ == tf::kNoId; }
     // Header + lines + footer, in grid rows.
-    int RowsNeeded() const { return 1 + static_cast<int>(lines_.size()) + kFootRows; }
+    int RowsNeeded() const { return 1 + ShownLines() + kFootRows; }
     int HeightNeeded() const { return RowsNeeded() * kRowH; }
     void FocusPayee();
     void FocusLine(int line, int field);  // field: 0 account, 1 memo, 2 Payment, 3 Deposit
@@ -77,7 +77,6 @@ private:
         wxTextCtrl* in = nullptr;     // under Deposit
         wxWindow* del = nullptr;
         bool own = false;           // the register's account
-        bool autoAmount = false;    // account's view: a new transaction's own line follows the other lines until typed in
     };
     enum Field { FAcct = 0, FMemo, FOut, FIn };
 
@@ -107,7 +106,12 @@ private:
     tf::Money LineAmount(const Line& l) const;  // the split's amount, debit positive (0 when empty or invalid)
     void SetLineAmount(Line& l, tf::Money amount);  // shows a split amount in the line's columns
     bool IsSelf(const Line& l) const;            // the line is this register's account
-    void FollowSelf();                           // account's view: an untyped own line takes the rest
+    void FollowSelf();                           // account's view: the hidden own line takes the total of the others
+    int Anchor() const;                          // the register's own line (the first), or -1
+    bool Hidden(size_t i) const;                 // account's view: the own line is not shown
+    int RowOf(size_t i) const;                   // the line's row under the header (1-based), 0 when hidden
+    int ShownLines() const;
+    int Num(size_t i) const;                     // the line's number as shown
     void NameLine(size_t k);                     // accessible names, by line number and mode
     wxString OffMessage() const;                 // account's view: why it does not balance
     wxRect FieldRect(int row, int col) const;   // col: a RegisterColumns column (or -1 for the account span)

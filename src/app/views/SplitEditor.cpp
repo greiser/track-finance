@@ -135,7 +135,6 @@ SplitEditor::SplitEditor(wxWindow* parent, RegisterView* view, AppContext& ctx, 
                     copy.amount = s.amount;
                     copy.memo = s.memo;
                     AddLine(&copy, s.accountId == view_->AccountId());
-                    if (s.accountId == view_->AccountId()) lines_.back().autoAmount = true;  // follows changed amounts
                 }
                 if (memo_->IsEmpty()) memo_->ChangeValue(theme::u8(tx.memo));
                 filling_ = false;
@@ -175,7 +174,7 @@ SplitEditor::SplitEditor(wxWindow* parent, RegisterView* view, AppContext& ctx, 
     auto* acc = new SimpleAccessible(this);
     acc->name = [this](int) {
         tf::Money diff = debits_ - credits_;
-        wxString s = wxString(inGrid_ ? "Split editor" : "New split transaction") + wxString::Format(", %d lines", static_cast<int>(lines_.size()));
+        wxString s = wxString(inGrid_ ? "Split editor" : "New split transaction") + wxString::Format(", %d lines", ShownLines());
         if (journal_) s += ", debits " + theme::money(debits_) + ", credits " + theme::money(credits_);
         return s + (diff.isZero() ? wxString(", balanced") : ", off by " + theme::money(diff.abs()));
     };
@@ -244,7 +243,7 @@ void SplitEditor::AddLine(const tf::Split* s, bool own) {
     }
     filling_ = false;
     lines_.push_back(l);
-    NameLine(lines_.size() - 1);
+    for (size_t k = 0; k < lines_.size(); ++k) NameLine(k);
     BindLine(static_cast<int>(lines_.size()) - 1);
 }
 
@@ -269,14 +268,10 @@ void SplitEditor::BindLine(int i) {
             e.Skip();
         });
         t->Bind(wxEVT_TEXT_ENTER, [this](wxCommandEvent&) { Commit(); });
-        t->Bind(wxEVT_TEXT, [this, t](wxCommandEvent& e) {
+        t->Bind(wxEVT_TEXT, [this](wxCommandEvent& e) {
             e.Skip();
             if (filling_) return;
             error_.clear();
-            int f = 0;
-            int li = LineOf(t, &f);
-            if (li >= 0 && (f == FOut || f == FIn)) lines_[static_cast<size_t>(li)].autoAmount = false;  // typed
-            FollowSelf();
             Recalc();
             size_t before = lines_.size();
             EnsureBlankLine();
@@ -399,7 +394,6 @@ void SplitEditor::StartNew() {
     tf::Split own;
     own.accountId = view_->AccountId();
     AddLine(&own, true);
-    lines_.back().autoAmount = true;  // until its amount is typed
     filling_ = false;
     EnsureBlankLine();
     Relayout();
@@ -429,10 +423,15 @@ bool SplitEditor::Load(tf::Id txnId) {
     ClearLines();
     // the register's own line first, then the debits, then the credits (the journal's order)
     std::vector<tf::Split> sp = t->splits;
-    std::stable_sort(sp.begin(), sp.end(), [this](const tf::Split& a, const tf::Split& b) {
+    // (the account's view: the lines on this account's side first, e.g. a paycheck's salary before its deductions)
+    tf::Money own;
+    for (auto& s : sp)
+        if (s.accountId == view_->AccountId()) own += s.amount;
+    bool debitsFirst = journal_ || own.cents <= 0;
+    std::stable_sort(sp.begin(), sp.end(), [this, debitsFirst](const tf::Split& a, const tf::Split& b) {
         bool ao = a.accountId == view_->AccountId(), bo = b.accountId == view_->AccountId();
         if (ao != bo) return ao;
-        return (a.amount.cents >= 0) > (b.amount.cents >= 0);
+        return debitsFirst ? (a.amount.cents >= 0) > (b.amount.cents >= 0) : (a.amount.cents < 0) > (b.amount.cents < 0);
     });
     for (auto& s : sp) AddLine(&s, s.accountId == view_->AccountId());
     filling_ = false;
@@ -530,19 +529,34 @@ void SplitEditor::SetLineAmount(Line& l, tf::Money amount) {
 }
 
 void SplitEditor::FollowSelf() {
-    if (journal_) return;
-    Line* self = nullptr;
+    int a = Anchor();
+    if (a < 0 || !Hidden(static_cast<size_t>(a))) return;
     tf::Money others;
-    for (auto& l : lines_) {
-        if (IsSelf(l)) {
-            if (self) return;  // this account twice: nothing to infer
-            self = &l;
-        } else {
-            others += LineAmount(l);
-        }
-    }
-    if (!self || !self->autoAmount) return;
-    SetLineAmount(*self, -others);
+    for (size_t k = 0; k < lines_.size(); ++k)
+        if (static_cast<int>(k) != a) others += LineAmount(lines_[k]);
+    Line& self = lines_[static_cast<size_t>(a)];
+    if (LineAmount(self) != -others) SetLineAmount(self, -others);
+}
+
+int SplitEditor::Anchor() const {
+    for (size_t k = 0; k < lines_.size(); ++k)
+        if (lines_[k].own && IsSelf(lines_[k])) return static_cast<int>(k);
+    return -1;
+}
+
+bool SplitEditor::Hidden(size_t i) const { return !journal_ && static_cast<int>(i) == Anchor(); }
+
+int SplitEditor::RowOf(size_t i) const {
+    if (Hidden(i)) return 0;
+    int a = journal_ ? -1 : Anchor();
+    return static_cast<int>(i) + 1 - (a >= 0 && a < static_cast<int>(i) ? 1 : 0);
+}
+
+int SplitEditor::ShownLines() const { return static_cast<int>(lines_.size()) - (!journal_ && Anchor() >= 0 ? 1 : 0); }
+
+int SplitEditor::Num(size_t i) const {
+    int r = RowOf(i);
+    return r ? r : static_cast<int>(i) + 1;
 }
 
 wxString SplitEditor::OffMessage() const {
@@ -558,7 +572,15 @@ wxString SplitEditor::OffMessage() const {
 
 void SplitEditor::NameLine(size_t k) {
     Line& l = lines_[k];
-    int n = static_cast<int>(k) + 1;
+    if (Hidden(k)) {
+        // not shown: named apart, so the shown lines keep their numbers
+        Rename(l.acct, "This account's line account");
+        Rename(l.memo, "This account's line memo");
+        Rename(l.out, "This account's line payment");
+        Rename(l.in, "This account's line deposit");
+        return;
+    }
+    int n = RowOf(k);
     Rename(l.acct, wxString::Format("Line %d account", n));
     Rename(l.memo, wxString::Format("Line %d memo", n));
     Rename(l.out, wxString::Format(journal_ ? "Line %d credit" : "Line %d payment", n));
@@ -582,10 +604,13 @@ void SplitEditor::SyncMode() {
     journal_ = j;
     for (size_t k = 0; k < lines_.size(); ++k) NameLine(k);
     error_.clear();
-    Recalc();
+    Recalc();  // back in the account's view, this account's line takes the others' total again
+    Place();
+    if (onSizeChanged) onSizeChanged();  // its row comes or goes
 }
 
 void SplitEditor::Recalc() {
+    FollowSelf();
     debits_ = credits_ = tf::Money();
     for (auto& l : lines_) {
         tf::Money a = LineAmount(l);
@@ -637,7 +662,6 @@ void SplitEditor::BalanceTo() {
     Line& l = lines_[static_cast<size_t>(target)];
     tf::Money now = LineAmount(l) - sum;
     SetLineAmount(l, now);
-    l.autoAmount = false;
     error_.clear();
     EnsureBlankLine();
     Recalc();
@@ -675,16 +699,16 @@ void SplitEditor::Commit() {
         bool badI = false, badO = false;
         auto in = Amount(l.in, &badI);
         auto out = Amount(l.out, &badO);
-        if (badI) return Fail(wxString::Format("Line %d: the amount is not a number.", static_cast<int>(i) + 1), l.in);
-        if (badO) return Fail(wxString::Format("Line %d: the amount is not a number.", static_cast<int>(i) + 1), l.out);
+        if (badI) return Fail(wxString::Format("Line %d: the amount is not a number.", Num(i)), l.in);
+        if (badO) return Fail(wxString::Format("Line %d: the amount is not a number.", Num(i)), l.out);
         if (in && out && !in->isZero() && !out->isZero())
             return Fail(wxString::Format(journal_ ? "Line %d has both a debit and a credit; keep one." : "Line %d has an amount in both columns; keep one.",
-                                         static_cast<int>(i) + 1),
+                                         Num(i)),
                         l.in);
         tf::Money amt = LineAmount(l);
         wxString text = l.acct->GetValue().Strip(wxString::both);
         if (text.empty() && amt.isZero()) continue;
-        if (text.empty()) return Fail(wxString::Format("Line %d has an amount but no account. Choose one, or clear the amount.", static_cast<int>(i) + 1), l.acct);
+        if (text.empty()) return Fail(wxString::Format("Line %d has an amount but no account. Choose one, or clear the amount.", Num(i)), l.acct);
         Draft dft;
         dft.line = static_cast<int>(i);
         dft.split = l.split;
@@ -702,17 +726,20 @@ void SplitEditor::Commit() {
         }
         if (auto* a = L.account(dft.split.accountId); a && a->kind == tf::AccountKind::Security)
             return Fail(wxString::Format("Line %d is a holding (%s): shares move only through investment actions in its investment account.",
-                                         static_cast<int>(i) + 1, theme::u8(a->name)),
+                                         Num(i), theme::u8(a->name)),
                         l.acct);
         if (auto* a = L.account(dft.split.accountId); a && a->placeholder && a->parentId == tf::kNoId)
-            return Fail(wxString::Format("Line %d: choose an account under %s, not the group itself.", static_cast<int>(i) + 1, theme::u8(a->name)), l.acct);
+            return Fail(wxString::Format("Line %d: choose an account under %s, not the group itself.", Num(i), theme::u8(a->name)), l.acct);
         drafts.push_back(dft);
     }
     // zero lines are dropped once the transaction has more than two
     if (drafts.size() > 2)
         drafts.erase(std::remove_if(drafts.begin(), drafts.end(), [](const Draft& x) { return x.split.amount.isZero(); }), drafts.end());
-    if (drafts.size() < 2) return Fail("A transaction needs at least two lines: where the money comes from and where it goes.",
-                                       lines_.size() > 1 ? lines_[1].acct : payee_);
+    if (drafts.size() < 2) {
+        if (int a = Anchor(); !journal_ && a >= 0)
+            return Fail("Enter a category (or account) and its amount on line 1.", lines_.size() > 1 ? lines_[a == 0 ? 1 : 0].acct : payee_);
+        return Fail("A transaction needs at least two lines: where the money comes from and where it goes.", lines_.size() > 1 ? lines_[1].acct : payee_);
+    }
     tf::Money dr, cr;
     for (auto& x : drafts) (x.split.amount.cents > 0 ? dr : cr) += x.split.amount.abs();
     if (dr != cr) {
@@ -783,7 +810,8 @@ void SplitEditor::Commit() {
     lastDate_ = *d;
     if (ctx_.setStatus)
         ctx_.setStatus(wxString::Format(journal_ ? "Saved %s: %d lines, debits = credits = " : "Saved %s: %d lines, total ",
-                                        theme::u8(t.payee.empty() ? std::string("transaction") : t.payee), static_cast<int>(t.splits.size())) +
+                                        theme::u8(t.payee.empty() ? std::string("transaction") : t.payee),
+                                        static_cast<int>(t.splits.size()) - (journal_ || Anchor() < 0 ? 0 : 1)) +
                        theme::money(dr) + (touchesSelf ? wxString() : wxString(" (not in this account)")) + ".  Ctrl+Z undoes it.");
     if (onSaved) onSaved(savedId);
 }
@@ -791,6 +819,8 @@ void SplitEditor::Commit() {
 void SplitEditor::FocusPayee() { payee_->SetFocus(); }
 
 void SplitEditor::FocusLine(int line, int field) {
+    if (line >= 0 && line < static_cast<int>(lines_.size()) && Hidden(static_cast<size_t>(line)))
+        line = line + 1 < static_cast<int>(lines_.size()) ? line + 1 : line - 1;
     if (line < 0 || line >= static_cast<int>(lines_.size())) return;
     Line& l = lines_[static_cast<size_t>(line)];
     wxTextCtrl* f[] = {l.acct, l.memo, l.out, l.in};
@@ -846,8 +876,12 @@ void SplitEditor::Place() {
     }
     auto& cols = view_->Columns();
     for (size_t i = 0; i < lines_.size(); ++i) {
-        int row = static_cast<int>(i) + 1;
+        int row = RowOf(i);
         auto& l = lines_[i];
+        for (wxWindow* w : {static_cast<wxWindow*>(l.acct), static_cast<wxWindow*>(l.memo), static_cast<wxWindow*>(l.out),
+                            static_cast<wxWindow*>(l.in), l.del})
+            w->Show(row > 0);
+        if (row == 0) continue;
         place(l.acct, FieldRect(row, -1));
         place(l.memo, FieldRect(row, RegisterColumns::Memo));
         place(l.out, FieldRect(row, RegisterColumns::Out));
@@ -855,7 +889,7 @@ void SplitEditor::Place() {
         int cx = cols.x[RegisterColumns::Cleared] + cols.w[RegisterColumns::Cleared] / 2;
         l.del->SetSize(cx - 12, row * kRowH + 2, 24, 24);
     }
-    int fy = (1 + static_cast<int>(lines_.size())) * kRowH;
+    int fy = (1 + ShownLines()) * kRowH;
     int by = fy + kRowH + 1;
     const int bh = 26;
     auto bs = addLine_->GetBestSize();
@@ -895,15 +929,15 @@ void SplitEditor::OnPaint(wxPaintEvent&) {
     dc.SetBrush(wxBrush(theme::blend(c.accentSoft, c.surface, 0.55)));
     dc.DrawRectangle(card.x + 3, card.y + 1, card.width - 4, headBottom - card.y - 1);
     // footer band
-    int fy = (1 + static_cast<int>(lines_.size())) * kRowH;
+    int fy = (1 + ShownLines()) * kRowH;
     dc.SetBrush(wxBrush(c.surfaceAlt));
     dc.DrawRectangle(card.x + 3, fy, card.width - 4, card.GetBottom() - fy);
     dc.SetPen(wxPen(c.border));
     dc.DrawLine(card.x + 3, fy, card.GetRight(), fy);
     dc.DrawLine(card.x + 3, headBottom, card.GetRight(), headBottom);
     const wxColour hair = theme::blend(c.border, c.surface, 0.4);
-    for (size_t i = 1; i < lines_.size(); ++i) {
-        int y = (1 + static_cast<int>(i)) * kRowH;
+    for (int i = 1; i < ShownLines(); ++i) {
+        int y = (1 + i) * kRowH;
         dc.SetPen(wxPen(hair));
         dc.DrawLine(cols.x[RegisterColumns::Payee], y, card.GetRight() - 1, y);
     }
@@ -935,8 +969,8 @@ void SplitEditor::OnPaint(wxPaintEvent&) {
     dc.SetFont(theme::font(Font::Body));
     dc.SetTextForeground(c.textMuted);
     int filled = 0;
-    for (auto& l : lines_)
-        if (!l.acct->IsEmpty() || !l.out->IsEmpty() || !l.in->IsEmpty()) ++filled;
+    for (size_t i = 0; i < lines_.size(); ++i)
+        if (!Hidden(i) && (!lines_[i].acct->IsEmpty() || !lines_[i].out->IsEmpty() || !lines_[i].in->IsEmpty())) ++filled;
     // up to the memo box, never under it (narrow windows)
     int roomLines = FieldRect(0, RegisterColumns::Memo).x - 8 - tx;
     if (roomLines > 12)
@@ -952,16 +986,19 @@ void SplitEditor::OnPaint(wxPaintEvent&) {
         dc.SetTextForeground(c.positive);
         theme::drawTextRight(dc, theme::money(self), cols.x[RegisterColumns::In] + cols.w[RegisterColumns::In] - 12, ty);
     }
-    // each line's share of its side (debits or credits), under Balance, once a side has two lines
+    // each shown line's share of its side (debits or credits), under Balance, once a side has two
     int nDebit = 0, nCredit = 0;
-    for (auto& l : lines_) {
-        tf::Money a = LineAmount(l);
-        if (a.cents > 0) ++nDebit;
-        if (a.cents < 0) ++nCredit;
+    tf::Money sideDr, sideCr;
+    for (size_t i = 0; i < lines_.size(); ++i) {
+        if (Hidden(i)) continue;
+        tf::Money a = LineAmount(lines_[i]);
+        if (a.cents > 0) ++nDebit, sideDr += a;
+        if (a.cents < 0) ++nCredit, sideCr -= a;
     }
     // lines
     for (size_t i = 0; i < lines_.size(); ++i) {
-        int row = static_cast<int>(i) + 1;
+        int row = RowOf(i);
+        if (row == 0) continue;
         auto& l = lines_[i];
         int ly = row * kRowH;
         dc.SetFont(theme::font(Font::Small));
@@ -974,8 +1011,8 @@ void SplitEditor::OnPaint(wxPaintEvent&) {
         box(l.in, FieldRect(row, RegisterColumns::In));
         {
             tf::Money a = LineAmount(l);
-            wxString share = a.cents > 0 && nDebit >= 2    ? theme::u8(tf::formatShare(a, debits_))
-                             : a.cents < 0 && nCredit >= 2 ? theme::u8(tf::formatShare(-a, credits_))
+            wxString share = a.cents > 0 && nDebit >= 2    ? theme::u8(tf::formatShare(a, sideDr))
+                             : a.cents < 0 && nCredit >= 2 ? theme::u8(tf::formatShare(-a, sideCr))
                                                            : wxString();
             if (!share.empty()) {
                 dc.SetFont(theme::font(Font::Numeric));
@@ -1013,7 +1050,8 @@ void SplitEditor::OnPaint(wxPaintEvent&) {
     tf::Money diff = debits_ - credits_;
     int sx = FieldRect(1, -1).x + 4;  // under the account boxes: the widest room left of the label
     dc.SetFont(theme::font(Font::Small));
-    wxString totalsLabel = journal_ ? wxString("totals") : wxString("other lines");
+    bool follows = !journal_ && Anchor() >= 0;
+    wxString totalsLabel = journal_ ? wxString("totals") : follows ? wxString("total") : wxString("other lines");
     int lw = dc.GetTextExtent(totalsLabel).x;
     int totalsX = cols.x[RegisterColumns::Out] - lw - 2;
     dc.DrawText(totalsLabel, totalsX, fy + (kRowH - dc.GetCharHeight()) / 2);
@@ -1051,9 +1089,16 @@ void SplitEditor::OnPaint(wxPaintEvent&) {
         dc.SetTextForeground(debits_.isZero() ? c.textMuted : c.positive);
         if (journal_)
             drawMessage(debits_.isZero() ? wxString("Each line: an account and a credit or a debit") : wxString(L"\x2713  Balanced: debits = credits"));
-        else
-            drawMessage(debits_.isZero() ? wxString("Each line: a category or account and its amount, as this account sees it")
-                                         : wxString(L"\x2713  Balanced: the lines add up"));
+        else {
+            auto* a = ctx_.ledger->account(view_->AccountId());
+            wxString name = a ? theme::u8(a->name) : wxString("This account");
+            if (follows)
+                drawMessage(debits_.isZero() ? wxString("Each line: a category (or account) and its amount. ") + name + " takes the total."
+                                             : wxString(L"\x2713  ") + name + " takes the total of the lines");
+            else
+                drawMessage(debits_.isZero() ? wxString("Each line: a category or account and its amount, as this account sees it")
+                                             : wxString(L"\x2713  Balanced: the lines add up"));
+        }
     } else {
         dc.SetTextForeground(c.negative);
         if (journal_)
