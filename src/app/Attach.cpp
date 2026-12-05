@@ -940,6 +940,7 @@ void SaveAs(wxWindow* parent, AppContext& ctx, const tf::Attachment& a) {
 }
 
 void Remove(AppContext& ctx, const tf::Attachment& a) {
+    if (!ConfirmDelete(nullptr, wxString(L"\x201C") + theme::u8(a.name) + L"\x201D", "The attachment is removed from its transaction.")) return;
     ctx.run(tf::makeRemoveAttachment(*ctx.ledger, a.id));
     status(ctx, "Removed " + theme::u8(a.name) + ".  Ctrl+Z puts it back.");
 }

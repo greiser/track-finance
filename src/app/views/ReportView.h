@@ -28,7 +28,7 @@ bool AskName(wxWindow* parent, AppContext& ctx, const wxString& title, const wxS
 // Rename / duplicate / delete a saved report (undoable). Used by Reports home and the menu.
 bool RenameReport(wxWindow* parent, AppContext& ctx, tf::Id id);
 tf::Id DuplicateReport(AppContext& ctx, tf::Id id);
-void DeleteReport(AppContext& ctx, tf::Id id);
+bool DeleteReport(AppContext& ctx, tf::Id id);  // false when not deleted (asked first)
 // The transactions behind a figure, in a modal card. `figure` is what the cell shows.
 // Modeless (screenshots): returns the card.
 wxWindow* ShowDrill(wxWindow* parent, AppContext& ctx, const tf::Drill& drill, tf::Money figure, bool modal = true);
@@ -77,6 +77,7 @@ private:
     ReportHeaderBand* header_ = nullptr;
     ReportOptions* options_ = nullptr;
     ReportCanvas* canvas_ = nullptr;
+    FlatButton* optsBtn_ = nullptr;
     FlatButton* saveBtn_ = nullptr;
     FlatButton* saveAsBtn_ = nullptr;
     std::shared_ptr<tf::Id> pendingSave_;

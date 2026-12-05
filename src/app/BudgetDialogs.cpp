@@ -1225,6 +1225,7 @@ bool DeleteBudget(wxWindow* parent, AppContext& ctx, tf::Id id) {
     auto& L = *ctx.ledger;
     auto b = tf::getBudget(L, id);
     if (!b) return false;
+    if (!ConfirmDelete(parent, quoted(theme::u8(b->name)), "Its amounts for every category go with it.")) return false;
     if (!runOp(parent, ctx, "Delete Budget", [id](tf::Ledger& l) { tf::deleteBudget(l, id); })) return false;
     status(ctx, L"Deleted " + quoted(theme::u8(b->name)) + L" and its amounts.  Ctrl+Z brings it back.");
     return true;

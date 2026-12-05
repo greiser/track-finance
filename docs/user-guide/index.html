@@ -1,0 +1,616 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="claude:viewport-fit-sides" content="cover">
+<title>Track Finance User Guide</title>
+<style>
+/* VOICE work: a reference manual read beside the app, scanned more than read
+   IDEA the app's own chrome: its navy sidebar becomes the guide's contents, its violet accent marks actions and keys
+   PICTURE the real register screenshot opens the guide; every section shows the screen it explains
+   COLOUR white ground, ink #161a2b, navy #1d2140 rail, violet #5b4ce6 accent, green #16865a for money in
+   TYPE Segoe UI Variable / Segoe UI (the app's own face), system-ui fallback; Cascadia/Consolas for keys
+   LAYOUT laptop: fixed contents rail left, 860px reading column; phone: contents fold into a details menu at top */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#11131f);--ink:light-dark(#161a2b,#e7e8f0);--mute:light-dark(#5a6075,#a3a7ba);--rule:light-dark(#e3e5ee,#2a2e44);--soft:light-dark(#f4f4fb,#1a1d2e);--rail:#1d2140;--railink:#c9cbe0;--acc:light-dark(#5b4ce6,#9d93ff);--accsoft:light-dark(#ecebfd,#26244a);--pos:light-dark(#16865a,#4fd19a);--warn:light-dark(#8a5a00,#f0c065);--warnsoft:light-dark(#fff6e0,#2e2714)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-behavior:smooth;scroll-padding-top:16px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,sans-serif;overflow-x:clip}
+a{color:var(--acc)}
+kbd{font:600 13px/1 "Cascadia Mono",Consolas,ui-monospace,monospace;background:var(--soft);border:1px solid var(--rule);border-bottom-width:2px;border-radius:5px;padding:2px 6px;white-space:nowrap}
+code{font:14px "Cascadia Mono",Consolas,ui-monospace,monospace;background:var(--soft);padding:1px 5px;border-radius:4px;overflow-wrap:anywhere}
+.ui{font-weight:600}
+.layout{display:grid;grid-template-columns:260px minmax(0,1fr)}
+nav.toc{position:sticky;top:0;height:100vh;overflow-y:auto;background:var(--rail);color:var(--railink);padding:24px 14px 40px}
+.brand{display:flex;align-items:center;gap:10px;color:#fff;font-weight:700;font-size:18px;padding:0 8px 18px}
+.brand b{display:grid;place-items:center;width:30px;height:30px;border-radius:8px;background:#5b4ce6;font-size:14px}
+nav.toc a{display:block;color:var(--railink);text-decoration:none;padding:6px 10px;border-radius:7px;font-size:14.5px}
+nav.toc a:hover{background:#2a2f57;color:#fff}
+nav.toc a.on{background:#5b4ce6;color:#fff}
+nav.toc .grp{font-size:12.5px;color:#8c90b4;padding:16px 10px 4px}
+.mtoc{display:none}
+main{padding-block:0 80px;padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.col{max-width:900px}
+header.hero{padding-block:48px 8px}
+h1{font-size:clamp(34px,4.4vw,50px);line-height:1.05;letter-spacing:-.02em;margin:0 0 14px}
+.lede{font-size:19px;color:var(--mute);max-width:44em;margin:0 0 26px}
+h2{font-size:30px;line-height:1.15;letter-spacing:-.015em;margin:72px 0 6px;padding-top:24px;border-top:1px solid var(--rule)}
+h2+.sub{color:var(--mute);margin:0 0 22px;font-size:17px}
+h3{font-size:20px;margin:36px 0 8px}
+p,li{max-width:44em}
+ul,ol{padding-left:1.3em}
+li{margin:4px 0}
+figure{margin:22px 0 28px}
+figure img{display:block;width:100%;height:auto;border:1px solid var(--rule);border-radius:10px;box-shadow:0 1px 2px rgba(20,20,50,.06)}
+figcaption{font-size:14px;color:var(--mute);margin-top:8px}
+.hero figure{margin-top:8px}
+.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}
+.pair figure{margin:12px 0}
+.start{display:grid;grid-template-columns:repeat(auto-fit,minmax(15em,1fr));gap:12px;margin:26px 0 10px;padding:0;list-style:none;counter-reset:s}
+.start li{counter-increment:s;background:var(--soft);border-radius:10px;padding:14px 16px 14px 52px;position:relative;margin:0;font-size:15px}
+.start li::before{content:counter(s);position:absolute;left:14px;top:13px;width:26px;height:26px;border-radius:50%;background:var(--acc);color:#fff;font-weight:700;display:grid;place-items:center;font-size:14px}
+.start b{display:block}
+.note{background:var(--accsoft);border-radius:10px;padding:12px 16px;margin:18px 0;max-width:46em}
+.warn{background:var(--warnsoft);color:var(--ink);border-radius:10px;padding:12px 16px;margin:18px 0;max-width:46em}
+.warn b{color:var(--warn)}
+.scroll{overflow-x:auto;margin:16px 0 22px}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th{text-align:left;font-weight:600;color:var(--mute);font-size:13.5px;border-bottom:2px solid var(--rule);padding:8px 10px}
+td{border-bottom:1px solid var(--rule);padding:8px 10px;vertical-align:top}
+td:first-child{white-space:nowrap}
+.keys td:first-child{width:1%}
+.keys h4{margin:0}
+.kgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 28px}
+.kgrid h3{margin-top:26px}
+footer{margin-top:64px;padding-top:18px;border-top:1px solid var(--rule);color:var(--mute);font-size:14px}
+@media(max-width:900px){.layout{display:block}nav.toc{display:none}.mtoc{display:block;position:sticky;top:0;z-index:5;background:var(--rail);color:#fff;padding:10px max(5vw,16px);margin-inline:calc(-1*max(5vw,16px))}.mtoc summary{cursor:pointer;font-weight:600;list-style:none;display:flex;justify-content:space-between}.mtoc summary::after{content:"Contents ▾";font-weight:400;color:var(--railink)}.mtoc nav{max-height:70vh;overflow-y:auto;padding:8px 0}.mtoc a{display:block;color:var(--railink);text-decoration:none;padding:7px 4px;border-bottom:1px solid #2a2f57}}
+@media(max-width:700px){.pair,.kgrid{grid-template-columns:minmax(0,1fr)}h2{font-size:26px}.lede{font-size:17px}table{font-size:13.5px}th,td{padding:6px 5px}td:first-child{white-space:normal}}
+@media print{nav.toc,.mtoc{display:none}.layout{display:block}h2{break-before:page}figure{break-inside:avoid}}
+</style>
+</head>
+<body>
+<div class="layout">
+<nav class="toc" aria-label="Contents">
+  <div class="brand"><b>tf</b>Track Finance guide</div>
+  <a href="#start">Getting started</a>
+  <a href="#window">The main window</a>
+  <div class="grp">Everyday money</div>
+  <a href="#accounts">Accounts</a>
+  <a href="#register">The register</a>
+  <a href="#splits">Split transactions</a>
+  <a href="#transfers">Transfers and card payments</a>
+  <a href="#reconcile">Reconciling</a>
+  <div class="grp">Planning</div>
+  <a href="#categories">Categories and taxes</a>
+  <a href="#budgets">Budgets</a>
+  <a href="#bills">Bills and income</a>
+  <div class="grp">Finding and keeping</div>
+  <a href="#find">Find and saved searches</a>
+  <a href="#attachments">Receipts and attachments</a>
+  <div class="grp">Investments</div>
+  <a href="#investments">Holdings and trades</a>
+  <a href="#prices">Prices</a>
+  <a href="#lots">Lots and capital gains</a>
+  <div class="grp">Data in and out</div>
+  <a href="#import">Importing</a>
+  <a href="#reports">Reports and dashboards</a>
+  <a href="#export">Export and printing</a>
+  <a href="#checks">Printing checks</a>
+  <div class="grp">Reference</div>
+  <a href="#keys">Keyboard shortcuts</a>
+  <a href="#faq">Questions and good to know</a>
+</nav>
+<main>
+<details class="mtoc"><summary>Track Finance guide</summary><nav aria-label="Contents" id="mnav"></nav></details>
+<div class="col">
+
+<header class="hero" id="top">
+  <h1>Track Finance user guide</h1>
+  <p class="lede">Everything the app does, screen by screen: accounts and the register, splits, reconciling, budgets, bills, investments, importing bank files and reports. Version 0.1.0 beta for Windows 10 and 11.</p>
+  <figure>
+    <img src="img/register.webp" width="1440" height="900" alt="The Checking register: account header with balances and a balance chart, toolbar, and transactions grouped by month.">
+    <figcaption>The register for a checking account. Screenshots throughout use the sample book, whose dates run to September 2026.</figcaption>
+  </figure>
+  <ol class="start">
+    <li><b>Unzip and run</b>Run <code>track-finance.exe</code>. Nothing to install.</li>
+    <li><b>Add an account</b><span class="ui">Add account</span> in the sidebar, or <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd>.</li>
+    <li><b>Bring in history</b>Import a bank file with <kbd>Ctrl</kbd>+<kbd>I</kbd>, or type transactions.</li>
+    <li><b>Set a budget</b>Give each category a monthly amount on the Budget screen.</li>
+    <li><b>Reconcile monthly</b>Match the account to your statement with <kbd>Ctrl</kbd>+<kbd>R</kbd>.</li>
+    <li><b>Undo anything</b><kbd>Ctrl</kbd>+<kbd>Z</kbd> reverses almost every change.</li>
+  </ol>
+</header>
+
+<h2 id="start">Getting started</h2>
+<p class="sub">Unzip, run, and your book is saved as you work.</p>
+<h3>Installing</h3>
+<p>Unzip the folder anywhere and run <code>track-finance.exe</code>. Keep every file in the folder together: the app needs the <code>.dll</code> files next to it. To remove the app, delete the folder (and your data folder, below, if you want your books gone too).</p>
+<h3>Books: where your data lives</h3>
+<p>Everything you enter is kept in a <b>book</b>, a single <code>.tfdb</code> file. On first launch the app creates <code>default.tfdb</code> in <code>%APPDATA%\TrackFinance</code>. AppData is hidden; to open it, paste <code>%APPDATA%\TrackFinance</code> into the File Explorer address bar and press Enter. The <code>-wal</code> and <code>-shm</code> files beside the book are normal while the app is open.</p>
+<ul>
+  <li><b>There is no Save command.</b> Every change is written to the book as you make it.</li>
+  <li><span class="ui">File › New Book</span> (<kbd>Ctrl</kbd>+<kbd>N</kbd>) creates an empty book; <span class="ui">File › Open Book</span> (<kbd>Ctrl</kbd>+<kbd>O</kbd>) opens another. If you pick an existing file for a new book and confirm the overwrite, that file is replaced with an empty book.</li>
+  <li>The app always starts on <code>default.tfdb</code>. A book you opened with File › Open is not reopened next time. You can also open a book by double-clicking it, or start the app with <code>track-finance.exe --db "path\to\book.tfdb"</code>.</li>
+  <li>To start over, close the app and delete the <code>%APPDATA%\TrackFinance</code> folder.</li>
+</ul>
+<h3>Try the sample book</h3>
+<p><span class="ui">File › Open Book</span> and choose <code>samples\sample-book.tfdb</code>: a year of checking, savings and card activity through 09/30/2026, a brokerage account with five holdings, a budget, bills and receipts. If the app's folder is somewhere you can't save (such as Program Files), it offers to <span class="ui">Save a copy…</span>, in Documents for example, and opens the copy. The original is not changed.</p>
+<p>The <code>samples</code> folder also has files to practise importing and reconciling: <code>sample.qif</code>, <code>checking_sep.ofx</code>, <code>checking_sep.csv</code>, <code>visa_sep.ofx</code>, <code>brokerage_sep.ofx</code>/<code>.qif</code>/<code>.csv</code> and <code>statement_sep.txt</code>.</p>
+<h3>Books you receive from someone else</h3>
+<p>A book is checked when it opens. One containing anything Track Finance did not create is refused with <span class="ui">Book not opened</span>, and you are offered <span class="ui">Open a cleaned copy…</span> with its accounts, transactions, budgets and attachments. Attachments in any book open only after asking, and programs or scripts never open.</p>
+<h3>Undo and redo</h3>
+<p><kbd>Ctrl</kbd>+<kbd>Z</kbd> undoes and <kbd>Ctrl</kbd>+<kbd>Y</kbd> redoes; the Edit menu names the step, for example <span class="ui">Undo Rename Account</span>. The app keeps the last 200 steps for the current session. History is cleared when you open another book.</p>
+<div class="note"><b>Deleting asks first.</b> Deleting a transaction, an account or category, a budget, a schedule, a saved search or report, or an attachment asks <i>Delete …?</i>: <kbd>Enter</kbd> deletes, <kbd>Esc</kbd> keeps it. Afterwards, <kbd>Ctrl</kbd>+<kbd>Z</kbd> still brings it back.</div>
+
+<h2 id="window">The main window</h2>
+<p class="sub">A sidebar to move around, a screen in the middle, messages at the bottom.</p>
+<ul>
+  <li><b>Sidebar:</b> Budget, Reports, All Accounts, Categories, Bills &amp; income (its red badge counts bills due), Import and Find. Under <span class="ui">ACCOUNTS</span> are your open accounts with balances; amounts owed show in pink. Hover a card to see its limit, available credit and an interest estimate. <span class="ui">Net worth</span> totals the listed accounts, and <span class="ui">Add account</span> creates one. <span class="ui">SAVED SEARCHES</span> appears once you save a search. The book's file name is at the bottom.</li>
+  <li>Right-click an account in the sidebar to open its register, add, edit, close or delete accounts. In the sidebar, <kbd>↑</kbd><kbd>↓</kbd> move, <kbd>Enter</kbd> opens, <kbd>Del</kbd> deletes the account or saved search (after asking) and <kbd>Shift</kbd>+<kbd>F10</kbd> opens the menu.</li>
+  <li><b>Status bar:</b> what just happened, often with the key that undoes it, and the number of transactions in the book.</li>
+  <li><b>Screens by key:</b> <kbd>Ctrl</kbd>+<kbd>1</kbd> Budget, <kbd>2</kbd> Register, <kbd>3</kbd> Accounts, <kbd>4</kbd> Reports, <kbd>5</kbd> Import, <kbd>6</kbd> Categories, <kbd>7</kbd> Bills &amp; income, <kbd>8</kbd> Attachments.</li>
+  <li>The first screen is Budget when the book has transactions, Import when it is empty.</li>
+</ul>
+
+<h2 id="accounts">Accounts</h2>
+<p class="sub">Bank, cash, cards, loans, investments and property, all in one tree.</p>
+<figure><img src="img/accounts.webp" width="1440" height="900" loading="lazy" alt="Accounts screen with assets, liabilities and net worth tiles, and the account tree with sparklines and balances."><figcaption>The Accounts screen (<kbd>Ctrl</kbd>+<kbd>3</kbd>).</figcaption></figure>
+<h3>The Accounts screen</h3>
+<ul>
+  <li>Tiles at the top: <b>Assets</b>, <b>Liabilities</b>, <b>Net worth</b> with its change this month, and <b>Net income</b> for the year. They are as of today; future-dated items are left out.</li>
+  <li>The tree lists every account with a trend sparkline, this month's change, its share of the section, the reconciled date and the balance. Closed accounts stay listed, dimmed, with a <span class="ui">CLOSED</span> chip. Cards with a limit show what's available and turn amber above 30% used and red above 90%.</li>
+  <li>The filter box (<kbd>Ctrl</kbd>+<kbd>F</kbd>) and the <span class="ui">All / Balance sheet / Income &amp; expense</span> buttons narrow the list.</li>
+  <li><kbd>Enter</kbd> or double-click opens an account's register, <kbd>F2</kbd> edits, <kbd>Del</kbd> deletes, <kbd>←</kbd>/<kbd>→</kbd> fold groups, and typing letters jumps to a name.</li>
+</ul>
+<h3>Adding an account</h3>
+<p>Click <span class="ui">Add account</span> in the sidebar, <span class="ui">+ New account</span> on the Accounts screen, or press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd>. Pick a type tile:</p>
+<div class="scroll"><table>
+<thead><tr><th>Tile</th><th>For</th><th>Extra fields</th></tr></thead>
+<tbody>
+<tr><td>Bank account</td><td>Checking, savings</td><td>Opening balance, account number</td></tr>
+<tr><td>Cash</td><td>Wallet, petty cash</td><td>Opening balance</td></tr>
+<tr><td>Investment</td><td>Brokerage, 401(k)</td><td>Opening cash, account number</td></tr>
+<tr><td>Property</td><td>House, car</td><td>Current value</td></tr>
+<tr><td>Credit card</td><td>A card you pay off</td><td>Amount owed, APR, credit limit</td></tr>
+<tr><td>Loan</td><td>Mortgage, auto loan</td><td>Amount owed, APR</td></tr>
+<tr><td>Category</td><td>Groceries, rent</td><td>An expense category (see <a href="#categories">Categories</a>)</td></tr>
+<tr><td>Income</td><td>Salary, interest</td><td>An income category</td></tr>
+</tbody></table></div>
+<div class="pair">
+<figure><img src="img/account_new.webp" width="1440" height="900" loading="lazy" alt="New account dialog with type tiles, name, opening balance and account number."><figcaption>New account.</figcaption></figure>
+<figure><img src="img/account_edit_credit.webp" width="1440" height="900" loading="lazy" alt="Editing a credit card with APR and credit limit fields."><figcaption>A credit card takes an APR and a credit limit.</figcaption></figure>
+</div>
+<ul>
+  <li><b>Name</b> is required and must be unique among its siblings. It can't contain <code>: [ ] / |</code>.</li>
+  <li><b>Opening balance</b> (with an <i>as of</i> date, today by default) is recorded as a cleared “Opening Balance” transaction. For cards and loans, enter the amount owed as a positive number.</li>
+  <li><b>Account number</b> is optional. Imports use it to recognise the account, and elsewhere it shows masked as <code>••1234</code>; the eye button reveals it.</li>
+  <li><b>APR</b> (cards and loans) can carry a <i>since</i> date. <b>Credit limit</b> is for credit cards.</li>
+  <li><b>On budget</b> decides whether spending from this account counts in the monthly budget. It is on by default for bank, cash and card accounts.</li>
+  <li>A summary line says exactly what will be created. After <span class="ui">Create account</span>, the new account's register opens.</li>
+</ul>
+<h3>Credit cards and loans</h3>
+<p>A card with a limit or APR shows <b>Available credit</b>, <b>Utilization</b> (with a 30% guide mark) and <b>APR</b> with an estimated monthly interest (amount owed × APR ÷ 12) in its register header. Cards have a <span class="ui">Pay card</span> button and loans a <span class="ui">Make payment</span> button; see <a href="#transfers">Transfers</a>.</p>
+<figure><img src="img/credit_header.webp" width="1440" height="900" loading="lazy" alt="Credit card register header showing available credit, utilization bar and APR with estimated interest."><figcaption>A credit card's header.</figcaption></figure>
+<h3>Editing, closing and deleting</h3>
+<ul>
+  <li><b>Edit</b> (<kbd>F2</kbd>) renames, moves the account under another parent and changes its details. History and reports are kept. The type is locked once transactions are posted.</li>
+  <li><b>Close</b> hides an account from the sidebar and pickers but keeps every transaction for reports. If it still has a balance, the dialog moves it to another account on a date you choose. A closed register is read-only.</li>
+  <li><b>Reopen</b> is immediate: right-click the account on the Accounts screen.</li>
+  <li><b>Delete</b> asks once, then removes an account with no transactions. If it has transactions, you choose between <i>Close it and keep its history</i> (recommended) and <i>Move all transactions, then delete</i>. An account that a bill or deposit schedule still uses can't be deleted until you change or delete the schedule.</li>
+</ul>
+<figure><img src="img/account_close.webp" width="1440" height="900" loading="lazy" alt="Close account dialog offering to move the remaining balance to another account."><figcaption>Closing an account that still has a balance.</figcaption></figure>
+
+<h2 id="register">The register</h2>
+<p class="sub">One account's transactions, newest first, where you add, edit and clear them.</p>
+<h3>The header and toolbar</h3>
+<ul>
+  <li>The header shows the balance (red when negative), the <b>Cleared balance</b> with the count of uncleared items, the <b>Reconciled</b> date, this month's activity, and a chart of the daily balance that marks the lowest point.</li>
+  <li>The toolbar has the status filter <span class="ui">All / Uncleared / Cleared / Reconciled</span>, a search box (<kbd>Ctrl</kbd>+<kbd>F</kbd>; it matches payee, memo, category, number, amount and date), the three view modes, <span class="ui">Show scheduled</span>, <span class="ui">Reconcile</span>, <span class="ui">Transfer</span> and <span class="ui">+ New transaction</span>. In a narrow window, Attach and Export move off the toolbar first; both are also on the File and Edit menus.</li>
+  <li>Columns: Date, Num, Payee, Category, Memo, attachments, Payment, Deposit, cleared ✓, Balance. Credit cards read <b>Charge</b> and <b>Payment</b>.</li>
+  <li>Transactions are grouped by month with totals. Click a month header to fold it.</li>
+</ul>
+<h3>Entering a transaction</h3>
+<figure><img src="img/register_entry.webp" width="1440" height="900" loading="lazy" alt="The entry row with a payee typed and the payee suggestions popup showing last category, use count and recent amounts."><figcaption>Typing a payee suggests its last category and amount, and shows what's left in the budget.</figcaption></figure>
+<p>In Basic mode the entry row sits above the list: Date, Num, Payee, Category, Memo, Payment, Deposit, then <span class="ui">Add</span>.</p>
+<ol>
+  <li><b>Date</b> starts as today and is kept after each save, so a batch of entries keeps its date. See <a href="#dates">date keys</a>.</li>
+  <li><b>Num</b> is optional. Type <kbd>+</kbd> for the next check number (one more than the highest in the account, or 1001 for the first), or <code>Print</code> to queue a check for <a href="#checks">printing</a>.</li>
+  <li><b>Payee</b> suggests up to six past payees as you type, even from initials (“rcg”). Each suggestion shows its last category, how often you used it and its last amount. <kbd>Tab</kbd> or <kbd>Enter</kbd> fills the category, amount and (if it repeats) memo from the last time. <kbd>↓</kbd> in an empty box lists your most-used payees.</li>
+  <li><b>Category</b> suggests categories with what's still available in this month's budget. Type a new name to create a category when you save (under Expenses, or Income for a deposit); <code>Parent:Child</code> creates it inside a parent. Type <code>Transfer : Savings</code> (or just <code>transfer savings</code>) to move money to another account instead. Text that starts with “Transfer” must name one of your open accounts: a mistyped name is refused rather than turned into a category.</li>
+  <li><b>Payment</b> or <b>Deposit</b>, then <kbd>Enter</kbd> saves. <kbd>Esc</kbd> closes a popup; a second <kbd>Esc</kbd> clears the row.</li>
+</ol>
+<p>Leaving Category empty uses the payee's last category, or <i>Uncategorized</i>. The strip under the row shows the category's budget for the month and the balance after this entry.</p>
+<h3 id="dates">Typing dates</h3>
+<p>Type <code>9/30/2026</code>, <code>2026-09-30</code> or <code>20260930</code>; two-digit years below 70 mean the 2000s. In any date box, <kbd>T</kbd> is today, <kbd>+</kbd>/<kbd>-</kbd> move a day and <kbd>PgUp</kbd>/<kbd>PgDn</kbd> a month. <kbd>Alt</kbd>+<kbd>↓</kbd> (or the calendar icon) opens a calendar where arrows move by day or week, <kbd>PgUp</kbd>/<kbd>PgDn</kbd> by month, <kbd>Ctrl</kbd>+<kbd>PgUp</kbd>/<kbd>PgDn</kbd> by year, and <kbd>Enter</kbd> picks.</p>
+<h3>Working with existing transactions</h3>
+<ul>
+  <li><b>Edit:</b> double-click or press <kbd>Enter</kbd>. A simple transaction loads into the entry row (the button says <span class="ui">Save</span>); a split opens the split editor in place.</li>
+  <li><b>Clear:</b> click the ✓ circle or press <kbd>Space</kbd>. A faint ring is uncleared, an outlined check cleared, a filled green check reconciled. Reconciled transactions are locked, and nothing in a closed account can change.</li>
+  <li><b>Delete:</b> <kbd>Del</kbd> asks <i>Delete “payee”?</i>; <kbd>Enter</kbd> deletes and <kbd>Ctrl</kbd>+<kbd>Z</kbd> brings it back.</li>
+  <li><b>Right-click</b> for: Edit, Mark cleared, Delete, attachments (attach, paste, link, view), <span class="ui">Make recurring…</span>, and show or hide scheduled items.</li>
+  <li>Drag a file onto a row to attach it. The paperclip column shows the count, or turns red if a linked file has gone missing.</li>
+  <li>Changing account clears the search and status filter.</li>
+</ul>
+<h3>Three ways to view a register</h3>
+<div class="scroll"><table>
+<thead><tr><th>Mode</th><th>Key</th><th>Shows</th></tr></thead>
+<tbody>
+<tr><td>Basic ledger</td><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>1</kbd></td><td>One line per transaction. A split reads “Split · N categories”; click it (or <kbd>→</kbd>) to unfold its lines.</td></tr>
+<tr><td>Auto-split</td><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>2</kbd></td><td>The selected transaction opens to show its lines. New transactions use the split editor.</td></tr>
+<tr><td>Transaction journal</td><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>3</kbd></td><td>Every transaction with all its lines as debits and credits, this account's line in bold.</td></tr>
+</tbody></table></div>
+<p>The mode is remembered for each account. Switch with the three icons on the toolbar or the View menu.</p>
+
+<h2 id="splits">Split transactions</h2>
+<p class="sub">One payment, several categories: Groceries 100 and a fee 20 from Checking is two lines.</p>
+<figure><img src="img/register_autosplit.webp" width="1440" height="900" loading="lazy" alt="Auto-split register with a paycheck opened to show Salary and five deductions with their percentages."><figcaption>Auto-split: the paycheck row is Checking's line, and the lines below are where the money came from and went.</figcaption></figure>
+<p>To enter a split, switch to Auto-split (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>2</kbd>) and click <span class="ui">+ New transaction</span>, or edit an existing split in any mode.</p>
+<h3>How the lines read</h3>
+<ul>
+  <li><b>Basic and Auto-split:</b> each line is a category (or another account) with its amount, as this account sees it. A payment from Checking of Groceries 100 and Bank Fees 20 is two lines, both under <b>Payment</b>. Checking's own line is not shown: it always takes the total (here 120.00, shown in the header), so the split is always balanced. The footer says <i>✓ Checking takes the total of the lines</i>.</li>
+  <li><b>Transaction journal:</b> every line is shown, Checking's included, with Payment as credit and Deposit as debit. Debits must equal credits; until they do the footer shows <i>Off by …</i>, and <span class="ui">Balance to…</span> puts the difference on an account you choose.</li>
+  <li>Switching modes while the editor is open moves the typed amounts to the new reading.</li>
+  <li>Once a side has two or more lines, each line shows its share of the total, for example 83.3% and 16.7%.</li>
+</ul>
+<h3>Keys in the split editor</h3>
+<p><kbd>Enter</kbd> saves, <kbd>Esc</kbd> cancels, <kbd>Ctrl</kbd>+<kbd>Ins</kbd> adds a line, <kbd>Ctrl</kbd>+<kbd>Del</kbd> removes the current one, and <kbd>Alt</kbd>+<kbd>↓</kbd> in an account box lists matching accounts. Account names complete as you type: <code>Groceries</code>, <code>Expenses:Groceries</code> and <code>Transfer : Savings</code> all work. A name that doesn't exist yet is marked <i>new category</i> and created when you save.</p>
+<p>Typing a payee on a new split brings back all the lines of that payee's last split, ready to adjust.</p>
+<figure><img src="img/register_journal.webp" width="1440" height="900" loading="lazy" alt="Transaction journal mode showing each transaction with all of its lines as debits and credits."><figcaption>Transaction journal mode.</figcaption></figure>
+
+<h2 id="transfers">Transfers and card payments</h2>
+<p class="sub">One entry that shows in both registers and moves both balances.</p>
+<div class="pair">
+<figure><img src="img/transfer.webp" width="1440" height="900" loading="lazy" alt="Transfer money dialog with From and To accounts, amount, date, payee and memo."><figcaption>Transfer (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd>).</figcaption></figure>
+<figure><img src="img/pay_card.webp" width="1440" height="900" loading="lazy" alt="Pay card dialog with the amount owed filled in and the account last used to pay."><figcaption>Pay card fills in what's owed.</figcaption></figure>
+</div>
+<ul>
+  <li>Open it with the register's <span class="ui">Transfer</span> button or <span class="ui">Edit › Transfer Between Accounts</span>. Choose <b>From</b> and <b>To</b> (each shows its balance), the amount, date, and an optional payee and memo. A summary says which balance goes up and which goes down.</li>
+  <li>Transfers work between open bank, cash, card, loan and property accounts. To move cash into or out of an investment account, use <span class="ui">Transfer cash in/out</span> on its Holdings screen.</li>
+  <li><span class="ui">Pay card</span> (cards) and <span class="ui">Make payment</span> (loans) open the same dialog with the amount owed filled in and the account you paid from last time.</li>
+  <li>In the register you can also type <code>Transfer : Credit Card</code> as the category.</li>
+</ul>
+
+<h2 id="reconcile">Reconciling</h2>
+<p class="sub">Check the register against your statement, once a month.</p>
+<figure><img src="img/reconcile.webp" width="1440" height="900" loading="lazy" alt="Reconcile screen with statement date and ending balance, summary cards, and the list of transactions to tick."><figcaption>Reconcile (<kbd>Ctrl</kbd>+<kbd>R</kbd>). Try it with Checking in the sample book and <code>samples\statement_sep.txt</code>.</figcaption></figure>
+<ol>
+  <li>Open the account's register and press <kbd>Ctrl</kbd>+<kbd>R</kbd> (or <span class="ui">Reconcile</span>).</li>
+  <li>Enter the <b>Statement date</b> and <b>Ending balance</b>. If you imported a bank file, its closing date and balance are filled in; otherwise they start as today and the current cleared balance, so type the real figure from your statement.</li>
+  <li>Tick each item that appears on the statement (click or <kbd>Space</kbd>). Imported items already ticked show <i>On statement</i>; one marked <i>Bank has it</i> is in the bank file but unticked.</li>
+  <li>Watch the <b>Difference</b>. When it is off, the status line suggests which item to tick or untick. <span class="ui">Add … adjustment</span> records the difference as a transaction if you can't find it.</li>
+  <li><span class="ui">Finish reconcile</span> (<kbd>Ctrl</kbd>+<kbd>Enter</kbd>) needs a difference of 0.00. Ticked items become reconciled and locked.</li>
+</ol>
+<p><span class="ui">Finish later</span> keeps your progress: ticked items become cleared. With either button, an item you leave unticked that is dated within the statement period becomes uncleared (it isn't on this statement), while items dated after the statement keep their state. The <b>Bank-to-book proof</b> at the bottom shows the statement balance less outstanding withdrawals, plus deposits in transit, against your register.</p>
+
+<h2 id="categories">Categories and taxes</h2>
+<p class="sub">Income and expense categories, with subcategories, budgets and tax lines.</p>
+<figure><img src="img/categories.webp" width="1440" height="900" loading="lazy" alt="Categories screen with the category tree, usage counts, and a detail panel with a 12-month spending chart."><figcaption>Categories (<kbd>Ctrl</kbd>+<kbd>6</kbd>).</figcaption></figure>
+<ul>
+  <li>Filter with the search box (<kbd>Ctrl</kbd>+<kbd>F</kbd>) and the chips <span class="ui">All / Expenses / Income / Unused / Tax related</span>. <span class="ui">Show hidden</span> includes hidden ones.</li>
+  <li>Select a category to see its transaction count, year-to-date total, this month's spending and budget, and a 12-month chart.</li>
+  <li><kbd>Ins</kbd> adds a category, <kbd>Shift</kbd>+<kbd>Ins</kbd> a subcategory of the selected one, <kbd>F2</kbd> edits or renames, <kbd>Ctrl</kbd>+<kbd>H</kbd> hides, <kbd>Ctrl</kbd>+<kbd>M</kbd> merges, <kbd>Del</kbd> deletes.</li>
+  <li><b>New category</b> (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>G</kbd>): name, Expense or Income, parent, a monthly budget (expenses), a description and a tax line.</li>
+  <li><b>Hide</b> keeps a category's history but leaves it out of pickers and the budget.</li>
+  <li><b>Merge</b> moves every transaction into another category of the same type and removes this one.</li>
+  <li><b>Delete</b> asks once, then removes an unused category. If it is in use, you choose where its transactions and budget amounts go, and <kbd>Ctrl</kbd>+<kbd>Z</kbd> puts everything back.</li>
+  <li>A category's type (Expense or Income) is locked once it is used; merge it into one of the other type instead.</li>
+</ul>
+<div class="pair">
+<figure><img src="img/category_new.webp" width="1440" height="900" loading="lazy" alt="New category dialog with name, type, parent, budget and tax line."><figcaption>New category.</figcaption></figure>
+<figure><img src="img/tax_summary.webp" width="1440" height="900" loading="lazy" alt="Tax summary dialog totalling tax-related categories by form and line."><figcaption>Tax summary (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd>).</figcaption></figure>
+</div>
+<h3>Tax summary</h3>
+<p>Give a category a tax line in its edit dialog, then <span class="ui">Tools › Tax Summary</span> totals the tax-related categories by form and line, for this year to date or all of last year. <span class="ui">Copy</span> puts the table on the clipboard for a spreadsheet, and <span class="ui">Map categories…</span> opens Categories showing just the tax-related ones.</p>
+
+<h2 id="budgets">Budgets</h2>
+<p class="sub">Give every dollar a job: unspent money carries into next month.</p>
+<figure><img src="img/budget.webp" width="1440" height="900" loading="lazy" alt="Budget screen with a month strip, category rows of carried in, budgeted, spent and available, and a To Budget panel."><figcaption>The budget (<kbd>Ctrl</kbd>+<kbd>1</kbd>).</figcaption></figure>
+<ul>
+  <li>Each category row shows <b>Carried in</b> from last month, <b>Budgeted</b>, <b>Spent</b> and <b>Available</b>, with a bar of how much is used. Unspent money carries forward; overspending is taken from next month's To Budget.</li>
+  <li>Click a Budgeted amount (or press <kbd>Enter</kbd>) to type. Sums like <code>100+40-15</code> work, and <code>+25</code> or <code>-25</code> adjusts the current amount. <kbd>Enter</kbd> or <kbd>Tab</kbd> saves and moves to the next category; <kbd>Esc</kbd> cancels.</li>
+  <li><kbd>PgUp</kbd>/<kbd>PgDn</kbd> change month and <kbd>Home</kbd> returns to this month.</li>
+  <li><b>To Budget</b> on the right is the money not yet assigned. <i>Every dollar has a job</i> means it's zero. The <b>Overspent</b> list has <span class="ui">Cover</span> buttons to move money from elsewhere.</li>
+  <li><b>Quick budget</b> fills every category at once: <span class="ui">Copy last month's budget</span> or <span class="ui">Average spent, last 3 months</span>. One <kbd>Ctrl</kbd>+<kbd>Z</kbd> undoes it.</li>
+  <li><b>Cash check</b> confirms the budget agrees with your on-budget account balances.</li>
+</ul>
+<h3>Several budgets</h3>
+<p>A book can hold several named budgets, such as a lean plan and a normal one. They share transactions and categories but each has its own amounts. Switch with the name at the top left of the Budget screen or <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>1</kbd>…<kbd>9</kbd>.</p>
+<ul>
+  <li><b>New budget</b> (<kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>B</kbd>) covers 12 months from the month you pick. Start from a copy of another budget, from actual spending (average of 3, 6 or 12 months, or the same months last year), or blank, optionally scaled by a percentage.</li>
+  <li><b>Manage budgets</b> (<kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>M</kbd>) renames, duplicates, deletes and sets the <b>default</b> budget. The default is the one reports use, whichever budget is open.</li>
+  <li><span class="ui">Budget › Compare With</span> adds a column for another budget beside the open one.</li>
+</ul>
+<div class="pair">
+<figure><img src="img/budget_new.webp" width="1440" height="900" loading="lazy" alt="New budget dialog with name, year, start-from options and scale."><figcaption>New budget.</figcaption></figure>
+<figure><img src="img/budget_compare.webp" width="1440" height="900" loading="lazy" alt="Budget screen comparing two budgets side by side."><figcaption>Comparing two budgets.</figcaption></figure>
+</div>
+
+<h2 id="bills">Bills and income</h2>
+<p class="sub">Recurring bills, paychecks and loans, with what's due and your balance afterwards.</p>
+<figure><img src="img/schedules.webp" width="1440" height="900" loading="lazy" alt="Bills and income screen listing schedules by status with amounts due, next dates and projected balances."><figcaption>Bills &amp; income (<kbd>Ctrl</kbd>+<kbd>7</kbd>).</figcaption></figure>
+<ul>
+  <li>The header shows how many items are due or overdue, money out and in over the next 30 days, and each account's projected balance 30 days ahead.</li>
+  <li>Schedules are listed as <i>Needs attention</i>, <i>Next 30 days</i>, <i>Later</i>, and <i>Paused and ended</i>. Filter with <span class="ui">All / Bills / Income / Transfers</span>.</li>
+  <li>For the selected schedule: <span class="ui">Enter now</span> (<kbd>E</kbd>), <span class="ui">Skip</span> (<kbd>S</kbd>), <span class="ui">Edit…</span> (<kbd>Enter</kbd>), <span class="ui">Pause</span> (<kbd>P</kbd>) and <span class="ui">Delete</span>. Entered transactions stay even if you delete the schedule.</li>
+</ul>
+<h3>Creating a schedule</h3>
+<p><span class="ui">+ New schedule</span> (<kbd>Ins</kbd>), or right-click a transaction in a register › <span class="ui">Make recurring…</span>, which counts that transaction as the first payment.</p>
+<ul>
+  <li><b>What:</b> payee, name, type (Payment, Deposit or Transfer), amount (<i>Exactly</i> or <i>About</i> for bills that vary), account, category or a split, and memo.</li>
+  <li><b>When:</b> repeats once, daily, weekly, twice a month, monthly (by date or weekday, such as the last Friday) or yearly, every N periods; start and end (never, on a date, or after N times).</li>
+  <li><b>Weekends:</b> keep the date, or move to the business day before or after (US holidays count too).</li>
+  <li><b>When due:</b> <i>Remind me</i> or <i>Enter automatically</i>, a number of days ahead (3 by default).</li>
+  <li>A preview lists the next dates as you go.</li>
+</ul>
+<div class="pair">
+<figure><img src="img/schedule_edit.webp" width="1440" height="900" loading="lazy" alt="Schedule editor with what and when sections and a preview of next dates."><figcaption>Editing a schedule.</figcaption></figure>
+<figure><img src="img/schedule_due.webp" width="1440" height="900" loading="lazy" alt="Bills and income due panel listing overdue and upcoming items with Enter, Skip and Postpone."><figcaption>Review due bills (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>R</kbd>).</figcaption></figure>
+</div>
+<h3>Reviewing what's due</h3>
+<p>When a book opens, automatic schedules are entered, then (at most once a day) the <b>Since you last opened this book</b> panel lists what's overdue, due today and coming up. Adjust the date or amount on any row and choose <span class="ui">Enter</span>, <span class="ui">Skip</span> or <span class="ui">Postpone</span>. <span class="ui">Enter all</span> enters every row listed, including those coming up. Open the panel any time with <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>R</kbd>.</p>
+<h3>Loans</h3>
+<p><span class="ui">Tools › Loan Payments…</span> (or <span class="ui">Loan…</span> on Bills &amp; income) sets up a loan from its amount, APR and term. It computes the monthly payment, splits each payment into principal and interest (with optional escrow), and can create the loan account with the amount owed. <span class="ui">Amortization…</span> shows the full table.</p>
+<h3>Scheduled items in registers</h3>
+<p>Upcoming items for the next 30 days appear faded above a register's transactions, with the projected balance; <kbd>Enter</kbd> enters one early and <kbd>Del</kbd> skips it. Turn them on or off with <span class="ui">Show scheduled</span> or <span class="ui">View › Scheduled Transactions in Registers</span>.</p>
+
+<h2 id="find">Find and saved searches</h2>
+<p class="sub">Search every account at once, then act on the results.</p>
+<figure><img src="img/find_results.webp" width="1440" height="900" loading="lazy" alt="Find screen with search criteria and a results table with totals of money in and out."><figcaption>Find (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd>).</figcaption></figure>
+<ul>
+  <li><b>Criteria:</b> words (in payee, memo, category or number), amount (equals, between, more or less than), date range, accounts, status, categories (with subcategories) and type (transfer, split, investment, with or without an attachment). Match all criteria or any.</li>
+  <li>Results update as you type, with money in, money out and net. Click a column heading to sort.</li>
+  <li>With results selected (<kbd>Shift</kbd>-click or <kbd>Ctrl</kbd>+<kbd>A</kbd> for several): <kbd>Enter</kbd> opens in the register, <kbd>F2</kbd> edits, <kbd>C</kbd> recategorizes, <kbd>Space</kbd> marks cleared, <kbd>Del</kbd> deletes (after asking), <kbd>Ctrl</kbd>+<kbd>E</kbd> exports.</li>
+  <li><b>Save search</b> (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd>) adds it to the sidebar under <span class="ui">SAVED SEARCHES</span> and to the Find menu. Change a saved search, then <span class="ui">Save changes</span> or <span class="ui">Save as new…</span>.</li>
+</ul>
+
+<h2 id="attachments">Receipts and attachments</h2>
+<p class="sub">Keep receipts, invoices and statements with the transaction they belong to.</p>
+<ul>
+  <li><b>Attach a file:</b> drag it onto a register row, or select the transaction and press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd>. Files up to 200 MB are stored inside the book.</li>
+  <li><b>Paste:</b> <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd> attaches a copied file or a screenshot from the clipboard.</li>
+  <li><b>Link</b> instead of storing: <span class="ui">Edit › Link Document to Transaction…</span> takes a file path or web address. If a linked file moves, its paperclip turns red.</li>
+  <li>The viewer shows images and PDFs with zoom and pages, and can open, save, replace, rename or remove an attachment. Give each one a type: receipt, invoice, statement, warranty, tax or other.</li>
+  <li><b>All attachments</b> (<kbd>Ctrl</kbd>+<kbd>8</kbd>) lists every one with search and type filters. <span class="ui">Transactions without a receipt →</span> finds the ones still missing.</li>
+  <li>For safety, Office documents, network paths and web links ask before opening, and programs or scripts never open.</li>
+</ul>
+<div class="pair">
+<figure><img src="img/attach.webp" width="1440" height="900" loading="lazy" alt="Attachment viewer showing a receipt image with its details."><figcaption>The attachment viewer.</figcaption></figure>
+<figure><img src="img/attachments.webp" width="1440" height="900" loading="lazy" alt="Attachments list of every attachment in the book."><figcaption>Every attachment (<kbd>Ctrl</kbd>+<kbd>8</kbd>).</figcaption></figure>
+</div>
+
+<h2 id="investments">Holdings and trades</h2>
+<p class="sub">Shares, prices, cost basis and gains for each investment account.</p>
+<figure><img src="img/holdings.webp" width="1440" height="900" loading="lazy" alt="Holdings screen with cash, holdings value, unrealized and realized gain, a holdings table and the transaction history."><figcaption>An investment account opens on its holdings.</figcaption></figure>
+<ul>
+  <li>Create an <b>Investment</b> account, then open it from the sidebar. The header shows cash, the market value of holdings, unrealized gain and this year's realized gain and income.</li>
+  <li>The holdings table lists shares, price (and its date), market value, cost basis, gain or loss and share of the account, then uninvested cash and the total.</li>
+  <li>Below it is every investment transaction with its realized gain and the cash balance. <kbd>Enter</kbd> edits, <kbd>Del</kbd> deletes, <kbd>Ins</kbd> starts a buy.</li>
+</ul>
+<h3>Recording trades and income</h3>
+<p>Use the toolbar buttons, the Investments menu, or single keys while the table has focus: <kbd>B</kbd> buy, <kbd>S</kbd> sell, <kbd>D</kbd> dividend, <kbd>P</kbd> enter prices, <kbd>U</kbd> update online, <kbd>H</kbd> price history, <kbd>L</kbd> lots.</p>
+<div class="scroll"><table>
+<thead><tr><th>Action</th><th>Key</th><th>What it records</th></tr></thead>
+<tbody>
+<tr><td>Buy</td><td><kbd>Ctrl</kbd>+<kbd>B</kbd></td><td>Shares and price; commission is added to the cost basis. A new ticker adds the security (known tickers fill in their name).</td></tr>
+<tr><td>Sell</td><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>B</kbd></td><td>Shares and price; commission comes off the proceeds. The gain goes to Income › Capital Gains.</td></tr>
+<tr><td>Dividend</td><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd></td><td>Cash paid to the account, to Income › Dividends.</td></tr>
+<tr><td>Reinvest</td><td><kbd>Ctrl</kbd>+<kbd>T</kbd></td><td>A dividend used to buy more shares. <span class="ui">Investments › Reinvest and Other Actions</span> opens the form here; its tabs reach every other action.</td></tr>
+<tr><td>Interest, Fee</td><td>More actions</td><td>Cash to Income › Interest, or to Expenses › Investment Fees.</td></tr>
+<tr><td>Transfer</td><td>More actions</td><td>Cash in from, or out to, another account.</td></tr>
+<tr><td>Add / remove shares</td><td>More actions</td><td>Shares moved in or out with no cash, such as from another broker (with their cost basis).</td></tr>
+<tr><td>Split</td><td>More actions</td><td>A stock split, such as 2 new shares for every 1 held.</td></tr>
+</tbody></table></div>
+<p>The form's summary shows the effect before you save: proceeds, cost basis, realized gain, and cash and shares before and after. If cash would go negative, it warns and the button reads <span class="ui">… anyway</span>.</p>
+<div class="pair">
+<figure><img src="img/holding_buy.webp" width="1440" height="900" loading="lazy" alt="Buy form with security, shares, price, commission and a live summary."><figcaption>Buy.</figcaption></figure>
+<figure><img src="img/holding_sell.webp" width="1440" height="900" loading="lazy" alt="Sell form with lot choice and realized gain in the summary."><figcaption>Sell, with the realized gain.</figcaption></figure>
+</div>
+
+<h2 id="prices">Prices</h2>
+<p class="sub">Update online with one key, or type prices yourself.</p>
+<ul>
+  <li><b>Update online</b> (<kbd>F9</kbd>) fetches prices from Yahoo Finance, then Nasdaq. No account or key is needed. You can stop it, hide it while it runs, retry failures or undo the whole update. Prices you typed are never replaced.</li>
+  <li><b>Enter by hand</b> (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>): type new prices as of a date; empty ones stay as they are.</li>
+  <li><b>Price history</b> (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd>) charts a security over 1 month to all time, with its 52-week range and your average cost. Add or change a price, or <span class="ui">Fill a year of history</span>.</li>
+  <li><b>Quote settings</b> (<span class="ui">Investments › Online Quote Settings…</span>): choose the source order, update when the book opens, and set a quote symbol for each security. Use exchange suffixes such as <code>VOD.L</code> or <code>RY.TO</code>, and turn quotes off for a fund without a ticker.</li>
+</ul>
+<div class="pair">
+<figure><img src="img/quotes_update.webp" width="1440" height="900" loading="lazy" alt="Update prices online panel with new prices, day change and effect on net worth."><figcaption>Updating prices (<kbd>F9</kbd>).</figcaption></figure>
+<figure><img src="img/price_history.webp" width="1440" height="900" loading="lazy" alt="Price history chart for a security with a list of prices."><figcaption>Price history.</figcaption></figure>
+</div>
+
+<h2 id="lots">Lots and capital gains</h2>
+<p class="sub">Choose which shares a sale used, and see short- and long-term gains.</p>
+<figure><img src="img/lots.webp" width="1440" height="900" loading="lazy" alt="Lots screen for a holding listing each purchase lot and each sale with its realized gain."><figcaption>Lots (<kbd>Ctrl</kbd>+<kbd>L</kbd>).</figcaption></figure>
+<ul>
+  <li>Each purchase is a lot: date, shares bought and remaining, cost, market value, unrealized gain, and holding period. Shares held more than a year are long term.</li>
+  <li><b>Lot method for new sales</b>, per account: first in first out (the default), last in first out, highest cost first, lowest cost first, or specific lots chosen at each sale. Past sales keep their lots.</li>
+  <li><span class="ui">Change lots of sale…</span> (<kbd>C</kbd>) reassigns a past sale's lots, filled by a method or by hand. Cash doesn't change; the realized gain is recalculated. <kbd>Ctrl</kbd>+<kbd>Z</kbd> restores the previous lots.</li>
+  <li>The <b>Capital gains</b> report lists every sale by lot, short and long term.</li>
+</ul>
+
+<h2 id="import">Importing</h2>
+<p class="sub">Bank and brokerage files in, reviewed before anything changes.</p>
+<figure><img src="img/import.webp" width="1440" height="900" loading="lazy" alt="Import review for a bank statement with new, matched and already imported transactions and the statement balance."><figcaption>Reviewing a bank statement before importing.</figcaption></figure>
+<p>Choose <span class="ui">File › Import Statement, CSV or QIF…</span> (<kbd>Ctrl</kbd>+<kbd>I</kbd>), or drop a file on the Import screen (<kbd>Ctrl</kbd>+<kbd>5</kbd>). OFX, QFX, QIF and CSV files are accepted, plus <code>.txt</code> files in any of those formats.</p>
+<h3>Bank statements (OFX, QFX)</h3>
+<ul>
+  <li>The account is found by its number, or by the account you used last time for that file. You can change it.</li>
+  <li>The review sorts every transaction into <b>New</b> (added as cleared; check the category), <b>Matched to register</b> (an uncleared entry with the same amount within 5 days, now marked cleared), <b>Already imported</b> (skipped) and <b>In register, not on statement</b> (for information).</li>
+  <li>Payees are matched to your existing ones by their words, and new ones get the category that payee last used.</li>
+  <li>Untick any row to leave it out this time. The <span class="ui">Import</span> button says exactly what will happen, such as <i>Import: add 1, clear 16</i>.</li>
+</ul>
+<h3>CSV files</h3>
+<p>The columns are detected and the bank is often recognised (Chase, Bank of America, Capital One, American Express, Citi, Discover, Wells Fargo, Ally). On the mapping screen, check:</p>
+<ul>
+  <li>The role of each column: date, payee, amount (or separate debit and credit columns), memo, category, check number, balance.</li>
+  <li>Date and number formats, delimiter, encoding, lines to skip and the header row.</li>
+  <li><span class="ui">Flip signs</span> for files that show money out as positive.</li>
+</ul>
+<p>Messages such as <i>All 21 rows read cleanly</i> confirm the mapping. The mapping is saved as a <b>profile</b>, so the next file with the same columns skips this step. Manage profiles in <span class="ui">File › CSV Import Profiles…</span>.</p>
+<div class="pair">
+<figure><img src="img/csv_map.webp" width="1440" height="900" loading="lazy" alt="CSV mapping screen with detected columns, date format and totals."><figcaption>Mapping a CSV file's columns.</figcaption></figure>
+<figure><img src="img/import_brokerage.webp" width="1440" height="900" loading="lazy" alt="Brokerage import review listing buys, a sale, dividends and new securities."><figcaption>A brokerage statement.</figcaption></figure>
+</div>
+<h3>Brokerage files</h3>
+<p>Import OFX, investment QIF or brokerage CSV exports (Fidelity, Schwab, Vanguard, E*TRADE) into an Investment account. Buys, sales, dividends and reinvestments become holdings with cost basis; securities are matched by ticker or CUSIP, and new ones are listed before they are created.</p>
+<h3>QIF</h3>
+<p>A whole-book QIF (from another app) creates its accounts, categories and paired transfers. A single-account QIF is reviewed like a bank statement.</p>
+<div class="note"><b>Nothing changes until you import.</b> <span class="ui">Cancel</span> or <kbd>Esc</kbd> at any step leaves the book as it was. After importing, <span class="ui">Undo import</span> or <kbd>Ctrl</kbd>+<kbd>Z</kbd> reverts all of it, and <span class="ui">Reconcile now</span> goes straight to reconciling.</div>
+
+<h2 id="reports">Reports and dashboards</h2>
+<p class="sub">Click any figure to see the transactions behind it.</p>
+<figure><img src="img/reports_home.webp" width="1440" height="900" loading="lazy" alt="Reports home with key figures and report tiles grouped by subject."><figcaption>Reports home (<kbd>Ctrl</kbd>+<kbd>4</kbd>).</figcaption></figure>
+<div class="scroll"><table>
+<thead><tr><th>Report</th><th>Shows</th></tr></thead>
+<tbody>
+<tr><td>Income statement</td><td>Income and expenses by category with subtotals; one total or each month or quarter; compare with the previous period or last year.</td></tr>
+<tr><td>Cash flow</td><td>Money in and out of your accounts, by category and by account.</td></tr>
+<tr><td>Budget vs actual</td><td>Budgeted, actual, difference and % used for the month and year to date.</td></tr>
+<tr><td>Transaction report</td><td>Any transactions, filtered, grouped and subtotalled, with running totals and splits. <span class="ui">+ New custom report</span> starts here.</td></tr>
+<tr><td>Balance sheet</td><td>What you own and owe on a date, investments at market value.</td></tr>
+<tr><td>Account summary</td><td>Opening, change and closing balance of every account.</td></tr>
+<tr><td>Average daily balance</td><td>Average, lowest and highest end-of-day balance per account.</td></tr>
+<tr><td>Investment portfolio</td><td>Shares, price, value, cost and unrealized gain per holding.</td></tr>
+<tr><td>Capital gains</td><td>Realized gains per sale and lot, short and long term.</td></tr>
+<tr><td>Trial balance, General journal</td><td>Every account as a debit or credit; every transaction with all its splits.</td></tr>
+<tr><td>Charts and dashboards</td><td>Income vs expense by month, expenses by category, net worth over time; Spending, Income vs Expense and Net Worth dashboards.</td></tr>
+</tbody></table></div>
+<h3>Changing a report</h3>
+<ul>
+  <li><span class="ui">Hide/Show options</span> (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd>) opens the panel: period (this month through last 12 months, all dates or custom), comparison, columns, budget, accounts, account levels, and rows with zero. The transaction report adds grouping, sorting, subtotals, running totals, splits, categories, payees, amounts and status.</li>
+  <li><b>Drill down:</b> click a figure, tile or chart bar (or press <kbd>Enter</kbd>) to list the transactions that add up to it, then <span class="ui">Open in register</span>.</li>
+  <li><b>Save report</b> (<kbd>Ctrl</kbd>+<kbd>S</kbd>) keeps your version under a name; <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> saves a copy. Saved reports appear on Reports home and at the end of the Reports menu, where they can be renamed, duplicated or deleted.</li>
+  <li><span class="ui">‹ All reports</span> (<kbd>Backspace</kbd>) returns to Reports home.</li>
+</ul>
+<div class="pair">
+<figure><img src="img/report_pnl.webp" width="1440" height="900" loading="lazy" alt="Income statement report by month with the options panel."><figcaption>Income statement by month.</figcaption></figure>
+<figure><img src="img/reports_spending.webp" width="1440" height="900" loading="lazy" alt="Spending dashboard with a donut of categories and monthly trend."><figcaption>Spending dashboard.</figcaption></figure>
+</div>
+<h3>General journal</h3>
+<p><span class="ui">Tools › General Journal</span> (<kbd>Ctrl</kbd>+<kbd>J</kbd>) lists every transaction with all its splits as debits and credits, for a period and the accounts you choose, with totals that must agree. <kbd>Enter</kbd> opens a transaction in its register.</p>
+
+<h2 id="export">Export and printing</h2>
+<p class="sub">Any list or report to CSV, PDF or a web page; the whole book to QIF.</p>
+<figure><img src="img/export.webp" width="1440" height="900" loading="lazy" alt="Export dialog with CSV, PDF and web page for the current view, and QIF, transactions and account list for the whole book."><figcaption>Export (<kbd>Ctrl</kbd>+<kbd>E</kbd>).</figcaption></figure>
+<ul>
+  <li><b>This view:</b> CSV for spreadsheets, PDF to share (<kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>P</kbd>), or a web page. Options: numbers as shown or raw, UTF-8 with BOM (for Excel), include split lines, and orientation and fit-to-width for PDF. <span class="ui">Copy to clipboard</span> pastes straight into a spreadsheet.</li>
+  <li><b>Whole book:</b> QIF to move to another app (investment holdings go as their money postings), every transaction to CSV, or the account list with balances.</li>
+  <li><b>Print</b> (<kbd>Ctrl</kbd>+<kbd>P</kbd>) shows a preview with printer, orientation, margins, fit to width, repeated headers and page numbers. <span class="ui">Save as PDF…</span> works without a printer.</li>
+</ul>
+
+<h2 id="checks">Printing checks</h2>
+<p class="sub">Type “Print” as the check number, then print them together.</p>
+<figure><img src="img/check_print.webp" width="1440" height="900" loading="lazy" alt="Print checks dialog with the checks to print, first check number, style and a preview of the sheet."><figcaption>Print checks (<kbd>Ctrl</kbd>+<kbd>K</kbd>).</figcaption></figure>
+<ol>
+  <li>Enter a payment with <code>Print</code> in the Num column. The register shows <span class="ui">Print checks (N)</span>.</li>
+  <li>Open <span class="ui">File › Print Checks</span>, tick the checks, and enter the number printed on the first blank check.</li>
+  <li>Choose the style (standard, 3 per page, or voucher with stubs) and how many checks are left on the first sheet. Payee addresses are remembered.</li>
+  <li>Use <span class="ui">Print alignment page…</span> and the Across/Down nudges (in inches) to line up with your stock. Print, or save as PDF.</li>
+  <li>Afterwards, say which check misprinted, if any. The rest get their numbers; misprinted ones stay marked Print.</li>
+</ol>
+
+<h2 id="keys">Keyboard shortcuts</h2>
+<p class="sub">The app can be used entirely from the keyboard. Menus list these too.</p>
+<div class="kgrid">
+<div>
+<h3>Anywhere</h3>
+<div class="scroll"><table class="keys"><tbody>
+<tr><td><kbd>Ctrl</kbd>+<kbd>1</kbd> … <kbd>7</kbd></td><td>Budget, Register, Accounts, Reports, Import, Categories, Bills &amp; income</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>8</kbd></td><td>All attachments</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Y</kbd></td><td>Undo / redo</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>N</kbd> / <kbd>Ctrl</kbd>+<kbd>O</kbd></td><td>New book / open book</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd></td><td>New account</td></tr>
+<tr><td><kbd>F2</kbd></td><td>Edit the selected item</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>I</kbd></td><td>Import a file</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>R</kbd></td><td>Reconcile</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd></td><td>Transfer</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd></td><td>Find</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>R</kbd></td><td>Review due bills</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd> / <kbd>G</kbd></td><td>Category list / new category</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd></td><td>Tax summary</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>J</kbd></td><td>General journal</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>E</kbd> / <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>P</kbd></td><td>Export / export as PDF</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>P</kbd> / <kbd>Ctrl</kbd>+<kbd>K</kbd></td><td>Print / print checks</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>B</kbd> / <kbd>M</kbd></td><td>New budget / manage budgets</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>1</kbd> … <kbd>9</kbd></td><td>Open budget 1 to 9</td></tr>
+</tbody></table></div>
+</div>
+<div>
+<h3>Register</h3>
+<div class="scroll"><table class="keys"><tbody>
+<tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>1</kbd> / <kbd>2</kbd> / <kbd>3</kbd></td><td>Basic, Auto-split, Journal</td></tr>
+<tr><td><kbd>Enter</kbd></td><td>Edit (or save, while editing)</td></tr>
+<tr><td><kbd>Space</kbd></td><td>Cleared / uncleared</td></tr>
+<tr><td><kbd>Del</kbd></td><td>Delete (asks first; <kbd>Ctrl</kbd>+<kbd>Z</kbd> undoes)</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>F</kbd></td><td>Search this register</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd> / <kbd>V</kbd></td><td>Attach a file / paste as attachment</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>Ins</kbd> / <kbd>Ctrl</kbd>+<kbd>Del</kbd></td><td>Split editor: add / remove a line</td></tr>
+<tr><td><kbd>Alt</kbd>+<kbd>↓</kbd></td><td>Calendar, or the account list in a split</td></tr>
+<tr><td><kbd>T</kbd> <kbd>+</kbd> <kbd>-</kbd></td><td>In a date: today, next day, previous day</td></tr>
+<tr><td><kbd>Esc</kbd></td><td>Cancel the current entry</td></tr>
+</tbody></table></div>
+<h3>Investments</h3>
+<div class="scroll"><table class="keys"><tbody>
+<tr><td><kbd>Ctrl</kbd>+<kbd>B</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>B</kbd></td><td>Buy / sell</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd></td><td>Dividend</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>T</kbd></td><td>Reinvest and other actions</td></tr>
+<tr><td><kbd>F9</kbd></td><td>Update prices online</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> / <kbd>H</kbd></td><td>Enter prices / price history</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>L</kbd></td><td>Lots</td></tr>
+</tbody></table></div>
+<h3>Reports</h3>
+<div class="scroll"><table class="keys"><tbody>
+<tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd></td><td>Show or hide options</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>S</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd></td><td>Save report / save as</td></tr>
+<tr><td><kbd>Backspace</kbd></td><td>Back to all reports</td></tr>
+</tbody></table></div>
+</div>
+</div>
+
+<h2 id="faq">Questions and good to know</h2>
+<p class="sub">Answers to what beta testers ask most.</p>
+<h3>How do I split one payment across categories?</h3>
+<p>Switch the register to Auto-split (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>2</kbd>), click <span class="ui">+ New transaction</span>, and type one line per category with its amount under Payment. The account's own line fills in by itself. See <a href="#splits">Split transactions</a>.</p>
+<h3>Why does my reconcile look balanced before I start?</h3>
+<p>Without an imported bank file, the ending balance starts as your current cleared balance. Type the ending balance from your statement first.</p>
+<h3>I deleted something by mistake</h3>
+<p>Press <kbd>Ctrl</kbd>+<kbd>Z</kbd>. Undo covers the current session, back to the last 200 steps, until you open another book.</p>
+<h3>How do I move my book to another computer?</h3>
+<p>Close the app and copy the <code>.tfdb</code> file (attachments you stored are inside it). Linked files stay where they were, so copy those too.</p>
+<h3>What's remembered where?</h3>
+<p>Inside the book: register mode per account, showing scheduled items, budget comparison, check settings, payee addresses, page setup and CSV profiles. On this computer (<code>%APPDATA%\TrackFinance\settings.ini</code>): the last export and attachment folders and the UTF-8 with BOM choice. Window size and the open budget month are not remembered.</p>
+<h3>Reporting a problem</h3>
+<p>Please send what you did, what you expected and what happened, with a screenshot if you can. If a book looks wrong, attaching the <code>.tfdb</code> file is the fastest way for us to see why.</p>
+
+<footer>Track Finance 0.1.0 beta user guide · Screens show the sample book · <a href="#top">Back to top</a></footer>
+</div>
+</main>
+</div>
+<script>
+{
+  const links = [...document.querySelectorAll('nav.toc a')];
+  const mnav = document.getElementById('mnav');
+  if (mnav) {
+    mnav.innerHTML = links.map(a => '<a href="' + a.getAttribute('href') + '">' + a.textContent + '</a>').join('');
+    mnav.addEventListener('click', e => { if (e.target.tagName === 'A') e.currentTarget.closest('details').open = false; });
+  }
+  const byId = new Map(links.map(a => [a.getAttribute('href').slice(1), a]));
+  const heads = [...document.querySelectorAll('h2[id]')];
+  if ('IntersectionObserver' in window) {
+    const spy = new IntersectionObserver(entries => {
+      for (const en of entries) {
+        if (!en.isIntersecting) continue;
+        links.forEach(a => a.classList.remove('on'));
+        const a = byId.get(en.target.id);
+        if (a) a.classList.add('on');
+      }
+    }, { rootMargin: '0px 0px -75% 0px' });
+    heads.forEach(h => spy.observe(h));
+  }
+}
+</script>
+</body>
+</html>

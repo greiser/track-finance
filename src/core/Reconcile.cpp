@@ -86,11 +86,16 @@ int ReconcileSession::outstandingCount(bool deposits) const {
 
 Money ReconcileSession::bookBalance() const { return ledger_.balance(account_, date_, false); }
 
+// Finish and Finish later treat the items left unticked alike: one dated within the statement is
+// not on it, so it is uncleared (a cleared item starts ticked, so unticking it said so); one dated
+// after the statement keeps its state, as nobody looked at it for this statement.
 void ReconcileSession::finish(bool force) {
     if (!balanced() && !force) throw std::logic_error("reconcile is out of balance by " + difference().format(true));
     DbTxn tx(ledger_.db());
-    for (auto& it : items_)
+    for (auto& it : items_) {
         if (it.checked) ledger_.setSplitState(it.splitId, ClearState::Reconciled, date_);
+        else if (!it.afterStatement) ledger_.setSplitState(it.splitId, ClearState::Uncleared);
+    }
     ledger_.recordReconciliation(account_, date_, stmtBal_);
     tx.commit();
     load();
@@ -98,7 +103,10 @@ void ReconcileSession::finish(bool force) {
 
 void ReconcileSession::postpone() {
     DbTxn tx(ledger_.db());
-    for (auto& it : items_) ledger_.setSplitState(it.splitId, it.checked ? ClearState::Cleared : ClearState::Uncleared);
+    for (auto& it : items_) {
+        if (it.checked) ledger_.setSplitState(it.splitId, ClearState::Cleared);
+        else if (!it.afterStatement) ledger_.setSplitState(it.splitId, ClearState::Uncleared);
+    }
     tx.commit();
 }
 

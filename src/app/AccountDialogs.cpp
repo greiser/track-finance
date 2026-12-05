@@ -1177,13 +1177,15 @@ void DeleteAccount(wxWindow* parent, AppContext& ctx, tf::Id id) {
     wxString nm = theme::u8(a->name);
     std::string why = tf::deleteBlocker(L, id);
     if (why.empty()) {
-        // Nothing posts here: delete at once. It is undoable, so no confirmation step.
+        // Nothing posts here: one question, then delete (undoable).
+        if (!ConfirmDelete(parent, nm, "It has no transactions.")) return;
         if (runOp(parent, ctx, "Delete Account", [id](tf::Ledger& l) { tf::deleteAccount(l, id); }))
             status(ctx, wxString::Format(L"Deleted %s.  Ctrl+Z brings it back.", nm));
         return;
     }
     auto u = tf::accountUsage(L, id);
-    if (u.isRoot || u.children > 0) {
+    // built-in, has sub-accounts, or only schedules use it (nothing to move): say why
+    if (u.isRoot || u.children > 0 || u.ownSplits == 0) {
         wxMessageBox(theme::u8(why), "Delete account", wxICON_INFORMATION | wxOK, parent);
         return;
     }

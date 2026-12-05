@@ -68,3 +68,42 @@ TEST_CASE("Manual reconcile without OFX") {
     s.finish();
     CHECK(l.reconciledBalance(chk) == Money(1482128));
 }
+
+TEST_CASE("Finish and Finish later treat unticked items alike") {
+    Ledger l(":memory:");
+    importQifFile(l, kData + "/sample.qif");
+    Id chk = l.findAccount("Assets:Checking")->id;
+    auto stateOf = [&](Id split) {
+        auto q = l.db().prepare("SELECT state FROM splits WHERE id=?");
+        q.bind(1, split);
+        q.step();
+        return q.str(0);
+    };
+    // every unreconciled split cleared, then reconcile through mid-September
+    {
+        ReconcileSession all(l, chk, Date(20260930), Money(0));
+        for (auto& it : all.items()) l.setSplitState(it.splitId, ClearState::Cleared);
+    }
+    for (int pass = 0; pass < 2; ++pass) {
+        ReconcileSession s(l, chk, Date(20260915), Money(0));
+        Id unticked = kNoId, after = kNoId;
+        for (size_t i = 0; i < s.items().size(); ++i) {
+            auto& it = s.items()[i];
+            if (it.afterStatement) {
+                CHECK_FALSE(it.checked);  // cleared, but after the statement: starts unticked
+                after = it.splitId;
+            } else if (unticked == kNoId) {
+                CHECK(it.checked);  // cleared within the statement: starts ticked
+                unticked = it.splitId;
+                s.setChecked(i, false);
+            }
+        }
+        REQUIRE(unticked != kNoId);
+        REQUIRE(after != kNoId);
+        if (pass == 0) s.postpone();
+        else s.finish(true);
+        CHECK(stateOf(unticked) == "n");  // unticked within the statement: not on it
+        CHECK(stateOf(after) == "c");     // after the statement: left as it was
+        l.setSplitState(unticked, ClearState::Cleared);
+    }
+}

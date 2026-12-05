@@ -41,6 +41,7 @@ public:
     void NewCategory(bool sub);
     void EditSelected();  // edit form; afterwards selects the merge target when the form merged
     void FocusList();
+    void ShowTaxRelated();  // the Tax related filter, for mapping tax lines
 
 private:
     void OnSelection();

@@ -3,6 +3,7 @@
 #include <wx/msw/wrapwin.h>
 #include <dwmapi.h>
 
+#include <wx/app.h>
 #include <wx/dcbuffer.h>
 #include <wx/menu.h>
 #include <wx/rawbmp.h>
@@ -581,4 +582,21 @@ void ModalCard::EndCard(int code) {
         Dim(false);
         Hide();
     }
+}
+
+bool ConfirmDelete(wxWindow* parent, const wxString& what, const wxString& detail) {
+    if (!parent) parent = wxTheApp ? wxTheApp->GetTopWindow() : nullptr;
+    ModalCard card(parent, "Delete " + what + "?", detail, 520);
+    auto* B = card.Body();
+    auto* t = B->AddLabel("Ctrl+Z brings it back.");
+    card.Content()->Add(t, 0, wxEXPAND | wxBOTTOM, 4);
+    auto* cancel = new FlatButton(B, "Cancel", ButtonStyle::Secondary);
+    auto* ok = new FlatButton(B, "Delete", ButtonStyle::Danger);
+    cancel->onClick = [&card] { card.Cancel(); };
+    ok->onClick = [&card] { card.Accept(); };
+    card.FooterRight()->Add(cancel, 0);
+    card.FooterRight()->Add(ok, 0, wxLEFT, 8);
+    card.onAccept = [&card] { card.Accept(); };
+    card.initialFocus = ok;
+    return card.RunModal() == wxID_OK;
 }

@@ -77,6 +77,8 @@ public:
     // Category display name <-> account id (e.g. "Food:Groceries", "Transfer : Savings").
     wxString CategoryLabel(tf::Id id) const;
     tf::Id CategoryFromLabel(const wxString& s) const;
+    // Text that starts with "Transfer" names an account, never a new category.
+    static bool IsTransferText(const wxString& s);
     const wxArrayString& CategoryChoices() const { return categoryChoices_; }
     tf::Date Today() const;
 

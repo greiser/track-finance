@@ -75,6 +75,11 @@ NavSidebar::NavSidebar(wxWindow* parent, AppContext& ctx)
             case WXK_TAB:
                 if (auto* next = GetNextSibling()) next->SetFocus();
                 return;
+            case WXK_DELETE:
+            case WXK_NUMPAD_DELETE:
+                if (focus_ >= 0 && items_[focus_].kind == Item::Account) acctui::DeleteAccount(this, ctx_, items_[focus_].accountId);
+                else if (focus_ >= 0 && items_[focus_].kind == Item::Search) findui::DeleteSearch(ctx_, items_[focus_].accountId);
+                return;
             default:
                 if (e.GetKeyCode() == WXK_F10 && e.ShiftDown() && focus_ >= 0) {
                     ShowMenu(focus_, items_[focus_].rect.GetBottomLeft());
@@ -156,9 +161,9 @@ void NavSidebar::ShowMenu(int i, const wxPoint& pt) {
         wxMenu m;
         m.Append(kOpen, "&Open search");
         m.Append(kRename, "&Rename...");
-        m.Append(kDelete, "&Delete");
+        m.Append(kDelete, "&Delete\tDel");
         m.AppendSeparator();
-        m.Append(kNewSearch, "&New search\tCtrl+Shift+F");
+        m.Append(kNewSearch, "&New search");
         int choice = GetPopupMenuSelectionFromUser(m, pt);
         if (choice == kOpen) Activate(i);
         else if (choice == kRename) findui::RenameSearch(this, ctx_, sid);

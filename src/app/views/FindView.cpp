@@ -1609,6 +1609,7 @@ bool RenameSearch(wxWindow* parent, AppContext& ctx, tf::Id id) {
 void DeleteSearch(AppContext& ctx, tf::Id id) {
     auto s = tf::savedSearch(*ctx.ledger, id);
     if (!s) return;
+    if (!ConfirmDelete(nullptr, wxString(L"the saved search \x201C") + theme::u8(s->name) + L"\x201D")) return;
     ctx.run(tf::makeDeleteSearch(*s));
     if (ctx.setStatus) ctx.setStatus(wxString::Format(L"Deleted the saved search \x201C%s\x201D. Ctrl+Z restores it.", theme::u8(s->name)));
 }
@@ -2566,6 +2567,7 @@ void FindView::DeleteSelection() {
             wxBell();
             return;
         }
+    if (!ConfirmDelete(this, plural(static_cast<int>(txns.size()), "transaction", "transactions"))) return;
     auto out = std::make_shared<tf::BulkOutcome>();
     ctx_.run(tf::makeSnapshot(wxString::Format("Delete %s", plural(static_cast<int>(txns.size()), "Transaction", "Transactions")).ToStdString(),
                               [refs, out](tf::Ledger& L) { *out = tf::deleteRows(L, refs); }));

@@ -21,6 +21,7 @@
 #include "ScheduleDialogs.h"
 #include "Transfer.h"
 #include "TransferDialogs.h"
+#include "Forms.h"
 #include "Widgets.h"
 #include "Journal.h"
 #include "views/RegisterEntry.h"
@@ -1949,9 +1950,19 @@ wxString RegisterView::CategoryLabel(tf::Id id) const {
 }
 
 tf::Id RegisterView::CategoryFromLabel(const wxString& s) const {
-    auto it = categoryByLabel_.find(s.Lower().Trim().Trim(false));
-    return it == categoryByLabel_.end() ? tf::kNoId : it->second;
+    wxString key = s.Lower().Trim().Trim(false);
+    auto it = categoryByLabel_.find(key);
+    if (it != categoryByLabel_.end()) return it->second;
+    if (wxString rest; key.StartsWith("transfer", &rest)) {
+        rest = rest.Trim(false);
+        if (rest.StartsWith(":")) rest = rest.Mid(1).Trim(false);
+        it = categoryByLabel_.find("transfer : " + rest);
+        if (it != categoryByLabel_.end()) return it->second;
+    }
+    return tf::kNoId;
 }
+
+bool RegisterView::IsTransferText(const wxString& s) { return s.Lower().Trim(false).StartsWith("transfer"); }
 
 void RegisterView::Navigate(const NavRequest& req) {
     if (req.accountId != tf::kNoId && req.accountId != account_) {
@@ -2105,8 +2116,8 @@ void RegisterView::UpdateSummary(const std::vector<tf::RegisterRow>& rowsAsc) {
         case tf::AccountKind::Loan: d.kind = "Loan"; break;
         default: d.kind = theme::u8(tf::accountTypeName(a->type)); break;
     }
-    if (a->hidden) d.kind += L" · Closed (read-only)";
-    if (!a->number.empty()) d.kind += L" · " + theme::u8(tf::maskAccountNumber(a->number));
+    if (a->hidden) d.kind += L" Â· Closed (read-only)";
+    if (!a->number.empty()) d.kind += L" Â· " + theme::u8(tf::maskAccountNumber(a->number));
     d.balance = ctx_.ledger->balance(account_);
     d.cs = tf::creditStatus(*a, ctx_.ledger->balance(account_, std::nullopt, false));
     d.credit = d.cs.hasLimit || d.cs.hasApr;
@@ -2265,6 +2276,8 @@ void RegisterView::DeleteTxn(tf::Id txnId) {
     if (RefuseIfClosed()) return;
     auto t = ctx_.ledger->transaction(txnId);
     if (!t) return;
+    wxString what = t->payee.empty() ? wxString("this transaction") : wxString(L"\x201C") + theme::u8(t->payee) + L"\x201D";
+    if (!ConfirmDelete(this, what, theme::date(t->date))) return;
     ctx_.run(tf::makeDeleteTransaction(*t));
     if (ctx_.setStatus) ctx_.setStatus("Deleted transaction (Ctrl+Z to undo)");
 }
@@ -2345,6 +2358,7 @@ void RegisterView::ShowRowMenu(tf::Id txnId, tf::Id splitId, const RegisterSched
 
 void RegisterView::ToggleCleared(tf::Id txnId, tf::Id splitId) {
     (void)txnId;
+    if (RefuseIfClosed()) return;
     auto rows = ctx_.ledger->registerRows(account_);
     for (auto& r : rows)
         if (r.splitId == splitId) {

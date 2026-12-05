@@ -75,7 +75,7 @@ std::string validateAccountNumber(const std::string& typed) {
     for (char c : typed) {
         auto u = static_cast<unsigned char>(c);
         if (!std::isalnum(u) && c != ' ' && c != '-' && c != '.')
-            return "An account number holds only letters and digits (spaces and dashes are fine).";
+            return "An account number holds only letters and digits (spaces, dashes and dots are fine).";
     }
     if (normalizeAccountNumber(typed).size() > kMaxAccountNumber) return "An account number has at most 34 letters and digits.";
     return {};
@@ -251,7 +251,7 @@ Money openingRaw(AccountType t, Money shown) { return isDebitNormal(t) ? shown :
 
 std::string validateAccountName(const Ledger& l, Id parentId, const std::string& rawName, Id self) {
     std::string name = trim(rawName);
-    if (name.empty()) return "Enter a name for the account.";
+    if (name.empty()) return "Enter a name.";
     if (name.find(':') != std::string::npos) return "A name can't contain a colon (:).";
     // QIF (export, and Quicken / GnuCash) gives these a meaning inside category and transfer fields
     if (name.find_first_of("[]/|") != std::string::npos) return "A name can't contain [ ] / or |.";

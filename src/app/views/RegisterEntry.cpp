@@ -11,6 +11,7 @@
 #include "Attach.h"
 #include "CategoryDialogs.h"
 #include "CategoryOps.h"
+#include "Checks.h"
 #include "Commands.h"
 #include "DateField.h"
 #include "Widgets.h"
@@ -894,12 +895,7 @@ tf::Date RegisterEntryRow::EntryDate() const {
 }
 
 wxString RegisterEntryRow::NextCheckNumber() const {
-    long best = 0;
-    for (auto& r : ctx_.ledger->registerRows(view_->AccountId())) {
-        long n = 0;
-        if (!r.num.empty() && wxString(theme::u8(r.num)).ToLong(&n)) best = std::max(best, n);
-    }
-    return wxString::Format("%ld", best + 1);
+    return wxString::Format("%d", tf::nextCheckNumber(*ctx_.ledger, view_->AccountId()));  // as Print checks numbers them
 }
 
 std::optional<tf::Money> RegisterEntryRow::TypedAmount() const {
@@ -1319,7 +1315,10 @@ void RegisterEntryRow::UpdateAssist() {
     auto chip = [&](const wxString& t, const wxColour& fg, const wxColour& bg) { assist_.push_back({t, Font::SmallBold, fg, true, bg}); };
     const tf::Account* a = cat != tf::kNoId ? ctx_.ledger->account(cat) : nullptr;
     if (!a) {
-        if (!f_[FCat]->GetValue().Trim().empty()) {
+        if (RegisterView::IsTransferText(f_[FCat]->GetValue())) {
+            add(f_[FCat]->GetValue().Trim(), Font::BodyBold, c.negative);
+            add("  is not one of your open accounts; choose one from the list", Font::Body, c.textMuted);
+        } else if (!f_[FCat]->GetValue().Trim().empty()) {
             add(f_[FCat]->GetValue().Trim(), Font::BodyBold, c.text);
             add("  is a new category; it will be created when you save", Font::Body, c.textMuted);
         } else if (focus_ == FCat) {
@@ -1680,6 +1679,9 @@ void RegisterEntryRow::Commit() {
         if (catText.empty()) {
             if (auto* u = ctx_.ledger->findAccount("Expenses:Uncategorized")) counter = u->id;
             else newCategory = "Expenses:Uncategorized";
+        } else if (RegisterView::IsTransferText(catText)) {
+            // a transfer to an account that does not exist: never a category named "Transfer : X"
+            return Fail(wxString(L"There is no open account named \x201C") + catText + L"\x201D. Choose one from the list (Transfer : account), or type a category.");
         } else {
             // New category typed: create it under Expenses (or Income for deposits).
             bool income = amt.cents > 0;

@@ -291,7 +291,7 @@ void MainFrame::BuildMenu() {
     inv->Append(ID_INV_BUY, "&Buy...\tCtrl+B");
     inv->Append(ID_INV_SELL, "&Sell...\tCtrl+Shift+B");
     inv->Append(ID_INV_DIV, "&Dividend...\tCtrl+Shift+D");
-    inv->Append(ID_INV_NEW, "Other &Transaction...\tCtrl+T");
+    inv->Append(ID_INV_NEW, "Reinvest and &Other Actions...\tCtrl+T");
     inv->AppendSeparator();
     inv->Append(ID_INV_ONLINE, "Update Prices &Online\tF9");
     inv->Append(ID_INV_PRICES, "Enter Prices by &Hand...\tCtrl+Shift+P");
@@ -326,7 +326,7 @@ void MainFrame::BuildMenu() {
         }
     }
     rep->AppendSeparator();
-    rep->Append(ID_REPORT_OPTIONS, "Show or Hide &Options\tCtrl+O");
+    rep->Append(ID_REPORT_OPTIONS, "Show or Hide &Options\tCtrl+Shift+O");
     rep->Append(ID_REPORT_SAVE, "&Save Report\tCtrl+S");
     rep->Append(ID_REPORT_SAVE_AS, "Save Report &As...");
     rep->Append(ID_REPORT_RENAME, "&Rename Saved Report...");
@@ -673,7 +673,10 @@ void MainFrame::BuildMenu() {
         if (made != tf::kNoId) NavigateTo(NavRequest{ViewId::Categories, made});
     }, ID_CAT_NEW);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) {
-        if (catui::ShowTaxSummary(this, ctx_)) NavigateTo(NavRequest{ViewId::Categories});
+        if (catui::ShowTaxSummary(this, ctx_)) {
+            NavigateTo(NavRequest{ViewId::Categories});
+            static_cast<CategoriesView*>(View(ViewId::Categories))->ShowTaxRelated();
+        }
     }, ID_TAX_SUMMARY);
     // Investments: act on the shown investment account (or the first one, opened first).
     auto invAct = [this](int which) {

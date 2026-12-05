@@ -1470,7 +1470,9 @@ CategoriesView::CategoriesView(wxWindow* parent, AppContext& ctx) : ViewBase(par
         expand->SetAccessibleName(expand->LabelText());
         FitToolbar();
     };
-    taxes->onClick = [this] { catui::ShowTaxSummary(this, ctx_); };
+    taxes->onClick = [this] {
+        if (catui::ShowTaxSummary(this, ctx_)) ShowTaxRelated();
+    };
     add->onClick = [this] { canvas_->NewCategory(false); };
     canvas_->onSelect = [this] { OnSelection(); };
     canvas_->onSummary = [this] {
@@ -1538,6 +1540,12 @@ tf::Id CategoriesView::SelectedCategory() const { return canvas_->SelectedId(); 
 void CategoriesView::SelectCategory(tf::Id id) { canvas_->SelectCategory(id); }
 void CategoriesView::EditSelected() { canvas_->Reselect(catui::EditCategory(this, ctx_, canvas_->SelectedId())); }
 void CategoriesView::NewCategory(bool sub) { canvas_->NewCategory(sub); }
+void CategoriesView::ShowTaxRelated() {
+    scope_->SetSelection(4);
+    canvas_->SetScope(4);
+    FocusList();
+}
+
 void CategoriesView::FocusList() { canvas_->FocusList(); }
 
 bool CategoriesView::ApplyState(const wxString& state) {

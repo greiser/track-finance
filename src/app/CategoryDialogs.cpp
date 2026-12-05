@@ -969,7 +969,7 @@ public:
         auto& L = *ctx_.ledger;
         wxString toName = to ? theme::u8(L.account(to)->name) : wxString();
         wxString lbl;
-        if (mode_ == Mode::Delete) lbl = to ? wxString::Format("Move %d and delete", usage_.subtreeSplits) : wxString("Delete");
+        if (mode_ == Mode::Delete) lbl = !to ? wxString("Delete") : usage_.subtreeSplits > 0 ? wxString::Format("Move %d and delete", usage_.subtreeSplits) : wxString("Move and delete");
         else lbl = to ? "Merge into " + toName : wxString("Merge");
         primary_->SetLabelText(lbl);
         primary_->SetAccessibleName(mode_ == Mode::Delete ? (to ? "Delete and move transactions to " + toName : wxString("Delete category"))
@@ -1071,8 +1071,10 @@ void DeleteCategory(wxWindow* parent, AppContext& ctx, tf::Id id) {
         return;
     }
     if (!tf::deleteNeedsReplacement(L, id)) {
-        // Nothing is posted or budgeted here: delete at once. It is undoable, so no confirmation.
+        // Nothing is posted or budgeted here: one question, then delete (undoable).
         int kids = static_cast<int>(L.descendants(id, false).size());
+        if (!ConfirmDelete(parent, nm, kids ? wxString::Format("Its %s go with it.", plural(kids, "subcategory", "subcategories")) : wxString("It is not used.")))
+            return;
         if (runOp(parent, ctx, "Delete Category", [id](tf::Ledger& l) { tf::deleteCategory(l, id); }))
             status(ctx, kids ? wxString::Format(L"Deleted %s and its %s.  Ctrl+Z brings them back.", nm, plural(kids, "subcategory", "subcategories"))
                              : wxString::Format(L"Deleted %s.  Ctrl+Z brings it back.", nm));

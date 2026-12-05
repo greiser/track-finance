@@ -1602,6 +1602,7 @@ bool DeleteTransaction(wxWindow* parent, AppContext& ctx, tf::Id account, tf::Id
     // usually a mistake: name them and ask. A deletion that is refused anyway skips the question.
     if (tf::deleteInvTxnRefusal(*ctx.ledger, txnId).empty()) {
         auto orphans = tf::incomeOrphanedByDelete(*ctx.ledger, txnId);
+        if (orphans.empty() && !ConfirmDelete(parent, what.empty() ? wxString("this transaction") : what)) return false;
         if (!orphans.empty()) {
             wxString syms = orphanSymbols(orphans);
             wxString text = "Deleting it leaves " + orphanText(orphans) + " with no " + syms + " shares held on " +

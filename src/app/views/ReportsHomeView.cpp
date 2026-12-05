@@ -475,7 +475,7 @@ private:
         tf::Id next = tf::kNoId;
         for (size_t i = 0; i < saved_.size(); ++i)
             if (saved_[i].id == selSaved_) next = i + 1 < saved_.size() ? saved_[i + 1].id : (i > 0 ? saved_[i - 1].id : tf::kNoId);
-        reportui::DeleteReport(ctx_, selSaved_);
+        if (!reportui::DeleteReport(ctx_, selSaved_)) return;
         selSaved_ = next;
         Load();
     }

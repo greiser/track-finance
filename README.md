@@ -464,7 +464,9 @@ export / print can reuse them:
 * **Saved reports** (table `saved_reports`, created when an older book is opened; the options are stored as text, so
   new options need no migration): Save report... (Ctrl+S) names and saves; once saved, Ctrl+S saves changes and Save
   as... (Ctrl+Shift+S) makes a copy. Saved reports are on Reports home and at the bottom of the Reports menu; Open
-  (Enter, double-click), Rename (F2), Duplicate (Ctrl+D), Delete (Delete) are each one undoable command (Ctrl+Z).
+  (Enter, double-click), Rename (F2), Duplicate (Ctrl+D), Delete (Delete, after one question) are each one undoable
+  command (Ctrl+Z). The options panel shows and hides with its header button or Ctrl+Shift+O (Ctrl+O stays File > Open
+  Book).
 
 | Sub-task | Ours | GnuCash 5.17 | Actual |
 |---|---|---|---|
@@ -489,7 +491,7 @@ is one undoable command (Edit > Undo).
 | Rename it (you land in its register) | F2, type, Enter: **0 clicks, 2 keys** | 1 click + 1 key | 5 |
 | Close it (balance must go somewhere) | right-click, Close account..., Enter (target and date prefilled): **2 clicks + 1 key** | 4 clicks + 1 key | 4 (no balance handling) |
 | Delete an account with transactions | right-click, Delete account...: **2 clicks**, blocked with the reason, Close or move-then-delete offered | 3 | 4 (not blocked) |
-| Delete an empty account | right-click, Delete account: **2 clicks** (no confirmation; Ctrl+Z restores it) | 3 | 2 (no undo) |
+| Delete an empty account | right-click, Delete account, Enter: **2 clicks + 1 key** (asks once; Ctrl+Z restores it) | 3 | 2 (no undo) |
 
 The new-account form opens with the name focused and "Bank account" selected; the opening balance is entered as the
 user reads it (money held, or amount owed for cards and loans) and posted as a cleared transaction against
@@ -507,7 +509,8 @@ never counts it as spending (moving money to an off-budget account takes it out 
 points: the register toolbar's **Transfer** button, Edit > **Transfer Between Accounts...** (Ctrl+Shift+M, from any
 screen), a card's or loan's register header (**Pay card** / **Make payment**), and the entry row itself: typing an
 account in Category picks "Transfer : Savings" (the field's placeholder says "Category or Transfer : account" where it
-fits). The form preselects the register's account as From, or as To in a card or loan register (you pay into it); Pay
+fits; "Transfer: Savings" and "transfer savings" work too). Text starting with "Transfer" that names no open account is
+refused with the reason, never saved as a new category. The form preselects the register's account as From, or as To in a card or loan register (you pay into it); Pay
 card fills the amount owed and the account the card was last paid from (else the first bank account), with a
 "Balance owed" quick amount. A sentence says what will happen ("Moves 500.00 from Checking to Credit Card on 10/13/2026:
 Checking goes down and the amount owed on Credit Card goes down. Not spending: no budget category changes."); errors
@@ -541,7 +544,7 @@ as a button. Every operation is one undoable command (Edit > Undo).
 | Merge two categories | Ctrl+M, type part of the target, Enter: **2 keys** | 7 | no merge (delete with transfer) |
 | Hide a category | Ctrl+H (or Space, or the Hide checkbox): **1 key** | 4 | 2 clicks |
 
-Deleting an empty category needs no confirmation (Ctrl+Z restores it). Deleting a parent deletes its subcategories and
+Deleting an empty category asks once (Enter deletes, Esc keeps it; Ctrl+Z restores it). Deleting a parent deletes its subcategories and
 moves all their transactions to the replacement; a subcategory's parent is preselected when it would become a leaf.
 Merge is for a single category (a group's subcategories must be merged or moved first). Hidden categories leave the
 register pickers and the budget list, keep their history, and still count in the budget while they hold money (so
@@ -560,7 +563,8 @@ expenses", "Form W-2, Box 1: Wages, tips, other compensation") and shows what be
 sentence under the form says exactly what will be created. The list shows each category's line ("Sch A 1 · Medical and
 dental expenses") in full, and the side panel shows the form, line, title and description. **Tax summary** (toolbar,
 or Tools > Tax Summary..., Ctrl+Shift+T) totals every tax-related category by form line in form order for this year to
-date or last year; Copy puts it on the clipboard as tab-separated text. Merging keeps the target's line (or takes the
+date or last year; Copy puts it on the clipboard as tab-separated text, and Map categories... opens Categories
+filtered to Tax related. Merging keeps the target's line (or takes the
 source's when the target has none). Older books gain the tax-line column when opened.
 
 ## Investments: model and interaction count
@@ -578,7 +582,7 @@ Assets - Liabilities) and the net worth report (an "Investment gains, unrealized
 holdings at market value. Books made before investments existed gain the new columns and tables when opened.
 
 Entry points: the account in the sidebar or Accounts opens its holdings; the Investments menu (Buy Ctrl+B, Sell
-Ctrl+Shift+B, Dividend Ctrl+Shift+D, Other Ctrl+T, Update Prices Online F9, Enter Prices by Hand Ctrl+Shift+P, Price
+Ctrl+Shift+B, Dividend Ctrl+Shift+D, Reinvest and Other Actions Ctrl+T (the form opens on Reinvest; its tabs reach every action), Update Prices Online F9, Enter Prices by Hand Ctrl+Shift+P, Price
 History Ctrl+Shift+H, Online Quote Settings); toolbar buttons; right-click on a holding or transaction; and keys on the
 tables: B, S, D, U (update online), P (prices by hand), H / Enter (the holding's price history; edit the transaction),
 Delete, Insert. The form's action tabs switch with Left/Right. Typing an unknown symbol creates the security with the
@@ -623,7 +627,7 @@ every amount copied unchanged, active and default.
   will get, with group totals and All / None / With amounts. The summary says exactly what will be created. Enter
   creates it and opens it.
 * **Budgets manager**: every budget with its period, categories, the amount a month, for the period and this month's To
-  Budget. Enter opens, F2 renames, Ctrl+D duplicates, Del deletes (no confirmation: Ctrl+Z or the Undo link restores
+  Budget. Enter opens, F2 renames, Ctrl+D duplicates, Del deletes (after one question; Ctrl+Z or the Undo link restores
   it with every amount), Insert creates, Make default. The last budget cannot be deleted.
 * Reports: the spending report's **Budget:** picker (shown when the book has 2+ budgets) chooses which budget "budget vs
   actual" uses.
@@ -655,7 +659,7 @@ A result row is a transaction as it appears in one account's register (a transfe
 categories are chosen, a split transaction contributes only its matching lines (the paycheck's Health:Insurance line
 is -186.40, not the whole deposit), so the totals are the money in those categories. Columns sort on click (again to
 reverse). Enter or double-click opens the transaction in its own register, selected; F2 edits it (date, payee,
-category, memo, amount); C recategorizes the selection, Space marks it cleared / uncleared, Delete deletes it; Ctrl+A
+category, memo, amount); C recategorizes the selection, Space marks it cleared / uncleared, Delete deletes it (after one question); Ctrl+A
 selects all, Shift/Ctrl+click and Shift+arrows extend. Each is one undoable command, and the results, totals and
 balances follow at once. **Refine** starts a new, empty set of criteria that narrows the current results ("Back to
 previous" undoes it). **Save search** (Ctrl+Shift+S) names it; saved searches are listed under **Saved searches** in
@@ -760,7 +764,7 @@ margins). The options are remembered in the book.
 
 **Checks.** Type `Print` as a payment's number (Quicken's convention). The register then shows **Print checks (n)**;
 File > Print Checks... (Ctrl+K) opens the card: the checks to print (tick or untick), the first check number
-(one more than the account's highest), standard (3 to a Letter sheet) or voucher (1 per page with two stubs listing
+(one more than the account's highest, 1001 for the first; Num's "+" in the entry row uses the same rule), standard (3 to a Letter sheet) or voucher (1 per page with two stubs listing
 the splits), checks left on a used first sheet (3 / 2 / 1), printer, the payee's address (saved for next time), and
 alignment offsets across / down in inches (saved in the book), with an alignment test page. The preview shows the
 sheet as it will print. After printing (or saving a PDF) one question: did they print correctly? Enter = yes, and the
@@ -922,6 +926,8 @@ stored as Yahoo's `regularMarketPrice` for 10/09, 8 daily closes back-filled for
   * After the OFX import the session is balanced immediately and check #1051 stays outstanding.
   * A manual reconcile works.
   * An out-of-balance finish throws.
+  * Finish and Finish later treat unticked items alike: within the statement period they become uncleared, after it
+    they keep their state.
 * Net worth roll-forward: the period opens at the opening balances (16,105.97, not Jan 1 after rent), and every month's change equals income - expenses.
 * Spending report: payroll deductions separated from out-of-pocket spending (spending + withheld = total expenses,
   tied to ledger activity), refunds netted, per-leaf budget vs actual, every column foots.

@@ -2144,6 +2144,7 @@ void DeleteSchedule(AppContext& ctx, tf::Id id) {
     auto s = tf::getSchedule(*ctx.ledger, id);
     if (!s) return;
     wxString nm = ScheduleName(*s);
+    if (!ConfirmDelete(nullptr, wxString(L"\x201C") + nm + L"\x201D", "The transactions it already entered stay.")) return;
     if (run(ctx, "Delete Schedule", [id](tf::Ledger& l) { tf::deleteSchedule(l, id); }))
         status(ctx, wxString::Format(L"Deleted \x201C%s\x201D (the transactions it entered stay).  Ctrl+Z brings it back.", nm));
 }

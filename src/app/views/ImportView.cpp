@@ -1098,7 +1098,9 @@ private:
                 else if (!it.error.empty() && it.include && !transfer) { detail = theme::u8(it.error); dcol = c.negative; }
                 else if (s.action == tf::InvAction::Reinvest) detail = theme::money(s.amount) + " reinvested";
                 else if (s.action == tf::InvAction::Dividend || s.action == tf::InvAction::Interest) detail = "Income " + theme::money(s.amount);
-                else if (s.action == tf::InvAction::Sell) detail = "Gain from the lots it sells (FIFO)";
+                else if (s.action == tf::InvAction::Sell)
+                    detail = wxString("Gain from the lots it sells (") +
+                             tf::lotMethodShort(view_->InvPlan() ? tf::accountLotMethod(*ctx_.ledger, view_->InvPlan()->accountId) : tf::LotMethod::FIFO) + ")";
                 else if (s.action == tf::InvAction::AddShares) detail = "Shares in, cost basis " + theme::money(s.amount);
                 else if (s.action == tf::InvAction::RemoveShares) detail = "Shares out";
                 else if (s.action == tf::InvAction::Split) detail = wxString::Format("%lld for %lld", static_cast<long long>(s.splitNum), static_cast<long long>(s.splitDen));

@@ -138,3 +138,8 @@ private:
     int footerY_ = 0;
     bool modal_ = false;
 };
+
+// Asks before a delete, in the app's card: "Delete <what>?" with an optional line under the title
+// and the reminder that Ctrl+Z brings it back. Enter deletes, Esc cancels. True to go ahead.
+// A null parent uses the main window.
+bool ConfirmDelete(wxWindow* parent, const wxString& what, const wxString& detail = wxString());

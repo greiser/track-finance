@@ -1924,11 +1924,13 @@ tf::Id DuplicateReport(AppContext& ctx, tf::Id id) {
     return *made;
 }
 
-void DeleteReport(AppContext& ctx, tf::Id id) {
+bool DeleteReport(AppContext& ctx, tf::Id id) {
     auto r = tf::savedReport(*ctx.ledger, id);
-    if (!r) return;
+    if (!r) return false;
+    if (!ConfirmDelete(nullptr, wxString(L"the saved report \x201C") + theme::u8(r->name) + L"\x201D")) return false;
     ctx.run(tf::makeDeleteReport(*r));
     if (ctx.setStatus) ctx.setStatus(wxString::Format(L"Deleted the saved report \x201C%s\x201D. Ctrl+Z restores it.", theme::u8(r->name)));
+    return true;
 }
 
 wxWindow* ShowDrill(wxWindow* parent, AppContext& ctx, const tf::Drill& drill, tf::Money figure, bool modal) {
@@ -1988,13 +1990,9 @@ ReportView::ReportView(wxWindow* parent, AppContext& ctx) : ViewBase(parent, ctx
     back->SetAccessibleName("All reports (Backspace)");
     back->SetToolTip("Back to Reports home (Backspace)");
     back->onClick = [this] { ctx_.navigate(NavRequest{ViewId::ReportsHome}); };
-    auto* opts = new FlatButton(header_, "Hide options", ButtonStyle::Ghost);
-    opts->SetToolTip("Show or hide the options panel (Ctrl+O)");
-    opts->onClick = [this, opts] {
-        ToggleOptions();
-        opts->SetLabelText(optionsShown_ ? "Hide options" : "Show options");
-        header_->Layout();
-    };
+    auto* opts = optsBtn_ = new FlatButton(header_, "Hide options", ButtonStyle::Ghost);
+    opts->SetToolTip("Show or hide the options panel (Ctrl+Shift+O)");
+    opts->onClick = [this] { ToggleOptions(); };
     auto* exportBtn = new FlatButton(header_, L"Export\x2026", ButtonStyle::Ghost);
     exportBtn->SetAccessibleName("Export (Ctrl+E)");
     exportBtn->SetToolTip("CSV, PDF or a web page (Ctrl+E)");
@@ -2040,7 +2038,7 @@ ReportView::ReportView(wxWindow* parent, AppContext& ctx) : ViewBase(parent, ctx
             else SaveReport();
             return;
         }
-        if (e.ControlDown() && !e.AltDown() && k == 'O') {
+        if (e.ControlDown() && e.ShiftDown() && !e.AltDown() && k == 'O') {
             ToggleOptions();
             return;
         }
@@ -2217,6 +2215,10 @@ void ReportView::SaveReportAs() {
 void ReportView::ToggleOptions() {
     optionsShown_ = !optionsShown_;
     options_->Show(optionsShown_);
+    if (optsBtn_) {
+        optsBtn_->SetLabelText(optionsShown_ ? "Hide options" : "Show options");
+        header_->Layout();
+    }
     Layout();
     canvas_->Refreshed();
 }
