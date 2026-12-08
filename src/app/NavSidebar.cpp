@@ -185,21 +185,29 @@ void NavSidebar::ShowMenu(int i, const wxPoint& pt) {
 
 void NavSidebar::Reload() {
     items_.clear();
-    items_.push_back({Item::Nav, "Budget", wxString(theme::icon::Budget), ViewId::Budget});
-    items_.push_back({Item::Nav, "Reports", wxString(theme::icon::Reports), ViewId::ReportsHome});
-    items_.push_back({Item::Nav, "All Accounts", wxString(theme::icon::Accounts), ViewId::Accounts});
-    items_.push_back({Item::Nav, "Categories", wxString(theme::icon::Categories), ViewId::Categories});
+    // Each group (views, accounts, saved searches) lists alphabetically, ignoring case.
+    auto appendSorted = [this](std::vector<Item>& group) {
+        std::stable_sort(group.begin(), group.end(), [](const Item& a, const Item& b) { return a.label.CmpNoCase(b.label) < 0; });
+        items_.insert(items_.end(), group.begin(), group.end());
+    };
+    std::vector<Item> nav;
+    nav.push_back({Item::Nav, "Budget", wxString(theme::icon::Budget), ViewId::Budget});
+    nav.push_back({Item::Nav, "Reports", wxString(theme::icon::Reports), ViewId::ReportsHome});
+    nav.push_back({Item::Nav, "All Accounts", wxString(theme::icon::Accounts), ViewId::Accounts});
+    nav.push_back({Item::Nav, "Categories", wxString(theme::icon::Categories), ViewId::Categories});
     {
         Item bills{Item::Nav, "Bills & income", wxString(theme::icon::Bills), ViewId::Schedules};
         bills.badge = tf::dueCount(*ctx_.ledger, ctx_.screenshotMode && ctx_.today.valid() ? ctx_.today : tf::Date::today());
-        items_.push_back(bills);
+        nav.push_back(bills);
     }
-    items_.push_back({Item::Nav, "Import", wxString(theme::icon::Import), ViewId::Import});
-    items_.push_back({Item::Nav, "Find", wxString(theme::icon::Find), ViewId::Find});
+    nav.push_back({Item::Nav, "Import", wxString(theme::icon::Import), ViewId::Import});
+    nav.push_back({Item::Nav, "Find", wxString(theme::icon::Find), ViewId::Find});
+    appendSorted(nav);
     items_.push_back({Item::Section, "ACCOUNTS"});
     auto bal = tf::valuedBalances(*ctx_.ledger);  // holdings at market value
     tf::Money total;
     int shownAccounts = 0;
+    std::vector<Item> accts;
     for (auto& a : ctx_.ledger->accounts()) {
         if (a.hidden || a.placeholder) continue;
         if (a.type != tf::AccountType::Asset && a.type != tf::AccountType::Liability) continue;
@@ -217,8 +225,9 @@ void NavSidebar::Reload() {
         total += it.balance;
         it.tip = acctui::DetailsTooltip(a, bal[a.id]);
         if (!it.tip.empty()) it.tip = theme::u8(a.name) + "\n" + it.tip;
-        items_.push_back(it);
+        accts.push_back(it);
     }
+    appendSorted(accts);
     if (shownAccounts == 0) items_.push_back({Item::Note, "No accounts yet"});
     Item t{Item::Total, "Net worth"};
     t.balance = total;
@@ -228,7 +237,9 @@ void NavSidebar::Reload() {
     auto searches = tf::savedSearches(*ctx_.ledger);
     if (!searches.empty()) {
         items_.push_back({Item::Section, "SAVED SEARCHES"});
-        for (auto& s : searches) items_.push_back({Item::Search, theme::u8(s.name), wxString(theme::icon::SavedSearch), ViewId::Find, s.id});
+        std::vector<Item> saved;
+        for (auto& s : searches) saved.push_back({Item::Search, theme::u8(s.name), wxString(theme::icon::SavedSearch), ViewId::Find, s.id});
+        appendSorted(saved);
     }
     if (focus_ >= static_cast<int>(items_.size())) focus_ = -1;
     Layout_();

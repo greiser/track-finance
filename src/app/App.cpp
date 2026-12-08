@@ -103,7 +103,7 @@ public:
         } else {
             frame_->Centre();
             frame_->Show();
-            frame_->NavigateTo(NavRequest{ledger_->transactionCount() ? ViewId::Budget : ViewId::Import});
+            frame_->NavigateTo(NavRequest{ViewId::Accounts});  // like File > Open: the book opens on All Accounts
             frame_->RunSchedulesOnOpen();
         }
         return true;
