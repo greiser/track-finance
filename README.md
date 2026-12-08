@@ -6,7 +6,7 @@ to create and no cloud. The only thing the app ever sends is a request for stock
 
 ![The register for a checking account](docs/user-guide/img/register.webp)
 
-Version 1.0.0 · Windows 10 and 11 · [User guide](docs/user-guide/index.html)
+Version 1.0.0 · Windows 10 and 11 · [User guide](docs/user-guide/README.md)
 
 ## What it does
 
@@ -99,7 +99,7 @@ Everything can be done from the keyboard. Some of the most useful shortcuts:
 | Ctrl+E / Ctrl+P | Export / Print |
 | Ctrl+Z / Ctrl+Y | Undo / Redo |
 
-The [user guide](docs/user-guide/index.html) has the full list and walks through every screen.
+The [user guide](docs/user-guide/README.md) has the [full list](docs/user-guide/README.md#keys) and walks through every screen.
 
 ## Privacy
 

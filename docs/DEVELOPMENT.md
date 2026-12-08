@@ -2,7 +2,7 @@
 
 Source layout, the accounting model, building, the command line and screenshot tool, design notes per feature
 (with keystroke counts for the reference tasks) and the test suites. For what the app does and how to use it, see the
-[README](../README.md) and the [user guide](user-guide/index.html).
+[README](../README.md) and the [user guide](user-guide/README.md).
 
 ## Layout
 
@@ -213,6 +213,10 @@ consumes the prebuilt tree.
 `out\TrackFinance-<version>.zip`, taking the version from `CMakeLists.txt`. The folder holds the exe and its DLLs, the
 Visual C++ runtime, `tools\release\README.txt`, the user guide as `User Guide\`, and `samples\` (the practice files from
 `data\` and `sample-book.tfdb`, built with `--fixture`).
+
+### User guide
+
+`docs/user-guide/index.html` is the guide's source; it ships in the release as `User Guide\index.html`. `docs/user-guide/README.md` is generated from it for GitHub, which shows HTML files as source: after editing the HTML, run `python tools\guide_md.py`.
 
 ### Building in a git worktree (parallel builders)
 
