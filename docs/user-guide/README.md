@@ -85,6 +85,7 @@ If something unexpected goes wrong, the app shows **Something went wrong** with 
 - **Sidebar:** All Accounts, Bills & income (its red badge counts bills due), Budget, Categories, Find, Import and Reports. Under **ACCOUNTS** are your open accounts with balances, A to Z (saved searches are listed A to Z too); amounts owed show in pink. Hover a card to see its limit, available credit and an interest estimate. **Net worth** totals the listed accounts, and **Add account** creates one. **SAVED SEARCHES** appears once you save a search. The book's file name is at the bottom.
 - Right-click an account in the sidebar to open its register, add, edit, close or delete accounts. In the sidebar, <kbd>↑</kbd><kbd>↓</kbd> move, <kbd>Enter</kbd> opens, <kbd>Del</kbd> deletes the account or saved search (after asking) and <kbd>Shift</kbd>+<kbd>F10</kbd> opens the menu.
 - **Status bar:** what just happened, often with the key that undoes it, and the number of transactions in the book.
+- **Help menu:** **User Guide** (<kbd>F1</kbd>) opens this guide in your web browser; **About Track Finance** shows the version, the MIT license and the libraries the app uses.
 - **Screens by key:** <kbd>Ctrl</kbd>+<kbd>1</kbd> Budget, <kbd>2</kbd> Register, <kbd>3</kbd> Accounts, <kbd>4</kbd> Reports, <kbd>5</kbd> Import, <kbd>6</kbd> Categories, <kbd>7</kbd> Bills & income, <kbd>8</kbd> Attachments.
 - The app opens on **All Accounts**, as does a book opened with File › Open; an empty book shows its add-account and import buttons there.
 
@@ -623,6 +624,7 @@ A whole-book QIF (from another app) creates its accounts, categories and paired 
 |---|---|
 | <kbd>Ctrl</kbd>+<kbd>1</kbd> … <kbd>7</kbd> | Budget, Register, Accounts, Reports, Import, Categories, Bills & income |
 | <kbd>Ctrl</kbd>+<kbd>8</kbd> | All attachments |
+| <kbd>F1</kbd> | This user guide |
 | <kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Y</kbd> | Undo / redo |
 | <kbd>Ctrl</kbd>+<kbd>N</kbd> / <kbd>Ctrl</kbd>+<kbd>O</kbd> | New book / open book |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd> | New account |

@@ -98,6 +98,7 @@ Everything can be done from the keyboard. Some of the most useful shortcuts:
 | F9 | Update stock prices |
 | Ctrl+E / Ctrl+P | Export / Print |
 | Ctrl+Z / Ctrl+Y | Undo / Redo |
+| F1 | Open the user guide |
 
 The [user guide](docs/user-guide/README.md) has the [full list](docs/user-guide/README.md#keys) and walks through every screen.
 
@@ -107,6 +108,12 @@ Your books never leave your computer. The app connects to the internet only to f
 press F9, or when a book opens if you turned that on. It asks Yahoo Finance or Nasdaq for the ticker symbols you hold
 and needs no sign-in or key. A book you receive from
 someone else is checked before it opens, and its attachments open only after you confirm.
+
+## License
+
+Track Finance is free software under the [MIT License](LICENSE). The libraries it includes keep their own licenses; see
+[THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt). **Help > About Track Finance** in the app shows the version and the
+same information.
 
 ## Building from source
 

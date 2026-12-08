@@ -125,9 +125,14 @@ set(TF_APP_SOURCES
   src/app/Http.cpp
   src/app/QuoteDialogs.cpp
   src/app/TransferDialogs.cpp
+  src/app/Help.cpp
 )
 add_executable(track-finance WIN32 ${TF_APP_SOURCES} src/app/app.rc src/app/track-finance.manifest)
 target_include_directories(track-finance PRIVATE src/app)
+# The version (About, and the exe's file properties through app.rc) comes from project() above.
+target_compile_definitions(track-finance PRIVATE
+  TF_VERSION="${PROJECT_VERSION}" TF_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}
+  TF_VERSION_MINOR=${PROJECT_VERSION_MINOR} TF_VERSION_PATCH=${PROJECT_VERSION_PATCH})
 # winhttp: online price quotes (a Windows system DLL; nothing new ships next to the exe)
 target_link_libraries(track-finance PRIVATE ledger_core wx::core wx::base winhttp)
 set_target_properties(track-finance PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")

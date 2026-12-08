@@ -20,7 +20,8 @@ the app, delete this folder and that one.
 
 User guide
 ----------
-Open "User Guide\index.html" in this folder (any web browser) for a
+Press F1 in the app (Help > User Guide), or open "User Guide\index.html"
+in this folder with any web browser, for a
 complete, illustrated guide to every screen, with keyboard shortcuts and
 answers to common questions.
 
@@ -95,6 +96,12 @@ open.
 
 Deleting anything asks first (Enter deletes, Esc keeps it), and
 Edit > Undo (Ctrl+Z) reverses almost everything.
+
+License
+-------
+Track Finance is free software under the MIT License (LICENSE.txt). The
+libraries it includes keep their own licenses: see THIRD-PARTY-NOTICES.txt,
+or Help > About Track Finance.
 
 Feedback
 --------

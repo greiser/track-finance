@@ -2,5 +2,35 @@
 // The app icon sorts first by name, so Explorer and the taskbar use it for the exe.
 appicon ICON "track-finance.ico"
 
+// File properties (Explorer > Properties > Details). The numbers come from CMake (project VERSION).
+1 VERSIONINFO
+FILEVERSION TF_VERSION_MAJOR, TF_VERSION_MINOR, TF_VERSION_PATCH, 0
+PRODUCTVERSION TF_VERSION_MAJOR, TF_VERSION_MINOR, TF_VERSION_PATCH, 0
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE 0x1L
+FILESUBTYPE 0x0L
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904b0"
+    BEGIN
+      VALUE "CompanyName", "Greg Reiser"
+      VALUE "FileDescription", "Track Finance"
+      VALUE "FileVersion", TF_VERSION
+      VALUE "InternalName", "track-finance"
+      VALUE "LegalCopyright", "Copyright (c) 2026 Greg Reiser. MIT License."
+      VALUE "OriginalFilename", "track-finance.exe"
+      VALUE "ProductName", "Track Finance"
+      VALUE "ProductVersion", TF_VERSION
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END
+
 #define wxUSE_NO_MANIFEST 1
 #include "wx/msw/wx.rc"

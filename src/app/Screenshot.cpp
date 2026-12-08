@@ -22,6 +22,7 @@
 #include "Budgets.h"
 #include "CategoryDialogs.h"
 #include "CategoryOps.h"
+#include "Help.h"
 #include "DateField.h"
 #include "Export.h"
 #include "ExportPrint.h"
@@ -43,7 +44,7 @@ namespace shot {
 
 bool resolve(const std::string& view, const std::string& stateOverride, AppContext& ctx, NavRequest& r) {
     r = NavRequest();
-    if (view == "accounts") r.view = ViewId::Accounts;
+    if (view == "accounts" || view == "about") r.view = ViewId::Accounts;  // about: the About card over Accounts
     else if (view == "register") { r.view = ViewId::Register; r.state = "top"; }
     else if (view == "register_entry") { r.view = ViewId::Register; r.state = "entry"; }
     else if (view == "register_calendar") { r.view = ViewId::Register; r.state = "calendar"; }
@@ -548,6 +549,11 @@ void run(MainFrame* frame, AppContext& ctx, const std::string& view, const std::
     }
     if (view == "register_attach") {
         t->StartOnce(900);  // the hover preview opens after layout
+        return;
+    }
+    if (view == "about") {
+        t->pre = [frame] { return helpui::ShowAboutForShot(frame); };
+        t->StartOnce(450);
         return;
     }
     if (view == "transfer" || view == "pay_card") {

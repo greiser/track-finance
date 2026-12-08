@@ -18,6 +18,7 @@
 #include "InvestDialogs.h"
 #include "QuoteDialogs.h"
 #include "TransferDialogs.h"
+#include "Help.h"
 #include "Invest.h"
 #include "NavSidebar.h"
 #include "Theme.h"
@@ -112,6 +113,7 @@ enum MenuIds {
     ID_REG_JOURNAL,
     ID_GENERAL_JOURNAL,
     ID_INV_LOTS,
+    ID_HELP_GUIDE,
     ID_REPORT_SAVED_FIRST,  // saved reports: ID_REPORT_SAVED_FIRST + index (up to 50)
     ID_REPORT_SAVED_LAST = ID_REPORT_SAVED_FIRST + 49,
 };
@@ -343,7 +345,14 @@ void MainFrame::BuildMenu() {
     bar->Append(find, "Fi&nd");
     bar->Append(inv, "&Investments");
     bar->Append(tools, "&Tools");
+    auto* help = new wxMenu;
+    help->Append(ID_HELP_GUIDE, "&User Guide\tF1");
+    help->AppendSeparator();
+    help->Append(wxID_ABOUT, "&About Track Finance");
+    bar->Append(help, "&Help");
     SetMenuBar(bar);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { helpui::OpenUserGuide(this); }, ID_HELP_GUIDE);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { helpui::ShowAbout(this); }, wxID_ABOUT);
 
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { Close(); }, wxID_EXIT);
     Bind(wxEVT_CLOSE_WINDOW, [this](wxCloseEvent& e) {

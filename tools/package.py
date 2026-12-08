@@ -8,6 +8,8 @@ Run tools/build.bat and tools/test.bat first. The version comes from CMakeLists.
   track-finance.exe and its DLLs (from the build directory)
   the Visual C++ runtime DLLs (msvcp140, vcruntime140, vcruntime140_1), found in Visual Studio's redist folder
   README.txt          tools/release/README.txt
+  LICENSE.txt         LICENSE (MIT)
+  THIRD-PARTY-NOTICES.txt  the licenses of the bundled libraries
   User Guide/         docs/user-guide
   samples/            the import and reconcile practice files from data/, plus sample-book.tfdb built with --fixture
 """
@@ -75,6 +77,8 @@ def main():
         shutil.copy2(os.path.join(redist, dll), dist)
 
     shutil.copy2(os.path.join(ROOT, "tools", "release", "README.txt"), dist)
+    shutil.copy2(os.path.join(ROOT, "LICENSE"), os.path.join(dist, "LICENSE.txt"))
+    shutil.copy2(os.path.join(ROOT, "THIRD-PARTY-NOTICES.txt"), dist)
     shutil.copytree(os.path.join(ROOT, "docs", "user-guide"), os.path.join(dist, "User Guide"))
 
     data = os.path.join(ROOT, "data")
