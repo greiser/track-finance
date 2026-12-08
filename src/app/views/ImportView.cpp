@@ -2128,7 +2128,13 @@ void ImportView::FlipSigns() {
     tf::Id acct = plan_->accountId;
     if (csv_) {
         csvMap_.flipSign = !csvMap_.flipSign;
-        stmts_ = {tf::csv::toStatement(tf::csv::parse(csvBytes_, csvMap_))};
+        try {
+            stmts_ = {tf::csv::toStatement(tf::csv::parse(csvBytes_, csvMap_))};
+        } catch (const std::exception& e) {  // read before with the same layout: not expected
+            csvMap_.flipSign = !csvMap_.flipSign;
+            wxMessageBox(theme::u8(e.what()), "This file can't be imported", wxICON_INFORMATION | wxOK, this);
+            return;
+        }
     } else {
         for (auto& t : stmts_.front().txns) t.amount = -t.amount;
         if (stmts_.front().ledgerBalance) stmts_.front().ledgerBalance = -*stmts_.front().ledgerBalance;
@@ -2370,7 +2376,13 @@ void ImportView::UseCsvKindOf(tf::Id account) {
 // recognised with confidence and read cleanly), else the column mapping. A brokerage format is
 // shown the first time: what its action words become is worth a look.
 bool ImportView::ShowCsv(bool direct) {
-    auto parsed = tf::csv::parse(csvBytes_, csvMap_);
+    tf::csv::Parsed parsed;
+    try {
+        parsed = tf::csv::parse(csvBytes_, csvMap_);
+    } catch (const std::exception& e) {  // a limit of ImportLimits.h, read this way
+        wxMessageBox(theme::u8(e.what()), "This file can't be imported", wxICON_INFORMATION | wxOK, this);
+        return false;
+    }
     bool ready = parsed.okRows > 0 && parsed.missing.empty() && parsed.errorRows == 0;
     if (direct && ready && (csvFromProfile_ || (csvDet_.confident && !csvMap_.investment))) return ReviewParsedCsv(parsed);
     plan_.reset();
@@ -2384,6 +2396,18 @@ bool ImportView::ShowCsv(bool direct) {
 // The review of the CSV's rows as mapped: a brokerage mapping with an Action column is an
 // investment statement (trades, income, transfers), anything else bank items.
 bool ImportView::ReviewParsedCsv(const tf::csv::Parsed& parsed) {
+    try {
+        return ReviewParsedCsvOrThrow(parsed);
+    } catch (const std::exception& e) {  // a limit of ImportLimits.h (more securities than any statement)
+        plan_.reset();
+        invPlan_.reset();
+        stmts_.clear();
+        wxMessageBox(theme::u8(e.what()), "This file can't be imported", wxICON_INFORMATION | wxOK, this);
+        return false;
+    }
+}
+
+bool ImportView::ReviewParsedCsvOrThrow(const tf::csv::Parsed& parsed) {
     auto& L = *ctx_.ledger;
     plan_.reset();
     invPlan_.reset();

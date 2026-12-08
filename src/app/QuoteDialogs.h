@@ -30,6 +30,8 @@ namespace quoteui {
 void UpdateOnline(wxWindow* parent, AppContext& ctx, tf::Id only = tf::kNoId, bool fullYear = false);
 // After a book is opened: updates in the background (no card) when the book asks for it.
 void UpdateOnOpen(wxWindow* frame, AppContext& ctx);
+// The preference key holding this computer's yes or no to updating this book's prices on open.
+wxString AutoOpenKey(const AppContext& ctx);
 // Price history of one security (account: the holding to show shares / cost from, may be kNoId).
 void PriceHistory(wxWindow* parent, AppContext& ctx, tf::Id securityId, tf::Id account = tf::kNoId);
 // Online quote settings of every security (focus: that security's row).

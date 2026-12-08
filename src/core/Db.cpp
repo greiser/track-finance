@@ -113,6 +113,7 @@ void Stmt::reset() {
 }
 
 int64_t Stmt::i64(int col) const { return sqlite3_column_int64(st_, col); }
+double Stmt::dbl(int col) const { return sqlite3_column_double(st_, col); }
 std::string Stmt::str(int col) const {
     auto p = reinterpret_cast<const char*>(sqlite3_column_text(st_, col));
     return p ? std::string(p, static_cast<size_t>(sqlite3_column_bytes(st_, col))) : std::string();

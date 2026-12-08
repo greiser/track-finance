@@ -315,3 +315,49 @@ TEST_CASE("Crafted book: account parent cycles and damaged budget months open sa
     CHECK(bs[0].months == 12);
     CHECK(periodLabel(202650, 1) == "? 2026");
 }
+
+TEST_CASE("Crafted book: values the app's arithmetic cannot take are refused on open") {
+    struct Case {
+        const char* name;
+        const char* sql;
+        const char* says;
+    };
+    // an account numbered 0 was its own child: every walk of the tree grew without end
+    const Case cases[] = {
+        {"id0", "PRAGMA foreign_keys=OFF; UPDATE accounts SET id=0 WHERE id=(SELECT MAX(id) FROM accounts);", "an account numbered 0"},
+        {"idneg", "INSERT INTO accounts(id,parent_id,name,type) VALUES(-5,NULL,'Neg',3);", "an account numbered -5"},
+        {"huge", "INSERT INTO transactions(id,date) VALUES(1,20260101);"
+                 "INSERT INTO splits(txn_id,account_id,amount) VALUES(1,(SELECT MAX(id) FROM accounts),9000000000000000000);",
+         "a transaction amount"},
+        {"real", "INSERT INTO transactions(id,date) VALUES(1,20260101);"
+                 "INSERT INTO splits(txn_id,account_id,amount) VALUES(1,(SELECT MAX(id) FROM accounts),1e30);",
+         "a transaction amount"},
+        // each within the ceiling, but SUM() of them overflows (it used to fail while drawing)
+        {"total", "INSERT INTO transactions(id,date) VALUES(1,20260101);"
+                  "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<5000) "
+                  "INSERT INTO splits(txn_id,account_id,amount) SELECT 1,(SELECT MAX(id) FROM accounts),1000000000000000 FROM n;",
+         "adding up to more"},
+        {"budget", "INSERT INTO budget(budget_id,account_id,month,assigned) VALUES(1,(SELECT MAX(id) FROM accounts),202601,-9000000000000000000);",
+         "a budget amount"},
+    };
+    for (const auto& c : cases) {
+        INFO(c.name);
+        auto path = freshBook(std::string("values_") + c.name);
+        { Ledger l(path); }
+        craft(path, c.sql);
+        try {
+            Ledger l(path);
+            FAIL("opened");
+        } catch (const DamagedBookError& e) {
+            CHECK(std::string(e.what()).find(c.says) != std::string::npos);
+        }
+    }
+    // an untouched book still opens, and a book at the ceilings opens
+    auto path = freshBook("values_ok");
+    { Ledger l(path); }
+    craft(path, "INSERT INTO transactions(id,date) VALUES(1,20260101);"
+                "INSERT INTO splits(txn_id,account_id,amount) VALUES(1,(SELECT MAX(id) FROM accounts),1000000000000000);"
+                "INSERT INTO splits(txn_id,account_id,amount) VALUES(1,(SELECT MIN(id) FROM accounts),-1000000000000000);");
+    Ledger l(path);
+    CHECK(bookValuesProblem(l.db()).empty());
+}

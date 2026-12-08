@@ -19,10 +19,12 @@ std::optional<Money> Money::parse(std::string_view s) {
         neg = neg != (s.front() == '-');
         s.remove_prefix(1);
     }
-    if (!s.empty() && s.front() == '$') s.remove_prefix(1);
-    if (!s.empty() && s.front() == '-') {  // "$-5.00"
-        neg = !neg;
+    if (!s.empty() && s.front() == '$') {
         s.remove_prefix(1);
+        if (!s.empty() && s.front() == '-') {  // "$-5.00" (but "--5" is not a number)
+            neg = !neg;
+            s.remove_prefix(1);
+        }
     }
     int64_t whole = 0;
     int64_t frac = 0;
@@ -37,7 +39,7 @@ std::optional<Money> Money::parse(std::string_view s) {
         int d = c - '0';
         if (!seenDot) {
             whole = whole * 10 + d;
-            if (whole > 90'000'000'000'000'000LL / 100) return std::nullopt;
+            if (whole > kMaxCents / 100) return std::nullopt;
         } else if (fracDigits < 2) {
             frac = frac * 10 + d;
             ++fracDigits;
@@ -49,6 +51,7 @@ std::optional<Money> Money::parse(std::string_view s) {
     while (fracDigits < 2) { frac *= 10; ++fracDigits; }
     int64_t c = whole * 100 + frac;
     if (roundDigit >= 5) ++c;
+    if (c > kMaxCents) return std::nullopt;
     return Money(neg ? -c : c);
 }
 

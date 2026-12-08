@@ -143,3 +143,13 @@ TEST_CASE("Date::today is the local calendar date, not the UTC one") {
     Date b = Date::localDateOf(static_cast<long long>(std::time(nullptr)));
     CHECK((t == a || t == b));
 }
+
+TEST_CASE("Money parse: amounts beyond 900 trillion, and a doubled minus, are not numbers") {
+    CHECK(Money::parse("900,000,000,000,000.00") == Money(Money::kMaxCents));
+    CHECK(Money::parse("-900,000,000,000,000.00") == Money(-Money::kMaxCents));
+    CHECK_FALSE(Money::parse("900,000,000,000,000.01"));
+    CHECK_FALSE(Money::parse("9999999999999999"));
+    CHECK_FALSE(Money::parse("--5"));
+    CHECK(Money::parse("$-5.00") == Money(-500));
+    CHECK(Money::parse("-$5") == Money(-500));
+}

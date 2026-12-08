@@ -93,7 +93,12 @@ wxString moneySigned(tf::Money m) {
 
 wxString date(tf::Date d) { return d.valid() ? wxString::FromUTF8(d.us()) : wxString(); }
 
-wxString u8(const std::string& s) { return wxString::FromUTF8(s); }
+wxString u8(const std::string& s) {
+    wxString r = wxString::FromUTF8(s);
+    // not UTF-8 (an older import, a crafted book): shown as Windows-1252 rather than as nothing
+    if (r.empty() && !s.empty()) r = wxString(s.data(), wxCSConv(wxFONTENCODING_CP1252), s.size());
+    return r;
+}
 
 wxString upper(const wxString& s) {
     if (s.empty()) return s;

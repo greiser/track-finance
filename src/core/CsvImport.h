@@ -43,6 +43,13 @@ const char* encodingLabel(Encoding e);  // "UTF-8", "UTF-8 (BOM)", "Windows-1252
 Encoding detectEncoding(std::string_view bytes);
 // To UTF-8 (BOM removed). Windows-1252 maps 0x80-0x9F through the code page (0x80 = euro sign).
 std::string decode(std::string_view bytes, Encoding e);
+// Imported text made safe to show: invalid UTF-8 becomes U+FFFD; control characters (other than
+// tab, CR and LF), and the invisible direction and zero-width marks that can make a payee read
+// as another (U+202E and friends), are removed; line and paragraph separators become spaces.
+std::string cleanText(std::string_view utf8);
+// An OFX / QFX file's text as clean UTF-8: decoded from Windows-1252 when its header says so
+// (CHARSET:1252, an ISO-8859 or windows-1252 XML encoding) or when it is not valid UTF-8.
+std::string ofxText(std::string_view raw);
 
 struct Record {
     std::vector<std::string> fields;

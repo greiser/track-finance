@@ -804,9 +804,10 @@ only the resolved target, and only file types on an allowlist: PDF, pictures (pn
 txt directly; Word, Excel, PowerPoint, OpenDocument and CSV files (a spreadsheet app opens those) after a
 confirmation naming the type; everything
 else (programs, scripts, shortcuts, macro-enabled Office files, no extension, "invoice.pdf.exe") is not opened and offers
-Save as... or Show in folder. Web and mail links open after a confirmation. An embedded file opens as a read-only temp
+Save as... or Show in folder (Cancel is the default button for a program file). **Save as** marks the copy it writes as
+downloaded from the internet too, so Windows checks it (SmartScreen, Protected View) when it is opened later. Web and mail links open after a confirmation. An embedded file opens as a read-only temp
 copy with a sanitized name, marked as downloaded from the internet (Zone.Identifier, ZoneId=3, so Office uses Protected
-View); temp copies are deleted when the app starts and exits. The folders the file choosers and exports start in are a
+View; an Office file whose copy cannot be marked is not opened); temp copies are deleted when the app starts and exits. The folders the file choosers and exports start in are a
 per-user setting on this computer (`%APPDATA%\TrackFinance\settings.ini`, or the file `TF_SETTINGS` names), never stored in the
 book, and only a local-drive folder is used.
 
@@ -819,7 +820,9 @@ or pasted while typing a new transaction are attached when it is saved), the inv
 (**Attach...**) and the holdings transactions' context menu.
 
 The **viewer** lists the transaction's attachments with thumbnails, type, size and where each is kept, and previews the
-selected one: images decoded in the app, PDF pages rendered by Windows (Windows.Data.Pdf, page up / down), other types
+selected one: images decoded in the app, PDF pages rendered by Windows (Windows.Data.Pdf, page up / down; a PDF's
+thumbnail in lists and the hover preview appears only once it has been opened here, so a book's PDF is not parsed just
+by scrolling past it), other types
 nothing else (a type icon: no shell thumbnail handler ever reads a book's file); zoom (+ / -, Ctrl+wheel), fit (0), actual size (1), drag to pan. Open (Enter)
 starts the default app (an embedded file opens as a temp copy), Save as (Ctrl+S) writes a byte-identical copy, Replace,
 Rename (F2), Remove (Delete), the type picker; Insert / Ctrl+O adds files, Ctrl+V pastes, Ctrl+L links, files can be
@@ -870,6 +873,9 @@ offline, or a local mock serving `/v8/finance/chart/<SYM>` and `/api/quote/<SYM>
 when it differs from the ticker (VOD.L, RY.TO, BRK-B; a Stooq-style `.US` is dropped; class shares are written BRK-B for
 Yahoo and BRK.B for Nasdaq automatically), and the provider (automatic = the book's order, or only one). For the book:
 provider order, **update when the book opens** (off by default; runs in the background, status bar only), and back-fill.
+The book's update-on-open setting is honoured only once this computer agreed for that book: ticking it here, or
+answering Yes when a book that has it on is opened ("Update prices online", asked once, default No), so a received
+book cannot make the app contact the providers by itself.
 
 **What an update does.** For every security with quotes on: the latest quote (date and exchange time) and, unless turned
 off, the daily closes since the security's last stored price (manual or online), at most a year back (a security
@@ -878,7 +884,8 @@ card shows each security as it comes in. Results are written in **one transactio
 (Stop keeps what finished; "not checked" for the rest). One price per security per date: an online price of the same
 date is corrected, a **price typed by hand is never replaced** (it stays marked Manual; typing a price over an online one
 makes it manual). Errors are per security and plain: Unknown symbol (with what to fix), Network unavailable ("nothing was
-changed"), Timed out, Rate limited (HTTP 429, with Retry-After), Provider error. A provider that cannot be reached is
+changed"), Timed out, Rate limited (HTTP 429, with Retry-After), Provider error (also an answer whose price is not
+between 0 and 10 million a share, or whose date is outside 1900 to 2200 or after tomorrow: never stored). A provider that cannot be reached is
 skipped for the rest of the run, so being offline fails in seconds; a run that reached nobody writes nothing at all (no
 status, no stamp, no undo step) and offers Try again. The holdings note shows "updated online today 4:05 PM" (or the
 progress while a hidden update runs) and the last result of each security is in the settings.
@@ -906,6 +913,32 @@ note and status bar show the finished result, not the progress.
 Real check (October 9, 2026, after the close): VTI 381.94, MSFT 535.07, NVDA 229.28, BND 70.22, VXUS 84.82, AAPL 336.64
 stored as Yahoo's `regularMarketPrice` for 10/09, 8 daily closes back-filled for each fixture security (09/30 - 10/09) and
 252 for AAPL (no stored price: a year), no duplicate dates; ZZZZQQ reported as Unknown symbol while the others updated.
+
+## Untrusted books and files
+
+Books are shared and attached to bug reports, and import files come from anywhere, so the app treats both as
+untrusted.
+
+* **Book structure.** A book whose database holds anything Track Finance did not create (a trigger, a view, an altered
+  table) is not opened; the user may open a cleaned copy holding only its plain data (`BookSchema.h`). The cleaned copy
+  cannot be saved over the original, however the path is spelled.
+* **Book values.** A book holding a value no book made by the app can hold is not opened ("Cannot open book", naming
+  what was found): an account numbered 0 or below, an amount beyond 900 trillion, a share quantity beyond 1 billion,
+  a price beyond 10 million a share, or amounts whose sizes add up to more than any real book (so no sum overflows).
+  Typing is held to the same limits: Amount, Shares and Price refuse larger numbers (and "--5").
+* **Errors.** An error nothing else catches is shown ("Something went wrong", at most once every few seconds) and the
+  app keeps running; the online price update reports one as that security's failure.
+* **Imports.** Every file goes through `ImportLimits.h`. A CSV setting that would break a limit (a large UTF-8 file
+  read as UTF-16) is put back with the reason; a brokerage file beyond a limit is refused at Review with the reason.
+  OFX text honours its declared character set (`CHARSET:1252`, an ISO-8859 or windows-1252 XML encoding) and falls back
+  to Windows-1252 when it is not UTF-8; OFX and CSV text loses control characters and the invisible direction and
+  zero-width marks that can make one payee read as another (QIF already did). Reinvestments pair with their
+  dividends through an index (linear time).
+* **Attachments.** See Receipts below: an allowlist decides what opens; Save as writes a copy marked as downloaded
+  from the internet; a program file's refusal has Cancel as its default; a PDF from a book is rendered only after it
+  is opened in the viewer; files over 200 MB are refused before they are read.
+* **Online prices.** Updating when a book opens needs this computer's agreement for that book (asked once); prices
+  outside 0 to 10 million a share, and dates outside 1900 to 2200 or after tomorrow, are never stored.
 
 ## Tests
 

@@ -2,6 +2,8 @@
 // imported as an investment statement.
 #include <catch2/catch_test_macros.hpp>
 
+#include <chrono>
+
 #include <sqlite3.h>
 
 #include <fstream>
@@ -649,4 +651,23 @@ TEST_CASE("Brokerage CSV: the row limit and the securities limit") {
                           std::string(kMaxImportLineBytes + 10, 'x') + "\"\n";
         CHECK_THROWS_AS(detect(csv), std::runtime_error);
     }
+}
+
+TEST_CASE("Brokerage CSV: pairing reinvestments stays fast on a huge crafted file") {
+    // 60,000 reinvestments with no dividend, and 60,000 dividends of other days: comparing every
+    // row with every other used to take minutes
+    std::string csv = "Run Date,Action,Symbol,Quantity,Price,Amount\n";
+    for (int i = 0; i < 60000; ++i) csv += "09/01/2026,REINVESTMENT,AAA,1,10,-10.00\n";
+    for (int i = 0; i < 60000; ++i) csv += "09/02/2026,DIVIDEND RECEIVED,AAA,,,10.00\n";
+    csv += "09/03/2026,DIVIDEND RECEIVED,BBB,,,5.00\n09/03/2026,REINVESTMENT,BBB,0.5,10,-5.00\n";
+    auto t0 = std::chrono::steady_clock::now();
+    auto det = csv::detect(csv);
+    auto p = csv::parse(csv, det.mapping);
+    auto secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    CHECK(secs < 20);
+    // the real pair still pairs
+    bool paired = false;
+    for (auto& r : p.rows)
+        if (r.symbol == "BBB" && r.pairedWith >= 0) paired = true;
+    CHECK(paired);
 }

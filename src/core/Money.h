@@ -10,13 +10,18 @@ namespace tf {
 struct Money {
     int64_t cents = 0;
 
+    // The largest amount (either sign) one entry may hold: 900 trillion. parse() refuses more, and a
+    // book holding more, or amounts whose sizes add up to more than half the int64 range, is not
+    // opened (checkBookValues): sums of a book's amounts cannot overflow.
+    static constexpr int64_t kMaxCents = 90'000'000'000'000'000LL;
+
     constexpr Money() = default;
     constexpr explicit Money(int64_t c) : cents(c) {}
     static constexpr Money fromCents(int64_t c) { return Money(c); }
     static constexpr Money zero() { return Money(0); }
 
     // Parses "1234.5", "-1,234.56", "$12", "(12.00)" (parentheses = negative), " +3.00 ".
-    // Returns nullopt on garbage. Rounds half away from zero past 2 decimals.
+    // Returns nullopt on garbage, and beyond +-kMaxCents. Rounds half away from zero past 2 decimals.
     static std::optional<Money> parse(std::string_view s);
 
     constexpr bool isZero() const { return cents == 0; }

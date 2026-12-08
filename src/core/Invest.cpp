@@ -1,5 +1,7 @@
 #include "Invest.h"
 
+#include "ImportLimits.h"
+
 #include <algorithm>
 #include <cctype>
 #include <climits>
@@ -141,8 +143,18 @@ int64_t priceOf(Money m, int64_t qty) {
 
 std::string formatQty(int64_t q, bool sep) { return formatFixed4(q, 0, sep); }
 std::string formatPrice(int64_t p, bool sep) { return formatFixed4(p, 2, sep); }
-std::optional<int64_t> parseQty(const std::string& s) { return parseFixed4(s); }
-std::optional<int64_t> parsePrice(const std::string& s) { return parseFixed4(s); }
+// Typed quantities and prices have the import ceilings, which a book is checked against when
+// opened (checkBookValues): a value beyond them could overflow a holding's value.
+std::optional<int64_t> parseQty(const std::string& s) {
+    auto v = parseFixed4(s);
+    if (v && (*v > kMaxImportQty || *v < -kMaxImportQty)) return std::nullopt;
+    return v;
+}
+std::optional<int64_t> parsePrice(const std::string& s) {
+    auto v = parseFixed4(s);
+    if (v && (*v > kMaxImportPrice || *v < -kMaxImportPrice)) return std::nullopt;
+    return v;
+}
 
 // ---------------------------------------------------------------- securities
 

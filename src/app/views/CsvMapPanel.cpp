@@ -1,6 +1,7 @@
 #include "views/CsvMapPanel.h"
 
 #include <wx/checkbox.h>
+#include <wx/msgdlg.h>
 #include <wx/dcbuffer.h>
 #include <wx/listbox.h>
 #include <wx/menu.h>
@@ -1044,18 +1045,30 @@ void CsvMapPanel::Redetect() {
     // a changed delimiter or encoding changes the columns: work the roles out again
     bool layoutChanged = *o.delimiter != map_.delimiter || *o.encoding != map_.encoding || *o.header != map_.header ||
                          static_cast<int>(a) != map_.skipLeading;
-    auto det = tf::csv::detect(bytes_, o);
-    tf::csv::Mapping m = det.mapping;
-    if (!layoutChanged) {
-        m.roles = map_.roles;
-        m.roles.resize(det.mapping.roles.size(), Role::Ignore);
-        m.dateOrder = map_.dateOrder;
-        m.numbers = map_.numbers;
+    // read this way, the file can break an import limit (a UTF-8 file read as UTF-16 is one line
+    // longer than any): the setting is put back, with the reason
+    tf::csv::Detection det;
+    tf::csv::Mapping m;
+    tf::csv::Parsed parsed;
+    try {
+        det = tf::csv::detect(bytes_, o);
+        m = det.mapping;
+        if (!layoutChanged) {
+            m.roles = map_.roles;
+            m.roles.resize(det.mapping.roles.size(), Role::Ignore);
+            m.dateOrder = map_.dateOrder;
+            m.numbers = map_.numbers;
+        }
+        m.flipSign = map_.flipSign;
+        parsed = tf::csv::parse(bytes_, m);
+    } catch (const std::exception& e) {
+        WriteSettings();
+        wxMessageBox(theme::u8(e.what()) + "\n\nThe previous setting is kept.", "The file can't be read this way", wxICON_INFORMATION | wxOK, this);
+        return;
     }
-    m.flipSign = map_.flipSign;
     det_.dateAmbiguous = det.dateAmbiguous;
     map_ = m;
-    parsed_ = tf::csv::parse(bytes_, map_);
+    parsed_ = std::move(parsed);
     roles_->Rebuild(parsed_.headers);
     WriteSettings();
     Reparse();
@@ -1079,7 +1092,12 @@ void CsvMapPanel::SwitchKind(bool investment) {
 }
 
 void CsvMapPanel::Reparse() {
-    parsed_ = tf::csv::parse(bytes_, map_);
+    try {
+        parsed_ = tf::csv::parse(bytes_, map_);
+    } catch (const std::exception& e) {  // the layout read before; a limit here is not expected
+        wxMessageBox(theme::u8(e.what()), "The file can't be read this way", wxICON_INFORMATION | wxOK, this);
+        return;
+    }
     if (static_cast<int>(map_.roles.size()) < parsed_.columns) map_.roles.resize(parsed_.columns, Role::Ignore);
     FillDatePicker();
     Relayout();

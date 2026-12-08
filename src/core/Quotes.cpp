@@ -10,6 +10,7 @@
 #include <stdexcept>
 
 #include "Db.h"
+#include "ImportLimits.h"
 #include "Json.h"
 
 namespace tf {
@@ -290,14 +291,19 @@ QuoteEndpoints QuoteEndpoints::fromEnvironment() {
 
 // ---------------------------------------------------------------- helpers
 
+// 0 (no price) for anything but a positive price within the import ceiling: a provider's (or a
+// man in the middle's) 1e12 would be stored and overflow every valuation after it.
 int64_t priceFromDouble(double d) {
-    if (!std::isfinite(d)) return 0;
+    if (!std::isfinite(d) || d <= 0 || d > static_cast<double>(kMaxImportPrice) / static_cast<double>(kPriceScale)) return 0;
     return static_cast<int64_t>(std::llround(d * static_cast<double>(kPriceScale)));
 }
 
 int64_t unixDays(Date d) { return d.toDays(); }
 
 Date dateFromUnix(int64_t secs) {
+    // 1900..2200 only (invalid otherwise): no overflow below, and no date a market could have
+    constexpr int64_t kLo = -2208988800LL, kHi = 7258118400LL;
+    if (secs < kLo || secs > kHi) return Date{};
     int64_t days = secs >= 0 ? secs / 86400 : -((-secs + 86399) / 86400);
     return Date::fromDays(static_cast<int>(days));
 }
@@ -612,7 +618,25 @@ QuoteResult fetchQuote(const QuoteJob& job, const HttpGet& get, const QuoteEndpo
             res.message = "Stopped before " + job.ticker + " was checked.";
             return res;
         }
+        // an answer is used only when its price and date could be real: positive, within the import
+        // ceiling, dated 1900..2200 and no later than tomorrow (a far-future date would pin the price)
+        auto realBar = [&](Date d, int64_t price) {
+            return d.plausible() && (!job.today.valid() || d <= job.today.addDays(1)) && price > 0 && price <= kMaxImportPrice;
+        };
+        auto clip = [](std::string& s) {
+            if (s.size() > 200) s.resize(200);
+        };
+        clip(q.message);
+        clip(q.name);
+        clip(q.currency);
+        clip(q.timeLabel);
+        if (q.ok() && !realBar(q.date, q.price)) {
+            q.error = QuoteError::BadResponse;
+            q.message = std::string(quoteSourceName(p)) + " answered with a price or date no market has; it was not used.";
+        }
         if (q.ok()) {
+            q.history.erase(std::remove_if(q.history.begin(), q.history.end(), [&](const QuoteBar& b) { return !realBar(b.date, b.price); }),
+                            q.history.end());
             res.error = QuoteError::None;
             res.source = p;
             res.name = q.name;

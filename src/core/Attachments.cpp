@@ -979,10 +979,17 @@ AttachmentRecord newLink(Id txnId, const std::string& target, Date today, std::o
     r.a.added = today.ymd;
     if (r.a.isUrl()) {
         r.a.mime = "text/uri-list";
-    } else if (auto b = readFileBytes(target)) {
-        r.a.size = static_cast<int64_t>(b->size());
-        r.a.sha256 = sha256Hex(*b);
-        r.a.mime = mimeFor(r.a.origName, *b);
+    } else if (auto h = fileSha256(target)) {
+        // a linked file can be any size: hashed in pieces, typed from its first bytes, never read whole
+        std::error_code ec;
+        auto n = std::filesystem::file_size(u8path(linkPath(target)), ec);
+        r.a.size = ec ? 0 : static_cast<int64_t>(n);
+        r.a.sha256 = *h;
+        std::string head(4096, '\0');
+        std::ifstream f(u8path(linkPath(target)), std::ios::binary);
+        f.read(head.data(), static_cast<std::streamsize>(head.size()));
+        head.resize(static_cast<size_t>(f.gcount()));
+        r.a.mime = mimeFor(r.a.origName, head);
     } else {
         r.a.mime = mimeFor(r.a.origName);
     }

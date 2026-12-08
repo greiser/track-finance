@@ -8,6 +8,7 @@
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <tuple>
 
 #include "ImportLimits.h"
 
@@ -155,14 +156,54 @@ static bool validUtf8(std::string_view b) {
     size_t i = 0;
     while (i < b.size()) {
         unsigned char c = static_cast<unsigned char>(b[i]);
-        int n = c < 0x80 ? 0 : (c >> 5) == 6 ? 1 : (c >> 4) == 14 ? 2 : (c >> 3) == 30 ? 3 : -1;
+        int n = c < 0x80 ? 0 : (c >> 5) == 6 ? 1 : (c >> 4) == 14 ? 2 : (c >> 3) == 30 && c <= 0xF4 ? 3 : -1;
         if (n < 0 || (n == 1 && c < 0xC2)) return false;
         if (i + n >= b.size() && n > 0) return false;
         for (int k = 1; k <= n; ++k)
             if ((static_cast<unsigned char>(b[i + k]) & 0xC0) != 0x80) return false;
+        // overlong (E0 80..9F, F0 80..8F), surrogates (ED A0..BF), past U+10FFFF (F4 90..)
+        const unsigned char c1 = n > 0 ? static_cast<unsigned char>(b[i + 1]) : 0;
+        if ((c == 0xE0 && c1 < 0xA0) || (c == 0xED && c1 >= 0xA0) || (c == 0xF0 && c1 < 0x90) || (c == 0xF4 && c1 >= 0x90)) return false;
         i += n + 1;
     }
     return true;
+}
+
+std::string cleanText(std::string_view s) {
+    std::string out;
+    out.reserve(s.size());
+    for (size_t i = 0; i < s.size();) {
+        unsigned char c = static_cast<unsigned char>(s[i]);
+        size_t n = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 0;
+        if (n == 0 || i + n > s.size() || !validUtf8(s.substr(i, n))) {
+            appendUtf8(out, 0xFFFD);
+            ++i;
+            continue;
+        }
+        uint32_t cp = n == 1 ? c : n == 2 ? (c & 0x1F) : n == 3 ? (c & 0x0F) : (c & 0x07);
+        for (size_t k = 1; k < n; ++k) cp = (cp << 6) | (static_cast<unsigned char>(s[i + k]) & 0x3F);
+        const bool control = (cp < 0x20 && cp != '\t' && cp != '\r' && cp != '\n') || (cp >= 0x7F && cp <= 0x9F);
+        const bool invisible = cp == 0x061C || (cp >= 0x200B && cp <= 0x200F) || (cp >= 0x202A && cp <= 0x202E) ||
+                               (cp >= 0x2060 && cp <= 0x2064) || (cp >= 0x2066 && cp <= 0x2069) || cp == 0xFEFF;
+        if (cp == 0x2028 || cp == 0x2029) out += ' ';
+        else if (!control && !invisible) out.append(s, i, n);
+        i += n;
+    }
+    return out;
+}
+
+std::string ofxText(std::string_view raw) {
+    // the header (OFX 1: "CHARSET:1252"; OFX 2: the XML declaration's encoding)
+    std::string head(raw.substr(0, std::min<size_t>(raw.size(), 1024)));
+    for (auto& ch : head) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+    const size_t cs = head.find("CHARSET:");
+    const bool header1252 = (cs != std::string::npos && head.compare(cs + 8, 4, "1252") == 0) ||
+                            (cs != std::string::npos && head.compare(cs + 8, 8, "ISO-8859") == 0) ||
+                            head.find("ENCODING=\"WINDOWS-1252\"") != std::string::npos ||
+                            head.find("ENCODING=\"ISO-8859") != std::string::npos;
+    Encoding e = detectEncoding(raw);
+    if (header1252 && (e == Encoding::Utf8)) e = Encoding::Windows1252;
+    return cleanText(decode(raw, e));
 }
 
 Encoding detectEncoding(std::string_view b) {
@@ -207,7 +248,7 @@ std::string decode(std::string_view b, Encoding e) {
                         continue;
                     }
                 }
-                appendUtf8(out, u);
+                appendUtf8(out, u >= 0xD800 && u <= 0xDFFF ? 0xFFFDu : u);
             }
             return out;
         }
@@ -1701,29 +1742,34 @@ void readBrokerageRow(Row& row, const Get& get, const AmountErr& amountErr, int 
     if (!row.errors.empty()) row.inv.reset();
 }
 
-bool sameSecurity(const Row& a, const Row& b) {
-    if (!a.symbol.empty() || !b.symbol.empty()) return a.symbol == b.symbol;
-    return lowerAscii(a.security) == lowerAscii(b.security);
-}
-
 // Brokers list a reinvestment as two rows: the dividend paid (cash in) and the shares bought with
 // it (cash out), same day, same security, same amount. The pair is one reinvestment. A reinvestment
 // with no such dividend row took cash out of the account: it is recorded as the buy it was.
 void pairReinvestments(std::vector<Row>& rows) {
+    // the dividend rows by what pairs them (day, amount, security by ticker, else by name ignoring case), in
+    // file order: each reinvestment takes the first one not yet taken. Linear, where comparing every
+    // row with every other took minutes on a crafted file of 200,000 rows.
+    auto secKey = [](const Row& x) { return x.symbol.empty() ? "n:" + lowerAscii(x.security) : "s:" + x.symbol; };
+    using Key = std::tuple<int, int64_t, std::string>;
+    std::map<Key, std::pair<std::vector<size_t>, size_t>> dividends;  // rows, next not taken
+    for (size_t j = 0; j < rows.size(); ++j)
+        if (rows[j].ok() && rows[j].inv == InvAction::Dividend && rows[j].pairedWith < 0)
+            dividends[Key{rows[j].date.ymd, rows[j].value.cents, secKey(rows[j])}].first.push_back(j);
     for (size_t i = 0; i < rows.size(); ++i) {
         Row& r = rows[i];
         if (!r.ok() || r.inv != InvAction::Reinvest) continue;
-        for (size_t j = 0; j < rows.size(); ++j) {
-            Row& d = rows[j];
-            if (j == i || !d.ok() || d.inv != InvAction::Dividend || d.pairedWith >= 0 || d.date != r.date || d.value != r.value ||
-                !sameSecurity(r, d))
-                continue;
-            r.pairedWith = static_cast<int>(j);
-            d.pairedWith = static_cast<int>(i);
-            r.incomeKind = d.incomeKind;
-            r.note = "reinvests the dividend on line " + std::to_string(d.line);
-            d.note = "reinvested on line " + std::to_string(r.line);
-            break;
+        if (auto it = dividends.find(Key{r.date.ymd, r.value.cents, secKey(r)}); it != dividends.end()) {
+            auto& [list, next] = it->second;
+            while (next < list.size() && rows[list[next]].pairedWith >= 0) ++next;
+            if (next < list.size()) {
+                const size_t j = list[next++];
+                Row& d = rows[j];
+                r.pairedWith = static_cast<int>(j);
+                d.pairedWith = static_cast<int>(i);
+                r.incomeKind = d.incomeKind;
+                r.note = "reinvests the dividend on line " + std::to_string(d.line);
+                d.note = "reinvested on line " + std::to_string(r.line);
+            }
         }
         if (r.pairedWith >= 0) continue;
         if (r.hasAmount && !r.amount.isZero()) {
@@ -1741,7 +1787,7 @@ void pairReinvestments(std::vector<Row>& rows) {
 Parsed parse(std::string_view bytes, const Mapping& m) {
     Parsed p;
     p.mapping = m;
-    const std::string text = decode(bytes, m.encoding);
+    const std::string text = cleanText(decode(bytes, m.encoding));
     auto recs = parseRecords(text, m.delimiter, m.quote);
     const int n = static_cast<int>(recs.size());
     int lead = std::clamp(m.skipLeading, 0, n);

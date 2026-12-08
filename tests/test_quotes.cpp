@@ -12,6 +12,7 @@
 #include "Commands.h"
 #include "Db.h"
 #include "Fixture.h"
+#include "ImportLimits.h"
 #include "Invest.h"
 #include "Json.h"
 #include "Quotes.h"
@@ -659,4 +660,28 @@ TEST_CASE("Older books gain the quote columns; every existing price stays manual
     auto jobs = quoteJobs(l, Date(20261009));
     CHECK(jobs.size() == 4);  // VTI, MSFT, VXUS, NVDA (BND now a bond: off)
     for (auto& j : jobs) CHECK(j.since == Date(20260930));
+}
+
+TEST_CASE("Quotes: a price or date no market has is never used") {
+    // prices: positive, within the import ceiling (10 million a share)
+    CHECK(priceFromDouble(336.64) == px("336.64"));
+    CHECK(priceFromDouble(10'000'000.0) == kMaxImportPrice);
+    CHECK(priceFromDouble(10'000'000.01) == 0);
+    CHECK(priceFromDouble(1e12) == 0);
+    CHECK(priceFromDouble(-5.0) == 0);
+    CHECK(priceFromDouble(1e300) == 0);
+    // dates: 1900..2200 only, no overflow on absurd times
+    CHECK(dateFromUnix(1760000000).plausible());
+    CHECK_FALSE(dateFromUnix(INT64_MAX).valid());
+    CHECK_FALSE(dateFromUnix(INT64_MIN).valid());
+    CHECK_FALSE(dateFromUnix(253402300800LL).valid());  // year 10000
+    // a provider answering with a date after tomorrow is a bad response, not a price
+    QuoteEndpoints ep;
+    auto farFuture = job("AAPL");
+    farFuture.today = Date(19991231);  // the sample's dates (2026) are then far in the future
+    FakeWeb web;
+    web.yahoo["AAPL"] = "yahoo_aapl_1y.json";
+    auto r = fetchQuote(farFuture, web.get(), ep);
+    CHECK_FALSE(r.ok());
+    CHECK(r.price == 0);
 }

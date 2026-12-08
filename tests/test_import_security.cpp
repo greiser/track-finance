@@ -735,3 +735,32 @@ TEST_CASE("Investment transfers: a closed account is never proposed nor accepted
     revalidateInvPlan(b.l, plan);
     CHECK(plan.items[0].error == "Old Checking is closed. Choose an open account.");
 }
+
+TEST_CASE("Imported text: character sets honoured, invisible direction marks removed") {
+    // OFX 1 with CHARSET:1252: the payee's e-acute is a Windows-1252 byte, not blank
+    std::string ofx = "OFXHEADER:100\r\nDATA:OFXSGML\r\nCHARSET:1252\r\n\r\n<OFX><BANKMSGSRSV1><STMTTRNRS><STMTRS><CURDEF>USD"
+                      "<BANKACCTFROM><ACCTID>1</ACCTID></BANKACCTFROM><BANKTRANLIST>"
+                      "<STMTTRN><TRNTYPE>DEBIT<DTPOSTED>20260901<TRNAMT>-5.00<FITID>A<NAME>Caf\xE9 Bleu</STMTTRN>"
+                      "</BANKTRANLIST></STMTRS></STMTTRNRS></BANKMSGSRSV1></OFX>";
+    auto sts = parseOfxText(ofx);
+    REQUIRE(sts.size() == 1);
+    REQUIRE(sts[0].txns.size() == 1);
+    CHECK(sts[0].txns[0].name == "Caf\xC3\xA9 Bleu");
+    // a UTF-8 OFX: a right-to-left override and a zero-width space are removed from the payee
+    std::string utf8 = "<OFX><BANKMSGSRSV1><STMTTRNRS><STMTRS><CURDEF>USD<BANKACCTFROM><ACCTID>1</ACCTID></BANKACCTFROM><BANKTRANLIST>"
+                       "<STMTTRN><TRNTYPE>DEBIT<DTPOSTED>20260901<TRNAMT>-6.00<FITID>B<NAME>Shop\xE2\x80\xAE" "evil\xE2\x80\x8B</STMTTRN>"
+                       "</BANKTRANLIST></STMTRS></STMTTRNRS></BANKMSGSRSV1></OFX>";
+    auto u = parseOfxText(utf8);
+    REQUIRE(u.size() == 1);
+    REQUIRE(u[0].txns.size() == 1);
+    CHECK(u[0].txns[0].name == "Shopevil");
+    // CSV: a right-to-left override and a control character are removed
+    std::string c = "Date,Description,Amount\n09/01/2026,Pay\xE2\x80\xAEpal\x07,-3.00\n";
+    auto p = csv::parse(c, csv::detect(c).mapping);
+    REQUIRE(p.rows.size() == 1);
+    CHECK(csv::cleanText("a\xE2\x80\xAE" "b\x01" "c\xFF") == "abc\xEF\xBF\xBD");
+    // UTF-8 checks are strict: an overlong form or a surrogate is not UTF-8
+    CHECK(csv::detectEncoding("\xC0\xAF") == csv::Encoding::Windows1252);
+    CHECK(csv::detectEncoding("\xED\xA0\x80") == csv::Encoding::Windows1252);
+    CHECK(csv::detectEncoding("Caf\xC3\xA9") == csv::Encoding::Utf8);
+}

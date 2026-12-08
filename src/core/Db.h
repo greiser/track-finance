@@ -70,6 +70,7 @@ public:
 
     int64_t i64(int col) const;
     int i32(int col) const { return static_cast<int>(i64(col)); }
+    double dbl(int col) const;
     std::string str(int col) const;
     std::string blob(int col) const;  // the column's bytes, exactly (BLOB or text)
     bool isNull(int col) const;

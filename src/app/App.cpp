@@ -11,6 +11,7 @@
 #include <wx/stdpaths.h>
 
 #include <cstdio>
+#include <filesystem>
 #include <memory>
 
 #include "Attach.h"
@@ -33,6 +34,29 @@ std::string defaultBookPath() {
 
 class TrackFinanceApp : public wxApp {
 public:
+    // An error nothing else caught (a damaged book, a file beyond an import limit) used to end the
+    // app, losing unsaved work: it is said instead, and the app keeps running. At most one message
+    // every few seconds, since an error raised while drawing comes back with every repaint.
+    bool OnExceptionInMainLoop() override {
+        wxString what = "An unexpected error occurred.";
+        try {
+            throw;
+        } catch (const std::exception& e) {
+            what = theme::u8(e.what());
+        } catch (...) {
+        }
+        static wxLongLong last = 0;
+        wxLongLong now = wxGetLocalTimeMillis();
+        if (now - last > 5000) {
+            last = now;
+            CallAfter([what] {
+                wxMessageBox(what + "\n\nTrack Finance kept running. If this keeps happening, please report what you did just before.",
+                             "Something went wrong", wxICON_ERROR | wxOK);
+            });
+        }
+        return true;
+    }
+
     bool OnInit() override {
         wxInitAllImageHandlers();
         SetAppName("TrackFinance");
@@ -140,7 +164,12 @@ private:
                               "Track Finance books (*.tfdb)|*.tfdb", wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
             if (save.ShowModal() != wxID_OK) return nullptr;
             std::string dst = theme::s8(save.GetPath());
-            if (dst == path) {
+            // the same file however it is spelled (case, a relative path, a link): it would be
+            // deleted below before it is read
+            std::error_code ec;
+            bool same = std::filesystem::equivalent(std::filesystem::path(save.GetPath().ToStdWstring()),
+                                                    std::filesystem::path(theme::u8(path).ToStdWstring()), ec);
+            if (same || dst == path) {
                 wxMessageBox("Choose a different file for the cleaned copy.", "Book not opened", wxICON_ERROR);
                 return nullptr;
             }

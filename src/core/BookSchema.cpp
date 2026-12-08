@@ -8,6 +8,7 @@
 #include <tuple>
 #include <vector>
 
+#include "ImportLimits.h"
 #include "Ledger.h"
 
 namespace tf {
@@ -71,6 +72,76 @@ void checkBookSchema(Db& db) {
     if (!p.empty())
         throw UntrustedBookError("This book contains database objects Track Finance did not create (" + p +
                                  "), so it was not opened. Someone may have edited the file to make the app run something.");
+}
+
+namespace {
+bool hasColumn(Db& db, const char* table, const char* col) {
+    auto st = db.prepare("SELECT 1 FROM pragma_table_info(?) WHERE name=?");
+    st.bind(1, table);
+    st.bind(2, col);
+    return st.step();
+}
+}  // namespace
+
+std::string bookValuesProblem(Db& db) {
+    if (hasColumn(db, "accounts", "id")) {
+        auto st = db.prepare("SELECT id FROM accounts WHERE id<=0 LIMIT 1");
+        if (st.step()) return "an account numbered " + std::to_string(st.i64(0));
+    }
+    // Every column summed or multiplied in 64-bit arithmetic. Each value must be an integer within
+    // its ceiling; for the columns that are summed, so must be the total of their sizes, so no sum
+    // of any of them can overflow (amounts: under half the int64 range; quantities: under the
+    // ceiling that keeps a holding's value, at the largest price, within range).
+    struct Col {
+        const char* table;
+        const char* col;
+        int64_t max;
+        bool canBeNegative;
+        double maxTotal;  // 0: not summed
+        const char* what;
+    };
+    constexpr double kAmounts = 4e18;
+    constexpr double kQty = static_cast<double>(kMaxImportQty);
+    static const Col cols[] = {
+        {"splits", "amount", Money::kMaxCents, true, kAmounts, "a transaction amount"},
+        {"splits", "quantity", kMaxImportQty, true, kQty, "a share quantity"},
+        {"inv_txn", "amount", Money::kMaxCents, true, kAmounts, "an investment amount"},
+        {"inv_txn", "commission", Money::kMaxCents, true, kAmounts, "a commission"},
+        {"inv_txn", "qty", kMaxImportQty, true, kQty, "a share quantity"},
+        {"inv_txn", "price", kMaxImportPrice, false, 0, "a price"},
+        {"prices", "price", kMaxImportPrice, false, 0, "a price"},
+        {"quote_status", "price", kMaxImportPrice, false, 0, "a price"},
+        {"budget", "assigned", Money::kMaxCents, true, kAmounts, "a budget amount"},
+        {"reconciliations", "statement_balance", Money::kMaxCents, true, 0, "a statement balance"},
+        {"schedule_splits", "amount", Money::kMaxCents, true, kAmounts, "a scheduled amount"},
+        {"schedules", "estimated", Money::kMaxCents, true, 0, "a scheduled amount"},
+        {"schedules", "loan_principal", Money::kMaxCents, true, 0, "a loan amount"},
+        {"schedules", "loan_payment", Money::kMaxCents, true, 0, "a loan payment"},
+        {"schedules", "loan_escrow", Money::kMaxCents, true, 0, "a loan escrow amount"},
+        {"account_info", "credit_limit", Money::kMaxCents, true, 0, "a credit limit"},
+    };
+    for (const auto& c : cols) {
+        if (!hasColumn(db, c.table, c.col)) continue;
+        const std::string col = quoteId(c.col), table = quoteId(c.table);
+        const std::string lo = std::to_string(c.canBeNegative ? -c.max : 0), hi = std::to_string(c.max);
+        auto st = db.prepare("SELECT 1 FROM " + table + " WHERE " + col + " IS NOT NULL AND (typeof(" + col + ")<>'integer' OR " + col +
+                             "<" + lo + " OR " + col + ">" + hi + ") LIMIT 1");
+        if (st.step()) return std::string(c.what) + " beyond any real one (" + c.table + "." + c.col + ")";
+        if (c.maxTotal > 0) {
+            // total() adds in floating point: it cannot overflow, unlike SUM()
+            auto t = db.prepare("SELECT total(abs(" + col + ")) FROM " + table);
+            if (t.step() && t.dbl(0) > c.maxTotal) return std::string("amounts adding up to more than any real book (") + c.table + "." + c.col + ")";
+        }
+    }
+    return {};
+}
+
+void checkBookValues(Db& db) {
+    std::string p = bookValuesProblem(db);
+    if (!p.empty())
+        throw DamagedBookError("This book holds " + p +
+                               ", which no book made by Track Finance can hold, so it was not opened. The file may be damaged, or "
+                               "edited outside the app.");
 }
 
 void dropBookStatistics(Db& db) {

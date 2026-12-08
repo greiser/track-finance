@@ -137,6 +137,8 @@ std::optional<std::string> readFileBytes(const std::string& path, int64_t maxByt
 // Largest file read to preview it (a linked file; an embedded one is already in memory).
 // (Decoding image previews: ImageDecode.h.)
 constexpr int64_t kMaxPreviewFileBytes = 200LL * 1024 * 1024;
+// Largest file embedded in a book (a larger one is linked instead). Checked before it is read.
+constexpr int64_t kMaxEmbedBytes = 200LL * 1024 * 1024;
 bool writeFileBytes(const std::string& path, const std::string& bytes);
 
 // ---- reading ----

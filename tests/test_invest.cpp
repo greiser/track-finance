@@ -7,6 +7,7 @@
 #include "BalanceSheet.h"
 #include "Commands.h"
 #include "Fixture.h"
+#include "ImportLimits.h"
 #include "Invest.h"
 #include "QifImport.h"
 
@@ -117,6 +118,11 @@ TEST_CASE("Fixed-point shares and prices") {
     CHECK(parseQty("10") == Q(10));
     CHECK(parseQty("1,250.5") == Q(1250) + 5000);
     CHECK(parseQty("0.16505") == 1651);
+    // typed values have the import ceilings (1 billion shares, 10 million a share)
+    CHECK(parseQty("1,000,000,000") == kMaxImportQty);
+    CHECK_FALSE(parseQty("1,000,000,001"));
+    CHECK(parsePrice("10000000") == kMaxImportPrice);
+    CHECK_FALSE(parsePrice("10000000.01"));
     CHECK(parsePrice("$150") == P(15000));
     CHECK_FALSE(parseQty("abc").has_value());
     CHECK_FALSE(parseQty("1.2.3").has_value());

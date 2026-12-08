@@ -1,4 +1,5 @@
 #include "QuoteDialogs.h"
+#include "Prefs.h"
 
 #include <wx/app.h>
 #include <wx/dialog.h>
@@ -7,6 +8,7 @@
 #include <wx/graphics.h>
 #include <wx/menu.h>
 #include <wx/msgdlg.h>
+#include <wx/filename.h>
 #include <wx/scrolwin.h>
 #include <wx/sizer.h>
 #include <wx/stattext.h>
@@ -269,7 +271,19 @@ public:
                     std::lock_guard<std::mutex> g(sh->mu);
                     sh->current = static_cast<int>(i);
                 }
-                auto r = tf::fetchQuote(jobsCopy[i], [sh](const std::string& url) { return sh->http->Get(url); }, ep, &health, &sh->cancel);
+                // an exception here would end the app (a thread's): it is this security's failure instead
+                tf::QuoteResult r;
+                try {
+                    r = tf::fetchQuote(jobsCopy[i], [sh](const std::string& url) { return sh->http->Get(url); }, ep, &health, &sh->cancel);
+                } catch (const std::exception& e) {
+                    r.job = jobsCopy[i];
+                    r.error = tf::QuoteError::BadResponse;
+                    r.message = "The answer for " + jobsCopy[i].ticker + " could not be read (" + std::string(e.what()).substr(0, 200) + ").";
+                } catch (...) {
+                    r.job = jobsCopy[i];
+                    r.error = tf::QuoteError::BadResponse;
+                    r.message = "The answer for " + jobsCopy[i].ticker + " could not be read.";
+                }
                 {
                     std::lock_guard<std::mutex> g(sh->mu);
                     sh->results.push_back(std::move(r));
@@ -2232,6 +2246,9 @@ private:
             items.push_back({r.id, q});
         }
         // nothing changed: no undo step
+        // ticked here, on this computer: the book's setting is honoured here from now on (a book
+        // received with it on asks first; UpdateOnOpen)
+        prefs::Set(AutoOpenKey(ctx_), p.autoOnOpen ? "1" : "0");
         bool changed = p.order != prefs_.order || p.autoOnOpen != prefs_.autoOnOpen || p.backfill != prefs_.backfill;
         for (auto& it : items) {
             auto old = tf::quoteSettings(*ctx_.ledger, it.id);
@@ -2293,10 +2310,34 @@ void UpdateOnline(wxWindow* parent, AppContext& ctx, tf::Id only, bool fullYear)
     card.RunModal();
 }
 
+// This computer's answer for this book (its full path, any case), for UpdateOnOpen.
+wxString AutoOpenKey(const AppContext& ctx) {
+    wxFileName fn(theme::u8(ctx.ledger->path()));
+    fn.MakeAbsolute();
+    const auto h = std::hash<std::wstring>{}(fn.GetFullPath().Lower().ToStdWstring());
+    return wxString::Format("quotes_on_open_%016llx", static_cast<unsigned long long>(h));
+}
+
 void UpdateOnOpen(wxWindow* frame, AppContext& ctx) {
-    (void)frame;
     if (ctx.screenshotMode || Runner::Get().Busy()) return;
     if (!tf::quotePrefs(*ctx.ledger).autoOnOpen) return;
+    // The setting is stored in the book, and books are shared: one received with it on would
+    // contact the quote providers (the computer's address, the time, the book's tickers) with no
+    // click. It is honoured only once this computer agreed for this book: ticked in Quote
+    // Settings here, or a Yes to this question, asked once.
+    const wxString key = AutoOpenKey(ctx);
+    const wxString agreed = prefs::Get(key);
+    if (agreed == "0") return;
+    if (agreed != "1") {
+        wxMessageDialog dlg(frame,
+                            "This book is set to update prices online when it opens. That sends its ticker symbols to Yahoo Finance and "
+                            "Nasdaq.\n\nUpdate prices when this book opens on this computer?",
+                            "Update prices online", wxYES_NO | wxNO_DEFAULT | wxICON_QUESTION);
+        dlg.SetYesNoLabels("&Update prices", "Not on this computer");
+        const bool yes = dlg.ShowModal() == wxID_YES;
+        prefs::Set(key, yes ? "1" : "0");
+        if (!yes) return;
+    }
     auto jobs = tf::quoteJobs(*ctx.ledger, todayOf(ctx));
     if (jobs.empty()) return;
     Runner::Get().Start(ctx, std::move(jobs));

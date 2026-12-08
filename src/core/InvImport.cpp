@@ -11,6 +11,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include "CsvImport.h"
 #include "QifImport.h"
 
 namespace tf {
@@ -324,7 +325,8 @@ OfxKinds ofxKinds(const std::string& text) {
     return k;
 }
 
-std::vector<InvStatement> parseOfxInvestments(const std::string& text) {
+std::vector<InvStatement> parseOfxInvestments(const std::string& raw) {
+    const std::string text = csv::ofxText(raw);  // its character set honoured, controls removed
     XTree x(text);
     auto stmts = x.all("INVSTMTRS");
     checkImportCount(stmts.size(), kMaxImportStatements, "statements");

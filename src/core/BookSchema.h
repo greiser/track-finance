@@ -28,11 +28,23 @@ namespace tf {
 struct UntrustedBookError : DbError {
     using DbError::DbError;
 };
+// A book whose schema is the app's own but whose values no book made by the app can hold: an
+// account numbered 0 or below (0 means "no account": the account would be its own child, and
+// every walk of the tree would never end), or amounts, share quantities or prices beyond the
+// ceilings entry and import enforce (Money::kMaxCents, kMaxImportQty, kMaxImportPrice), or whose
+// totals could overflow. Such a book is not opened; a cleaned copy would hold the same values.
+struct DamagedBookError : DbError {
+    using DbError::DbError;
+};
 
 // "" when every object is one the app created; otherwise the first one that is not.
 std::string bookSchemaProblem(Db& db);
 // Throws UntrustedBookError naming it.
 void checkBookSchema(Db& db);
+// "" when every value is one the app can hold (see DamagedBookError); otherwise what is not.
+std::string bookValuesProblem(Db& db);
+// Throws DamagedBookError naming it.
+void checkBookValues(Db& db);
 // Drops SQLite's statistics tables (allowed by the check, never kept).
 void dropBookStatistics(Db& db);
 

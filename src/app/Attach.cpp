@@ -95,6 +95,27 @@ wxString tempCopyPath(const tf::Attachment& a, const std::string& contentHash) {
 }
 wxString tempCopyName(const tf::Attachment& a) { return theme::u8(tf::safeTempFileName(a.name, a.origName)); }
 
+// Mark of the Web: a file that came from a book, which may come from anywhere, is marked as from
+// the internet, so Windows applies its usual checks (SmartScreen for programs) and Office opens it
+// in Protected View. False when the mark could not be written (a drive without NTFS streams).
+bool markFromInternet(const wxString& path) {
+    wxString ads = path + ":Zone.Identifier";
+    HANDLE h = ::CreateFileW(ads.wc_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    static const char kZone[] = "[ZoneTransfer]\r\nZoneId=3\r\n";
+    DWORD written = 0;
+    BOOL ok = ::WriteFile(h, kZone, static_cast<DWORD>(sizeof kZone - 1), &written, nullptr);
+    ::CloseHandle(h);
+    return ok && written == sizeof kZone - 1;
+}
+bool hasInternetMark(const wxString& path) {
+    wxString ads = path + ":Zone.Identifier";
+    HANDLE h = ::CreateFileW(ads.wc_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    ::CloseHandle(h);
+    return true;
+}
+
 // Writes the attachment's contents to its temp path. A copy already there is reused only when it
 // holds exactly these bytes. Empty when it cannot.
 wxString materialize(AppContext& ctx, const tf::Attachment& a) {
@@ -107,21 +128,18 @@ wxString materialize(AppContext& ctx, const tf::Attachment& a) {
     auto hash = tf::streamAttachment(*ctx.ledger, a, [](const char*, size_t) { return true; });
     if (!hash) return {};
     wxString path = tempCopyPath(a, *hash);
-    if (wxFileExists(path) && tf::fileSha256(theme::s8(path)) == hash) return path;
+    // an Office document is opened only marked, so it opens in Protected View as the prompt says
+    const bool mustMark = !tf::decideOpen(a).confirmType.empty();
+    if (wxFileExists(path) && tf::fileSha256(theme::s8(path)) == hash) {
+        if (!mustMark || hasInternetMark(path)) return path;  // (a read-only copy: marked when written)
+    }
     wxFileName::Mkdir(wxFileName(path).GetPath(), wxS_DIR_DEFAULT, wxPATH_MKDIR_FULL);
     ::SetFileAttributesW(path.wc_str(), FILE_ATTRIBUTE_NORMAL);  // an older read-only copy
     if (tf::saveAttachmentTo(*ctx.ledger, a, theme::s8(path)) != hash) return {};
-    // Mark of the Web: the copy came from a book, which may come from anywhere. Office opens it in
-    // Protected View and Windows applies its usual checks. Best effort (not on non-NTFS drives).
-    {
-        wxString ads = path + ":Zone.Identifier";
-        HANDLE h = ::CreateFileW(ads.wc_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (h != INVALID_HANDLE_VALUE) {
-            static const char kZone[] = "[ZoneTransfer]\r\nZoneId=3\r\n";
-            DWORD written = 0;
-            ::WriteFile(h, kZone, static_cast<DWORD>(sizeof kZone - 1), &written, nullptr);
-            ::CloseHandle(h);
-        }
+    // Mark of the Web (best effort for pictures, PDFs and text; required for Office documents)
+    if (!markFromInternet(path) && mustMark) {
+        ::DeleteFileW(path.wc_str());
+        return {};
     }
     ::SetFileAttributesW(path.wc_str(), FILE_ATTRIBUTE_READONLY);
     return path;
@@ -233,6 +251,14 @@ tf::Date Today(const AppContext& ctx) { return ctx.screenshotMode && ctx.today.v
 
 // ---------------------------------------------------------------- previews
 
+// PDFs whose pages someone chose to see (opened in the viewer) this session. Only those get list
+// and hover thumbnails: a PDF is parsed by Windows inside this process, and one from a book that
+// is merely scrolled past or hovered over is not handed to the parser without a click.
+std::set<std::string>& viewedPdfs() {
+    static std::set<std::string> s;
+    return s;
+}
+
 Rendered Render(AppContext& ctx, const tf::Attachment& a, int page) {
     std::string key = cacheKey(ctx, a) + "#" + std::to_string(page);
     if (auto* r = renders().find(key)) return *r;
@@ -289,6 +315,7 @@ wxImage Thumbnail(AppContext& ctx, const tf::Attachment& a, wxSize box) {
     std::string key = cacheKey(ctx, a) + wxString::Format("@%dx%d", box.x, box.y).ToStdString();
     auto it = thumbs().find(key);
     if (it != thumbs().end()) return it->second;
+    if (tf::previewKind(a) == tf::PreviewKind::Pdf && !viewedPdfs().count(cacheKey(ctx, a))) return wxImage();  // not cached
     Rendered r = Render(ctx, a, 0);
     wxImage t = r.img.IsOk() ? flatten(fitImage(r.img, box, false), colors().surface) : wxImage();
     if (!a.linked() || t.IsOk()) thumbs()[key] = t;
@@ -440,13 +467,14 @@ std::vector<tf::AttachmentRecord> RecordsFromPaths(AppContext& ctx, tf::Id txnId
             if (err) *err = "Folders cannot be attached: " + p;
             continue;
         }
-        auto bytes = tf::readFileBytes(theme::s8(p));
-        if (!bytes) {
-            if (err) *err = "Could not read " + p;
+        // the size first: a larger file is never read into memory
+        if (auto sz = wxFileName::GetSize(p); sz != wxInvalidSize && sz > wxULongLong(static_cast<unsigned long long>(tf::kMaxEmbedBytes))) {
+            if (err) *err = wxFileName(p).GetFullName() + " is larger than 200 MB; link to it instead (Link...).";
             continue;
         }
-        if (bytes->size() > 200ull * 1024 * 1024) {
-            if (err) *err = wxFileName(p).GetFullName() + " is larger than 200 MB; link to it instead (Link...).";
+        auto bytes = tf::readFileBytes(theme::s8(p), tf::kMaxEmbedBytes);
+        if (!bytes) {
+            if (err) *err = "Could not read " + p;
             continue;
         }
         out.push_back(tf::newEmbedded(txnId, theme::s8(wxFileName(p).GetFullName()), std::move(*bytes), Today(ctx)));
@@ -821,7 +849,9 @@ void Open(wxWindow* parent, AppContext& ctx, const tf::Attachment& a) {
                                                                   : "Only documents and pictures (PDF, images, text, CSV, Office files) are opened from a book.";
             wxString what = theme::u8(a.linked() ? a.link : a.name).Left(300);
             bool folder = !d.folderPath.empty();
-            wxMessageDialog dlg(parent, why + "\n\n" + what, "Open attachment", (folder ? wxYES_NO | wxCANCEL : wxYES_NO) | wxICON_WARNING);
+            // a program file: Cancel is the default, and a saved copy is marked as from the internet
+            const long def = d.reason == tf::RefuseReason::Program ? (folder ? wxCANCEL_DEFAULT : wxNO_DEFAULT) : 0;
+            wxMessageDialog dlg(parent, why + "\n\n" + what, "Open attachment", (folder ? wxYES_NO | wxCANCEL : wxYES_NO) | def | wxICON_WARNING);
             if (folder) dlg.SetYesNoCancelLabels(L"&Save as\x2026", "Show in &folder", "Cancel");
             else dlg.SetYesNoLabels(L"&Save as\x2026", "Cancel");
             int r = dlg.ShowModal();
@@ -932,11 +962,14 @@ void SaveAs(wxWindow* parent, AppContext& ctx, const tf::Attachment& a) {
         wxBell();
         return;
     }
+    // the copy came from a book: Windows checks it as a download (SmartScreen, Protected View)
+    const bool marked = markFromInternet(dlg.GetPath());
     prefs::RememberFolderOf("attach_save_dir", dlg.GetPath());
     std::error_code ec;
     auto written = std::filesystem::file_size(std::filesystem::path(dlg.GetPath().ToStdWstring()), ec);
-    status(ctx, wxString::Format("Saved %s (%s, identical to the attached file).%s", dlg.GetPath(),
-                                 theme::u8(tf::formatSize(ec ? 0 : static_cast<int64_t>(written))), note.empty() ? wxString() : "  " + theme::u8(note)));
+    status(ctx, wxString::Format("Saved %s (%s, identical to the attached file%s).%s", dlg.GetPath(),
+                                 theme::u8(tf::formatSize(ec ? 0 : static_cast<int64_t>(written))),
+                                 marked ? ", marked as from the internet" : "", note.empty() ? wxString() : "  " + theme::u8(note)));
 }
 
 void Remove(AppContext& ctx, const tf::Attachment& a) {
@@ -949,7 +982,12 @@ bool Replace(wxWindow* parent, AppContext& ctx, const tf::Attachment& a) {
     wxFileDialog dlg(parent, "Replace " + theme::u8(a.name) + " with", pickDir(ctx), "", "All files (*.*)|*.*", wxFD_OPEN | wxFD_FILE_MUST_EXIST);
     if (dlg.ShowModal() != wxID_OK) return false;
     rememberPickDir(ctx, dlg.GetPath());
-    auto bytes = tf::readFileBytes(theme::s8(dlg.GetPath()));
+    if (auto sz = wxFileName::GetSize(dlg.GetPath()); sz != wxInvalidSize && sz > wxULongLong(static_cast<unsigned long long>(tf::kMaxEmbedBytes))) {
+        status(ctx, wxFileName(dlg.GetPath()).GetFullName() + " is larger than 200 MB; link to it instead.");
+        wxBell();
+        return false;
+    }
+    auto bytes = tf::readFileBytes(theme::s8(dlg.GetPath()), tf::kMaxEmbedBytes);
     if (!bytes) {
         status(ctx, "Could not read " + dlg.GetPath());
         return false;
@@ -1292,6 +1330,7 @@ private:
         pages_ = 0;
         if (a_ && !(a_->linked() && broken_)) {
             wxBusyCursor busy;
+            viewedPdfs().insert(cacheKey(ctx_, *a_));  // asked for: thumbnails of it may render too
             r_ = Render(ctx_, *a_, page_);
             pages_ = r_.pages;
         }

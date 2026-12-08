@@ -183,6 +183,7 @@ private:
     void UseCsvKindOf(tf::Id account);
     bool ShowCsv(bool direct);
     bool ReviewParsedCsv(const tf::csv::Parsed& parsed);
+    bool ReviewParsedCsvOrThrow(const tf::csv::Parsed& parsed);
     void SwitchCsvAccount(tf::Id account);
     std::optional<tf::csv::Profile> CsvProfileToSave(tf::Id account) const;
     bool LoadInvestments(std::vector<tf::InvStatement> sts);

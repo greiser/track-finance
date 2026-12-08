@@ -10,6 +10,7 @@
 #include <unordered_map>
 
 #include "AccountOps.h"
+#include "CsvImport.h"
 #include "Sha256.h"
 
 namespace tf {
@@ -182,7 +183,8 @@ std::string cleanBankPayee(const std::string& raw) {
     return out.empty() ? trim(raw) : out;
 }
 
-std::vector<OfxStatement> parseOfxText(const std::string& text) {
+std::vector<OfxStatement> parseOfxText(const std::string& raw) {
+    const std::string text = csv::ofxText(raw);  // its character set honoured, controls removed
     std::vector<OfxStatement> out;
     size_t pos = text.find("<OFX>");
     if (pos == std::string::npos) pos = text.find("<ofx>");
