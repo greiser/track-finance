@@ -391,6 +391,14 @@ ModalCard::ModalCard(wxWindow* parent, const wxString& title, const wxString& su
             dc.SetPen(wxPen(c.border));
             dc.DrawLine(0, footerY_, sz.x, footerY_);
         }
+        if (resizable_) {  // resize grip: dots in the bottom-right corner
+            dc.SetPen(*wxTRANSPARENT_PEN);
+            dc.SetBrush(wxBrush(c.textFaint));
+            const int s = FromDIP(4), d = FromDIP(2);
+            for (int i = 0; i < 3; ++i)
+                for (int j = 0; j <= i; ++j)
+                    dc.DrawRectangle(sz.x - FromDIP(6) - (i - j) * s - d, sz.y - FromDIP(6) - j * s - d, d, d);
+        }
         dc.SetFont(theme::fontOf(15, wxFONTWEIGHT_SEMIBOLD));
         dc.SetTextForeground(c.text);
         auto th = dc.GetTextExtent(title_);
@@ -453,8 +461,49 @@ ModalCard::ModalCard(wxWindow* parent, const wxString& title, const wxString& su
 
 ModalCard::~ModalCard() { Dim(false); }
 
+WXLRESULT FormPanel::MSWWindowProc(WXUINT msg, WXWPARAM wParam, WXLPARAM lParam) {
+    if (msg == WM_NCHITTEST && onResizeEdge &&
+        onResizeEdge(wxPoint(static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam)))))
+        return HTTRANSPARENT;  // the card underneath answers with its resize edge
+    return wxPanel::MSWWindowProc(msg, wParam, lParam);
+}
+
+int ModalCard::ResizeHit(const wxPoint& p) const {
+    if (!resizable_) return 0;
+    RECT r;
+    ::GetWindowRect(static_cast<HWND>(const_cast<ModalCard*>(this)->GetHWND()), &r);
+    const int b = FromDIP(6), corner = FromDIP(16);
+    bool left = p.x < r.left + b, right = p.x >= r.right - b, top = p.y < r.top + b, bottom = p.y >= r.bottom - b;
+    // the grip: a larger corner target at the bottom right
+    if (p.x >= r.right - corner && p.y >= r.bottom - corner) return HTBOTTOMRIGHT;
+    if (top && left) return HTTOPLEFT;
+    if (top && right) return HTTOPRIGHT;
+    if (bottom && left) return HTBOTTOMLEFT;
+    if (left) return HTLEFT;
+    if (right) return HTRIGHT;
+    if (top) return HTTOP;
+    if (bottom) return HTBOTTOM;
+    return 0;
+}
+
+void ModalCard::EnableResize(int extraHeight) {
+    resizable_ = true;
+    extraHeight_ = extraHeight;
+    SetWindowStyleFlag(GetWindowStyleFlag() | wxRESIZE_BORDER);
+    if (auto* item = panel_->GetSizer()->GetItem(content_)) item->SetProportion(1);
+    panel_->onResizeEdge = [this](const wxPoint& p) { return ResizeHit(p) != 0; };
+    Bind(wxEVT_SIZE, [this](wxSizeEvent& e) {
+        e.Skip();
+        panel_->Refresh();  // the footer band and the grip follow the new size
+    });
+}
+
 WXLRESULT ModalCard::MSWWindowProc(WXUINT msg, WXWPARAM wParam, WXLPARAM lParam) {
     if (msg == WM_NCCALCSIZE && wParam) return 0;  // client area = whole window
+    if (msg == WM_NCHITTEST && resizable_) {
+        if (int hit = ResizeHit(wxPoint(static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam)))))
+            return hit;
+    }
     if (msg == WM_NCACTIVATE) return wxDialog::MSWWindowProc(msg, wParam, -1);  // no caption repaint
     return wxDialog::MSWWindowProc(msg, wParam, lParam);
 }
@@ -515,6 +564,19 @@ void ModalCard::GrowToFit() {
 
 void ModalCard::Finish() {
     Refit();
+    if (resizable_) {
+        // its minimum is the content's minimum layout; it opens taller by extraHeight_, within the main window
+        wxSize minSz = GetSize();
+        wxSize want(minSz.x, minSz.y + extraHeight_);
+        if (wxWindow* top = GetParent()) {
+            wxSize room = top->GetClientSize() - wxSize(16, 16);
+            want.x = std::max(minSz.x, std::min(want.x, room.x));
+            want.y = std::max(minSz.y, std::min(want.y, room.y));
+        }
+        SetMinSize(minSz);
+        SetSize(want);
+        Layout();
+    }
     wxWindow* top = GetParent();
     if (top) {
         wxRect pr = top->GetScreenRect();

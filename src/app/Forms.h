@@ -33,6 +33,10 @@ public:
     void SetError(wxWindow* field, bool on);
     std::function<void(wxDC&)> paintOver;  // extra painting (header text, separators)
     wxWindow* forcedFocus = nullptr;       // screenshot states: draw this field as focused
+    // A resizable card: true where a screen point is on the card's resize edge, so the panel lets the
+    // card take the mouse there (the panel covers the whole card).
+    std::function<bool(const wxPoint&)> onResizeEdge;
+    WXLRESULT MSWWindowProc(WXUINT msg, WXWPARAM wParam, WXLPARAM lParam) override;
 
 private:
     struct Box {
@@ -124,9 +128,16 @@ public:
     // rounded corners and a shadow) but removes the non-client area, so the card draws it all.
     WXLRESULT MSWWindowProc(WXUINT msg, WXWPARAM wParam, WXLPARAM lParam) override;
     void Cancel() { EndCard(wxID_CANCEL); }
+    // Call before showing: the card's edges and corners resize it (a grip marks the bottom-right corner),
+    // the content's stretchable items grow with it, and it opens at its natural size plus extraHeight,
+    // shrunk if need be to fit inside the main window (never below its minimum layout).
+    void EnableResize(int extraHeight = 0);
 
 private:
     void EndCard(int code);
+    int ResizeHit(const wxPoint& screen) const;  // HT* code for a resize edge, or 0
+    bool resizable_ = false;
+    int extraHeight_ = 0;
     void Dim(bool on);
     wxString title_, subtitle_;
     FormPanel* panel_;

@@ -1754,8 +1754,9 @@ public:
         bar->Add(upd, 0, wxALIGN_CENTER_VERTICAL);
         Content()->Add(bar, 0, wxEXPAND | wxBOTTOM, 10);
         chart_ = new PriceChart(B, ctx_);
-        chart_->SetMinSize(wxSize(-1, 286));
-        Content()->Add(chart_, 0, wxEXPAND | wxBOTTOM, 14);
+        // the chart takes what the card is resized to: 286 high by default, down to 140 in a small window
+        chart_->SetMinSize(wxSize(-1, 140));
+        Content()->Add(chart_, 1, wxEXPAND | wxBOTTOM, 14);
 
         auto* low = new wxBoxSizer(wxHORIZONTAL);
         list_ = new PriceList(B, ctx_);
@@ -1827,6 +1828,7 @@ public:
             else Accept();
         };
         initialFocus = list_;
+        EnableResize(286 - 140);
         Load();
     }
     PriceList* List() { return list_; }
