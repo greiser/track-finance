@@ -906,8 +906,8 @@ one before, so it matches the holdings screen and the card's own holdings / net 
 hand already exists for the quote's date, the row shows that typed price ("your price, kept"), the online price only as
 "online 381.94" under the day change, 0.00 for the holding, and the headline does not count it as updated ("4 of 6
 prices updated, 1 typed price kept"); a security whose price was already current is not counted either. **Enter**
-closes the card (Esc too, Done); **Space** or a double-click opens the selected row (price history, or the quote
-settings for a failed one). The dimmed app behind the card is re-pictured when the update finishes, so the holdings
+closes the card (Esc too, Done); **Space** or a double-click on a failed row opens its quote settings. Price history
+is not offered here (its large card did not fit over this one); it opens from the holdings screen. The dimmed app behind the card is re-pictured when the update finishes, so the holdings
 note and status bar show the finished result, not the progress.
 
 | Sub-task | Steps |

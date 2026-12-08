@@ -670,7 +670,7 @@ public:
         acc->rect = [this](int id) { return wxRect(0, kResHeadH + (id - 1) * kResRowH - scroll_, GetClientSize().x, kResRowH); };
         acc->focusedChild = [this] { return sel_ + 1; };
         acc->description = [](int id) {
-            return id == 0 ? wxString("Up and Down choose a security. Space opens its price history, or its quote settings when it failed. Enter closes the card.")
+            return id == 0 ? wxString("Up and Down choose a security. Space opens the quote settings of one that failed. Enter closes the card.")
                            : wxString();
         };
         acc->action = [this](int id) { if (id > 0 && onActivate) { Select(id - 1); onActivate(id - 1); } };
@@ -998,14 +998,7 @@ public:
         settings_ = new FlatButton(B, L"Quote settings\x2026", ButtonStyle::Ghost);
         settings_->SetAccessibleName("Online quote settings");
         settings_->onClick = [this] { OpenSettings(list_->SecurityAt(list_->Selection())); };
-        history_ = new FlatButton(B, L"Price history\x2026", ButtonStyle::Ghost);
-        history_->SetAccessibleName("Price history of the selected security");
-        history_->onClick = [this] {
-            tf::Id sec = list_->SecurityAt(list_->Selection());
-            if (sec != tf::kNoId) OpenHistory(sec);
-        };
         FooterLeft()->Add(settings_, 0);
-        FooterLeft()->Add(history_, 0, wxLEFT, 4);
         stop_ = new FlatButton(B, "Stop", ButtonStyle::Secondary);
         stop_->SetAccessibleName("Stop the update (what finished is kept)");
         stop_->onClick = [] { Runner::Get().Stop(); };
@@ -1025,7 +1018,8 @@ public:
         FooterRight()->Add(retry_, 0, wxRIGHT, 8);
         FooterRight()->Add(undo_, 0);
         FooterRight()->Add(done_, 0, wxLEFT, 8);
-        // Enter closes the card once the update is done; Space or a double-click opens a row
+        // Enter closes the card once the update is done; Space or a double-click on a failed row opens its
+        // quote settings (price history is on the holdings screen: from here its large card did not fit)
         onAccept = [this] {
             if (!State().running) Accept();
         };
@@ -1086,8 +1080,6 @@ private:
             if (transportError(o.error)) anyTransport = true;
         retry_->Show(!run && anyTransport && !fixed_);
         done_->Show(!run);
-        tf::Id sec = list_->SecurityAt(list_->Selection());
-        history_->SetEnabledLook(sec != tf::kNoId);
         Body()->Layout();
     }
     void Retry() {
@@ -1103,16 +1095,10 @@ private:
         tf::Id sec = list_->SecurityAt(r);
         if (sec == tf::kNoId) return;
         if (list_->FailedAt(r)) OpenSettings(sec);
-        else OpenHistory(sec);
     }
     void OpenSettings(tf::Id sec) {
         if (fixed_) return;
         QuoteSettings(this, ctx_, sec);
-        list_->SetFocus();
-    }
-    void OpenHistory(tf::Id sec) {
-        if (fixed_) return;
-        PriceHistory(this, ctx_, sec);
         list_->SetFocus();
     }
 
@@ -1120,7 +1106,7 @@ private:
     const RunState* fixed_;
     StatusBand* band_;
     ResultsList* list_;
-    FlatButton *settings_, *history_, *stop_, *hide_, *retry_, *undo_, *done_;
+    FlatButton *settings_, *stop_, *hide_, *retry_, *undo_, *done_;
 };
 
 // ---------------------------------------------------------------- price history
