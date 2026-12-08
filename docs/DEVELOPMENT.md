@@ -207,6 +207,13 @@ build\track-finance.exe --db my.tfdb
 and `VCPKG_MANIFEST_INSTALL=OFF`, so vcpkg **never** builds anything during configure. It only
 consumes the prebuilt tree.
 
+### Release package
+
+`python tools\package.py` (after `build.bat` and `test.bat`) writes `out\dist\TrackFinance-<version>\` and
+`out\TrackFinance-<version>.zip`, taking the version from `CMakeLists.txt`. The folder holds the exe and its DLLs, the
+Visual C++ runtime, `tools\release\README.txt`, the user guide as `User Guide\`, and `samples\` (the practice files from
+`data\` and `sample-book.tfdb`, built with `--fixture`).
+
 ### Building in a git worktree (parallel builders)
 
 Worktrees live under `C:\dev\git\tf-wt\<piece>` and **must** reuse the main checkout's prebuilt deps.

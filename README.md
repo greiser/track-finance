@@ -118,6 +118,7 @@ tools\deps.bat      :: once: build the libraries with vcpkg
 tools\build.bat     :: build everything into build\
 tools\test.bat      :: build and run the tests
 build\track-finance.exe
+python tools\package.py   :: release folder and zip in out\
 ```
 
 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) covers the source layout, the accounting model, the command line and the
