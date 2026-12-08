@@ -1,4 +1,4 @@
-// US federal tax line items a category can be mapped to (Quicken's "Tax line item" list):
+// US federal tax line items a category can be mapped to (a "Tax line item" list):
 // the form, the line on it, a short title and a plain-language description of what belongs
 // there. A category maps to at most one line; tax summaries total every mapped category by line,
 // in form order, so the result can be copied straight onto the return.

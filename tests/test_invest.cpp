@@ -218,11 +218,11 @@ TEST_CASE("Reference task: edit one transaction and delete one, everything recal
     // delete: the dividend
     deleteInvTxn(l, r.div);
     auto p = portfolio(l, r.acct);
-    CHECK(p.cash == Money(389505));               // GnuCash: 3,895.05
+    CHECK(p.cash == Money(389505));               // reference: 3,895.05
     CHECK(holding(p, "VTI")->qty == Q(25));
     CHECK(holding(p, "VTI")->value == Money(550000));
     CHECK(holding(p, "AAPL")->value == Money(90000));
-    CHECK(p.total == Money(1029505));             // GnuCash: 10,295.05
+    CHECK(p.total == Money(1029505));             // reference: 10,295.05
     CHECK(l.balance(l.findAccount("Income:Dividends")->id) == Money());
     checkBooksBalance(l);
 }

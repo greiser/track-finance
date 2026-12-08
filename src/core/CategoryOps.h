@@ -1,6 +1,6 @@
 // Category management: income and expense categories are the Income / Expense accounts of the
 // ledger (budget categories are the leaf Expense accounts). These operations sit on top of
-// AccountOps and add what a category list needs (Quicken's Tools > Category List):
+// AccountOps and add what a category list needs (Tools > Category List):
 //   create (with a parent, description and tax flag), rename / edit / move, merge into another
 //   category, hide / unhide, and delete. Deleting or merging never orphans a transaction: every
 //   split of the removed category (and of its subcategories) is reassigned to a replacement
@@ -87,7 +87,7 @@ CategoryUsage categoryUsage(const Ledger& l, Id id);
 // subcategories): visible leaves of the same type outside `from`'s subtree. The parent is
 // included when it has no other subcategories (it becomes a leaf once `from` is gone).
 std::vector<const Account*> replacementChoices(const Ledger& l, Id from);
-// Quicken's rule: a subcategory's transactions go to its parent, when the parent qualifies.
+// Rule: a subcategory's transactions go to its parent, when the parent qualifies.
 Id suggestReplacement(const Ledger& l, Id from);
 // True when deleting `id` must reassign transactions or budget amounts.
 bool deleteNeedsReplacement(const Ledger& l, Id id);

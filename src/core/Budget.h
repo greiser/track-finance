@@ -1,4 +1,4 @@
-// Envelope budgeting math (Actual/YNAB style) on top of Ledger's budget table.
+// Envelope budgeting math on top of Ledger's budget table.
 //
 // The budget is cash based. "Budget cash" is the balance of the on-budget Asset/Liability accounts
 // (Account::onBudget). Only transactions that touch budget cash matter; each one is split into:

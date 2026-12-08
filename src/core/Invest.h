@@ -1,6 +1,6 @@
 // Investments: securities, prices, holdings and investment transactions.
 //
-// Data model (GnuCash style, sound double entry):
+// Data model (sound double entry):
 //   * An investment account (AccountKind::Investment, an Asset) holds CASH: its own splits.
 //   * Each security it holds is a child account of kind Security ("Brokerage:AAPL") whose
 //     splits carry a share `quantity` (1/10000 share units) next to their money `amount`. The

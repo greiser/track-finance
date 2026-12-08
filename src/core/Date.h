@@ -49,7 +49,7 @@ struct Date {
     constexpr auto operator<=>(const Date&) const = default;
 };
 
-// Quicken-style shortcut keys typed in a date box: '+' or '=' next day, '-' or '_' previous day,
+// Shortcut keys typed in a date box: '+' or '=' next day, '-' or '_' previous day,
 // 't' or 'T' today. `text` is the box's text and `partialSelection` says only part of it is
 // selected (the key then replaces that part, as typing). Returns the new date, or nullopt when the
 // key should be typed as a character: +/- only act on a box that already holds a complete date, so

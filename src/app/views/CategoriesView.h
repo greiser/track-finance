@@ -1,4 +1,4 @@
-// Category list (Quicken's Tools > Category List, Ctrl+Shift+C).
+// Category list (Tools > Category List, Ctrl+Shift+C).
 //
 // Header: title, counts and this year's totals. Toolbar: live filter (name, path, description),
 // show (all / expense / income / unused / tax related), "show hidden", expand / collapse all and

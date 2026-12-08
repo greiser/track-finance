@@ -1,6 +1,6 @@
 // Plain data types shared by storage, importers, and UI.
 //
-// Sign convention (GnuCash-style, debit positive):
+// Sign convention (debit positive):
 //   split.amount > 0  => debit  (increases Asset/Expense)
 //   split.amount < 0  => credit (increases Liability/Income/Equity)
 // A transaction is balanced when the sum of its split amounts is zero.

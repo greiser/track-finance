@@ -12,5 +12,7 @@ __pycache__/
 translog.*.log
 *.LCK
 *.LNK
-*.gnucash.*.gnucash
 shots/
+.claude/
+refs/
+error.png

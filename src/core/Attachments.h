@@ -3,7 +3,7 @@
 // Any number of files or links per transaction. A file is EMBEDDED in the book by default: its
 // bytes live in `attachment_blobs`, keyed by SHA-256, so the book stays a single file and an
 // identical file attached twice (or to two transactions) is stored once. A LINK keeps only an
-// external path or URL (GnuCash style); a file link whose target is gone shows as broken.
+// external path or URL; a file link whose target is gone shows as broken.
 //
 //   attachments       one row per attachment: transaction, blob (0 for a link), display name,
 //                     original file name, type label, link target, mime type, size, SHA-256,

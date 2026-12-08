@@ -3,13 +3,13 @@
 // Scope. A paycheck recorded gross (Income:Salary credited, Checking debited with the net, and
 // Expenses:Taxes:* / Expenses:Health:Insurance debited with the withholdings) puts payroll
 // deductions into expense accounts. They are real expenses (they belong on the income statement,
-// and GnuCash's expense chart counts them), but they are not money the household spent from its
+// and a plain expense chart counts them), but they are not money the household spent from its
 // accounts and they are never budgeted. The report therefore classifies every expense split:
 //   * payroll deduction: the split sits in a transaction that also credits an Income account;
 //   * spending: everything else (paid from a bank, card or cash account), net of refunds.
 // SpendScope::OutOfPocket (the default) reports spending only and shows payroll deductions as a
 // separate tie-out line, so  spending + payroll deductions = total expenses  for the period.
-// SpendScope::AllExpenses includes the deductions in every figure (the GnuCash view).
+// SpendScope::AllExpenses includes the deductions in every figure (the plain accounting view).
 //
 // Budget vs actual compares each budgeted leaf category's spending with what was assigned to it in
 // the report months. Parent rows sum their budgeted leaves; spending in leaves without a budget is

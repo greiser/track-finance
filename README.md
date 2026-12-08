@@ -1,8 +1,7 @@
 # Track Finance
 
-A native personal finance tracker (C++20, wxWidgets 3.3, SQLite). The aim is to beat GnuCash 5.17 on
-accounting depth, reports and desktop workflow, and Actual Budget on budgeting and transaction-entry UX,
-in blind side-by-side screenshots.
+A native personal finance tracker (C++20, wxWidgets 3.3, SQLite): double-entry accounting, envelope budgeting,
+reports, investments and a fast keyboard-first desktop workflow.
 
 ## Layout
 
@@ -174,7 +173,7 @@ only talk to the rest of the app through `AppContext` (`ctx_.ledger`, `ctx_.run(
 
 * Double entry. Every transaction has at least two splits that sum to zero. `Ledger::addTransaction`
   throws if they do not.
-* Sign convention (GnuCash style): a positive split amount is a debit. Assets and expenses increase
+* Sign convention: a positive split amount is a debit. Assets and expenses increase
   with debits; liabilities, income and equity increase with credits. Raw balance = sum of splits.
   `displayBalance(type, raw)` flips the sign for liability, income and equity accounts.
   The register and sidebar show card balances raw (negative = owed), as the bank does.
@@ -336,8 +335,7 @@ The path is: OFX statement, then matched against the register, then reconciled t
 | 6 | **Finish reconcile** | 1 |
 
 That is **7 clicks** from anywhere in the app. Ctrl+I saves one, and dropping the file onto the Import
-view instead of steps 1-3 leaves **3 clicks**. GnuCash needs the import assistant (about 8 pages) plus
-the reconcile dialogs, and Actual has no statement-balance reconcile prefill.
+view instead of steps 1-3 leaves **3 clicks**.
 
 ## CSV import: model and interaction count
 
@@ -419,13 +417,13 @@ is saved under the brokerage reading of the header ("inv:..."), apart from any b
 it the next export goes straight to the review. A brokerage mapping without an Action column brings each row's amount
 into the account's cash only, and the screen says so.
 
-| Sub-task (reference task) | Ours | Actual | GnuCash |
-|---|---|---|---|
-| First import of a recognised bank file, from its account | Ctrl+I, pick the file, Ctrl+Enter: **3** | 3 | 64 (no column guessing, 36 for categories) |
-| ... when the account in view is another one | + click the account, pick the right one (or Home, Enter, arrows, Enter): **5** | 3 (imports where it was opened) | 64 |
-| Next file in the same format (new rows) | Ctrl+I, pick, Ctrl+Enter, mapping and account from the profile: **3** | 3 | 12 (profile chosen by hand) |
-| Re-import of the same file | Ctrl+I, pick: **2** (every row "Already in register", nothing to import) | 3 | 12 (re-clears) |
-| A new format that needs mapping | Ctrl+I, pick, one key per column to change, Enter, Ctrl+Enter: **4 + changes** | 3 + 2 per field | 20+ |
+| Sub-task (reference task) | Steps |
+|---|---|
+| First import of a recognised bank file, from its account | Ctrl+I, pick the file, Ctrl+Enter: **3** |
+| ... when the account in view is another one | + click the account, pick the right one (or Home, Enter, arrows, Enter): **5** |
+| Next file in the same format (new rows) | Ctrl+I, pick, Ctrl+Enter, mapping and account from the profile: **3** |
+| Re-import of the same file | Ctrl+I, pick: **2** (every row "Already in register", nothing to import) |
+| A new format that needs mapping | Ctrl+I, pick, one key per column to change, Enter, Ctrl+Enter: **4 + changes** |
 
 ## Reports: model and interaction count
 
@@ -468,15 +466,15 @@ export / print can reuse them:
   command (Ctrl+Z). The options panel shows and hides with its header button or Ctrl+Shift+O (Ctrl+O stays File > Open
   Book).
 
-| Sub-task | Ours | GnuCash 5.17 | Actual |
-|---|---|---|---|
-| Profit & loss for the year to date | sidebar Reports, Income statement: **2 clicks** (or Reports > Income Statement) | 3 | no P&L (custom report: 9) |
-| ... for Jan - Sep 2026 | + type the two dates: **2 clicks + 2 fields** | + Options dialog | - |
-| Transaction report for Dining Out + Groceries by month | Reports, Transaction report, click the category filter, type "din" Enter, "groc" Enter, Group by > Month: **9** (ticking the two boxes instead also needs the list scrolled: both are below the fold) | 18 | 9 |
-| Save it as "Food by month" | Ctrl+S (or Save report...), type the name, Enter: **1 click + 1 field + Enter** | 3-4 | 2 clicks + name |
-| Open it again | Reports home, double-click it (or Reports menu > Food by month): **2** | 2 | 1 (dashboard card) |
-| Rename / delete it, undo | select, F2 + name + Enter / Delete; Ctrl+Z | 2-3, no undo | 2-3, no undo |
-| See the transactions behind a figure | **1 click** on it | not possible | not possible |
+| Sub-task | Steps |
+|---|---|
+| Profit & loss for the year to date | sidebar Reports, Income statement: **2 clicks** (or Reports > Income Statement) |
+| ... for Jan - Sep 2026 | + type the two dates: **2 clicks + 2 fields** |
+| Transaction report for Dining Out + Groceries by month | Reports, Transaction report, click the category filter, type "din" Enter, "groc" Enter, Group by > Month: **9** (ticking the two boxes instead also needs the list scrolled: both are below the fold) |
+| Save it as "Food by month" | Ctrl+S (or Save report...), type the name, Enter: **1 click + 1 field + Enter** |
+| Open it again | Reports home, double-click it (or Reports menu > Food by month): **2** |
+| Rename / delete it, undo | select, F2 + name + Enter / Delete; Ctrl+Z |
+| See the transactions behind a figure | **1 click** on it |
 
 ## Account management: interaction count
 
@@ -485,13 +483,13 @@ Entry points: sidebar **+ Add account**, File > **New Account...** (Ctrl+Shift+N
 Close or Reopen / Delete. F2 edits the selected or shown account; Delete in the Accounts tree deletes. Every operation
 is one undoable command (Edit > Undo).
 
-| Sub-task (reference task) | Ours | Actual | GnuCash |
-|---------------------------|------|--------|---------|
-| Create "Joint Checking", bank, 2,500.00 as of 10/01/2026 | Ctrl+Shift+N (or 1 click), type name, Tab Tab Tab, amount, Tab, date, Enter: **1 key + Enter** | 4 clicks + 1 key | 9 |
-| Rename it (you land in its register) | F2, type, Enter: **0 clicks, 2 keys** | 1 click + 1 key | 5 |
-| Close it (balance must go somewhere) | right-click, Close account..., Enter (target and date prefilled): **2 clicks + 1 key** | 4 clicks + 1 key | 4 (no balance handling) |
-| Delete an account with transactions | right-click, Delete account...: **2 clicks**, blocked with the reason, Close or move-then-delete offered | 3 | 4 (not blocked) |
-| Delete an empty account | right-click, Delete account, Enter: **2 clicks + 1 key** (asks once; Ctrl+Z restores it) | 3 | 2 (no undo) |
+| Sub-task (reference task) | Steps |
+|---------------------------|------|
+| Create "Joint Checking", bank, 2,500.00 as of 10/01/2026 | Ctrl+Shift+N (or 1 click), type name, Tab Tab Tab, amount, Tab, date, Enter: **1 key + Enter** |
+| Rename it (you land in its register) | F2, type, Enter: **0 clicks, 2 keys** |
+| Close it (balance must go somewhere) | right-click, Close account..., Enter (target and date prefilled): **2 clicks + 1 key** |
+| Delete an account with transactions | right-click, Delete account...: **2 clicks**, blocked with the reason, Close or move-then-delete offered |
+| Delete an empty account | right-click, Delete account, Enter: **2 clicks + 1 key** (asks once; Ctrl+Z restores it) |
 
 The new-account form opens with the name focused and "Bank account" selected; the opening balance is entered as the
 user reads it (money held, or amount owed for cards and loans) and posted as a cleared transaction against
@@ -518,31 +516,31 @@ show under their field. Investment accounts are not offered: cash moves in and o
 Transfer in / Transfer out actions. Ctrl+Z removes the transfer from both registers in one step; Cancel or Esc writes
 nothing.
 
-| Sub-task | Ours |
+| Sub-task | Steps |
 |---|---|
 | From the Checking register, pay 500.00 to the credit card | Transfer (or Ctrl+Shift+M), choose Credit Card in To (focused), Tab, 500, Enter |
 | From the card's register, pay its whole balance | Pay card, Enter: **1 click + 1 key** |
 
 ## Category management: interaction count
 
-Entry points: sidebar **Categories**, Tools > **Category List** (Ctrl+Shift+C, as in Quicken), View > Categories (Ctrl+6),
+Entry points: sidebar **Categories**, Tools > **Category List** (Ctrl+Shift+C), View > Categories (Ctrl+6),
 Tools > **New Category...** (Ctrl+Shift+G, from anywhere), the Budget's **+ Add category** link, the "+" on a budget group
 row, right-click on budget rows, and the register's category field (create on the fly). In the list: Insert = new,
 Shift+Insert = new subcategory of the selection, F2/Enter = edit or rename, Ctrl+M = merge, Ctrl+H or Space = hide/show,
 Delete = delete, type-ahead jumps to a category, the menu key opens the context menu. The side panel repeats every action
 as a button. Every operation is one undoable command (Edit > Undo).
 
-| Sub-task (reference task, from the main window) | Ours | Quicken | Actual |
-|---|---|---|---|
-| Open the category list | Ctrl+Shift+C: **1** | 2 | 0 (it is the budget) |
-| Expense category "Pets" | Insert, type, Enter: **2 keys** | 6 | 1 click + 1 key |
-| Subcategory "Vet" of Pets (Pets is selected after creating it) | Shift+Insert, type, Enter: **2 keys** | 9 | 1 click + 1 key (group/category only) |
-| Income category "Side Gig" | Insert, type, Tab, I, Enter: **4 keys** | 6 | 1 click + 1 key (after scrolling) |
-| New category while entering a transaction ("Gym Membership") | type it, Enter (the first suggestion is "New expense category"): **1 key**, the row keeps everything typed | 5 | not supported |
-| Rename Pets to Pet Care | F2, type, Enter: **2 keys** | 6 | 2 clicks + 2 keys |
-| Delete a category with transactions | Delete, type part of the replacement, Enter: **2 keys** (the replacement is mandatory; splits and budget amounts move) | 7 | 3 clicks + 1 key |
-| Merge two categories | Ctrl+M, type part of the target, Enter: **2 keys** | 7 | no merge (delete with transfer) |
-| Hide a category | Ctrl+H (or Space, or the Hide checkbox): **1 key** | 4 | 2 clicks |
+| Sub-task (reference task, from the main window) | Steps |
+|---|---|
+| Open the category list | Ctrl+Shift+C: **1** |
+| Expense category "Pets" | Insert, type, Enter: **2 keys** |
+| Subcategory "Vet" of Pets (Pets is selected after creating it) | Shift+Insert, type, Enter: **2 keys** |
+| Income category "Side Gig" | Insert, type, Tab, I, Enter: **4 keys** |
+| New category while entering a transaction ("Gym Membership") | type it, Enter (the first suggestion is "New expense category"): **1 key**, the row keeps everything typed |
+| Rename Pets to Pet Care | F2, type, Enter: **2 keys** |
+| Delete a category with transactions | Delete, type part of the replacement, Enter: **2 keys** (the replacement is mandatory; splits and budget amounts move) |
+| Merge two categories | Ctrl+M, type part of the target, Enter: **2 keys** |
+| Hide a category | Ctrl+H (or Space, or the Hide checkbox): **1 key** |
 
 Deleting an empty category asks once (Enter deletes, Esc keeps it; Ctrl+Z restores it). Deleting a parent deletes its subcategories and
 moves all their transactions to the replacement; a subcategory's parent is preselected when it would become a leaf.
@@ -589,17 +587,17 @@ Delete, Insert. The form's action tabs switch with Left/Right. Typing an unknown
 transaction (name and type filled from a built-in ticker list). Selling more than is held is refused; a transaction that
 leaves cash negative says so and the button reads "Buy anyway". Every save is one undoable command (Ctrl+Z).
 
-| Sub-task (reference task, keyboard, from the Brokerage holdings) | Ours | Empower | GnuCash |
-|---|---|---|---|
-| Create "Brokerage" with 10,000.00 cash | Ctrl+Shift+N, name, Tab, Right Right (Investment), Tab Tab, 10000, Tab, date, Enter: **1 click-equivalent + Enter** | 4 clicks | 8 |
-| Add AAPL and buy 10 at 150.00 + 4.95 on 10/01 | Ctrl+B, AAPL, Tab x3 (name and type prefilled), 10, Tab, 150, Tab, 4.95, Tab, date, Enter: **1 key + Enter** | 3 (no buy: holding only, no price, date or cash) | 16 + 18 |
-| AAPL price 175.00 on 10/05 | Ctrl+Shift+P, 175 in AAPL's field, date, Enter: **1 key + Enter** | not possible for a public ticker | 7 |
-| 30.00 dividend from VTI | Ctrl+Shift+D, VTI, Tab, 30, Enter: **1 key + Enter** | not supported | 21 |
-| Sell 5 AAPL at 180.00 (gain computed) | Ctrl+Shift+B, AAPL, Tab, 5, Tab, 180, Enter: **1 key + Enter**; basis 752.48 and gain 147.52 shown before saving | not supported | 25 (gain typed by hand) |
-| Edit the VTI purchase to 25 shares | select it, Enter, change shares, Enter: **2** | 2 (shares only) | 6 |
-| Delete the dividend | select it, Delete: **2** (Ctrl+Z restores it) | 2 | 3 (no undo) |
+| Sub-task (reference task, keyboard, from the Brokerage holdings) | Steps |
+|---|---|
+| Create "Brokerage" with 10,000.00 cash | Ctrl+Shift+N, name, Tab, Right Right (Investment), Tab Tab, 10000, Tab, date, Enter: **1 click-equivalent + Enter** |
+| Add AAPL and buy 10 at 150.00 + 4.95 on 10/01 | Ctrl+B, AAPL, Tab x3 (name and type prefilled), 10, Tab, 150, Tab, 4.95, Tab, date, Enter: **1 key + Enter** |
+| AAPL price 175.00 on 10/05 | Ctrl+Shift+P, 175 in AAPL's field, date, Enter: **1 key + Enter** |
+| 30.00 dividend from VTI | Ctrl+Shift+D, VTI, Tab, 30, Enter: **1 key + Enter** |
+| Sell 5 AAPL at 180.00 (gain computed) | Ctrl+Shift+B, AAPL, Tab, 5, Tab, 180, Enter: **1 key + Enter**; basis 752.48 and gain 147.52 shown before saving |
+| Edit the VTI purchase to 25 shares | select it, Enter, change shares, Enter: **2** |
+| Delete the dividend | select it, Delete: **2** (Ctrl+Z restores it) |
 
-Result (as GnuCash's): cash 3,895.05, AAPL 5 shares (basis 752.47, value 900.00), VTI 25 shares (5,500.00), realized
+Result: cash 3,895.05, AAPL 5 shares (basis 752.47, value 900.00), VTI 25 shares (5,500.00), realized
 gain 147.52, account total 10,295.05.
 
 ## Multiple named budgets: model and interaction count
@@ -634,15 +632,15 @@ every amount copied unchanged, active and default.
 
 Every change to the set of budgets is one undoable command. Switching and comparing are view state (not undoable).
 
-| Sub-task (from the Budget view) | Ours | Quicken | GnuCash |
-|---|---|---|---|
-| Create a budget copied from the open one | Ctrl+Alt+B, type the name, Enter: **3** | 7 (6 keeping "My Budget 2") | 7 |
-| Create a budget from the last 3 months' spending | Ctrl+Alt+B, name, Alt+A, Enter: **4** | 7 (categories only, no amounts per category) | 7 + 6 estimate (parent rows only) |
-| Switch budget | Ctrl+Alt+2: **1** (or click the switcher, click the budget: 2) | 2 (4 from elsewhere) | 5 (1 if its tab is open) |
-| Rename | click the switcher, Rename, type, Enter: **4** | 7-9 | 4 (Options dialog) |
-| Duplicate | click the switcher, Duplicate: **2** | 7 | 3 + rename |
-| Delete (undoable) | click the switcher, Delete: **2** (Ctrl+Z restores) | 7 | 3 (no undo) |
-| Compare two budgets | click the switcher, Compare With, the budget: **3** | not possible (one budget at a time) | not possible |
+| Sub-task (from the Budget view) | Steps |
+|---|---|
+| Create a budget copied from the open one | Ctrl+Alt+B, type the name, Enter: **3** |
+| Create a budget from the last 3 months' spending | Ctrl+Alt+B, name, Alt+A, Enter: **4** |
+| Switch budget | Ctrl+Alt+2: **1** (or click the switcher, click the budget: 2) |
+| Rename | click the switcher, Rename, type, Enter: **4** |
+| Duplicate | click the switcher, Duplicate: **2** |
+| Delete (undoable) | click the switcher, Delete: **2** (Ctrl+Z restores) |
+| Compare two budgets | click the switcher, Compare With, the budget: **3** |
 
 ## Find across all accounts: model and interaction count
 
@@ -668,12 +666,12 @@ the sidebar, or the Find menu); changing an open saved search marks it "edited" 
 the book (`saved_searches`; older books gain the table when opened). The engine keeps an in-memory index per ledger
 revision: 10,000 transactions build in well under a second and filter in milliseconds.
 
-| Sub-task (reference task) | Ours | Actual | GnuCash |
-|---|---|---|---|
-| Payee or memo contains "insurance", amount 10-200, 2026 to date, all accounts | Ctrl+Shift+F, type, Tab + Right Right Space (Category off), Tab B (Between; the letter moves on to the first amount), 10, Tab 200, Tab Tab Y (year to date): **7** | about 21 (no between: 4 conditions) | 23 (5 rows) |
-| Save it as "Insurance 2026" | Ctrl+Shift+S, name, Enter: **2** | 2 | not possible |
-| Reopen the saved search | one click in the sidebar: **1** | 4 | - |
-| Refine the results (on or after 07/01) | Refine, click From, type the date: **3** | 4 (add a condition) | 7 (criteria not shown) |
+| Sub-task (reference task) | Steps |
+|---|---|
+| Payee or memo contains "insurance", amount 10-200, 2026 to date, all accounts | Ctrl+Shift+F, type, Tab + Right Right Space (Category off), Tab B (Between; the letter moves on to the first amount), 10, Tab 200, Tab Tab Y (year to date): **7** |
+| Save it as "Insurance 2026" | Ctrl+Shift+S, name, Enter: **2** |
+| Reopen the saved search | one click in the sidebar: **1** |
+| Refine the results (on or after 07/01) | Refine, click From, type the date: **3** |
 
 ## Scheduled & recurring transactions: model and interaction count
 
@@ -724,15 +722,15 @@ Schedules live in the book (`schedules`, `schedule_splits`, `schedule_occ`); old
 nothing else changes. Accounts and categories used by a schedule follow merges and moves, cannot be deleted while a
 schedule uses them (a category asks for a replacement), and deleting a schedule keeps the transactions it entered.
 
-| Sub-task (reference task, new book) | Ours | Actual | GnuCash | Quicken |
-|---|---|---|---|---|
-| Rent 1,500.00 monthly on the 1st from 09/01, entered automatically | Ctrl+7, Insert, payee, amount, category (new "Rent" created), start date (the day follows it), Enter automatically, Enter: **8** | 11 clicks + 5 fields | 3 + 14 | 14 |
-| Paycheck 2,000.00 twice a month, 15th and last day | Insert, payee "Paycheck" (Deposit is inferred), amount, category, Twice a month, start date (15th and last day follow it), Enter: **7** | 13 clicks + 5 fields | 16 | 10 + frequency |
-| Car loan 20,000.00 at 6%, 60 payments | Loan..., amount, rate, first date, Enter (term 60, Checking, the loan account and "Loan Interest" prefilled): **5** | not supported | 20 (32 creating accounts) | wizard |
-| Enter everything that is due | the panel opens with the day's first opening: **Enter all = 1** (later: Ctrl+Shift+R, Enter all = 2) | 2 per item | 1 (+3 from the menu) | 3 per item |
-| Skip one / change an amount while entering | **1** / type it, Enter: **2** | 2 / - | 3 / - | 3 / 5 |
-| Make a register transaction recurring | right-click, Make recurring..., Enter: **3** | - | Schedule button + dialog | - |
-| Delete a schedule (and undo it) | Delete: **1** (Ctrl+Z restores it) | - | - | 4 |
+| Sub-task (reference task, new book) | Steps |
+|---|---|
+| Rent 1,500.00 monthly on the 1st from 09/01, entered automatically | Ctrl+7, Insert, payee, amount, category (new "Rent" created), start date (the day follows it), Enter automatically, Enter: **8** |
+| Paycheck 2,000.00 twice a month, 15th and last day | Insert, payee "Paycheck" (Deposit is inferred), amount, category, Twice a month, start date (15th and last day follow it), Enter: **7** |
+| Car loan 20,000.00 at 6%, 60 payments | Loan..., amount, rate, first date, Enter (term 60, Checking, the loan account and "Loan Interest" prefilled): **5** |
+| Enter everything that is due | the panel opens with the day's first opening: **Enter all = 1** (later: Ctrl+Shift+R, Enter all = 2) |
+| Skip one / change an amount while entering | **1** / type it, Enter: **2** |
+| Make a register transaction recurring | right-click, Make recurring..., Enter: **3** |
+| Delete a schedule (and undo it) | Delete: **1** (Ctrl+Z restores it) |
 
 ## Export, print & checks: model and interaction count
 
@@ -762,7 +760,7 @@ draws the same pages as the PDF writer (vector text, not a picture); "System pri
 ranges; Save as PDF writes the PDF directly. File > Page Setup... is the system dialog (paper size, orientation,
 margins). The options are remembered in the book.
 
-**Checks.** Type `Print` as a payment's number (Quicken's convention). The register then shows **Print checks (n)**;
+**Checks.** Type `Print` as a payment's number (the usual QIF convention). The register then shows **Print checks (n)**;
 File > Print Checks... (Ctrl+K) opens the card: the checks to print (tick or untick), the first check number
 (one more than the account's highest, 1001 for the first; Num's "+" in the entry row uses the same rule), standard (3 to a Letter sheet) or voucher (1 per page with two stubs listing
 the splits), checks left on a used first sheet (3 / 2 / 1), printer, the payee's address (saved for next time), and
@@ -771,17 +769,17 @@ sheet as it will print. After printing (or saving a PDF) one question: did they 
 checks get their numbers as one undoable step (Ctrl+Z puts `Print` back); or type the first misprinted number and it
 and the ones after stay queued for reprinting.
 
-| Sub-task | Ours | GnuCash 5.17 | Quicken |
-|---|---|---|---|
-| Export the open report to CSV | Ctrl+E (or Export), Enter: **2** | 5 (HTML only) | 5 (Excel) |
-| ... to PDF | Ctrl+Alt+P, Enter: **2** (or Export, PDF tile, Enter: 3) | 2 (no options) | 4 |
-| Export a register to CSV | Ctrl+E, Enter: **2** | 19 (10 at best) | 5 (copy) |
-| Whole book to QIF | Ctrl+E, QIF tile, Enter: **3** (or File > Export Book to QIF, Enter: **3**) | not available | 7 |
-| Print a report to a PDF printer | Ctrl+P, Print, file name, Save: **4** (printer remembered) | 4 (no preview) | 10 |
-| Preview and turn pages | Ctrl+P, Page Down: **2** | not available | 2 |
-| Print the queued checks | Print checks (or Ctrl+K), Print, Enter on "printed correctly": **3** | 13 (one check) | 5 |
-| ... to PDF starting at 2001 | Ctrl+K, type 2001, Save as PDF, name, Save, Enter: **6** | - | - |
-| Align checks | type across / down, Print alignment page: **3** (saved) | 5 (no test page) | 11 |
+| Sub-task | Steps |
+|---|---|
+| Export the open report to CSV | Ctrl+E (or Export), Enter: **2** |
+| ... to PDF | Ctrl+Alt+P, Enter: **2** (or Export, PDF tile, Enter: 3) |
+| Export a register to CSV | Ctrl+E, Enter: **2** |
+| Whole book to QIF | Ctrl+E, QIF tile, Enter: **3** (or File > Export Book to QIF, Enter: **3**) |
+| Print a report to a PDF printer | Ctrl+P, Print, file name, Save: **4** (printer remembered) |
+| Preview and turn pages | Ctrl+P, Page Down: **2** |
+| Print the queued checks | Print checks (or Ctrl+K), Print, Enter on "printed correctly": **3** |
+| ... to PDF starting at 2001 | Ctrl+K, type 2001, Save as PDF, name, Save, Enter: **6** |
+| Align checks | type across / down, Print alignment page: **3** (saved) |
 
 ## Receipts & document attachments: model and interaction count
 
@@ -789,7 +787,7 @@ A transaction holds any number of attachments: receipts, invoices, statements, w
 else (the type label is guessed from the file name and can be changed). By default a file is **embedded**: its bytes go
 into the book (`attachment_blobs`, keyed by SHA-256, so the book stays one file to back up and an identical file
 attached twice is stored once); the row in `attachments` keeps the transaction, shown name, original file name, type,
-mime type, size, hash, date added and position. A **link** keeps only a file path or a web address (GnuCash style);
+mime type, size, hash, date added and position. A **link** keeps only a file path or a web address;
 a file link whose target was moved or renamed shows as broken (a red mark in the register and the list), and links are
 re-checked whenever the app is re-activated. Older books gain both tables when opened; nothing else changes.
 
@@ -833,17 +831,17 @@ attachment with its date, payee, account, amount, type and size, the bytes the b
 search and type filter; "Transactions without a receipt" opens Find with that criterion. Find has **Attached** /
 **Not attached** chips. Import and export are unchanged (QIF / CSV carry no attachments).
 
-| Sub-task (from the main window) | Ours | Quicken | GnuCash 5.17 |
-|---|---|---|---|
-| Attach a receipt file to a transaction | open the account, click the row's paperclip (the chooser opens), pick, Open: **4** (drag the file onto the row: **2**) | 8 | 7 |
-| Attach an image from the clipboard | open the account, select the row, Ctrl+Shift+V: **3** | 6 | not possible |
-| Link a web address | open the account, right-click the row, Link..., type it, Enter: **5** | - | 6 |
-| See which transactions have documents | **0** (the paperclip column is always there, with a count) | 4 (column off by default) | 2 (double-line mode) |
-| View a receipt | open the account, hover its paperclip: **1** (preview) / click it: **2** (viewer) | 3 | 1 (external app only, after the 2 above) |
-| Open it in its app | + Enter: **3** | 4 | 1 |
-| Save a copy | open the account, paperclip, Ctrl+S, Save: **4** | 8 | not possible |
-| Remove one (undoable) | open the account, paperclip, Delete: **3** | 6 (no undo) | 7 (no undo) |
-| List every document | Ctrl+8: **1** (or Tools > Attachments: 2) | not available | 3 |
+| Sub-task (from the main window) | Steps |
+|---|---|
+| Attach a receipt file to a transaction | open the account, click the row's paperclip (the chooser opens), pick, Open: **4** (drag the file onto the row: **2**) |
+| Attach an image from the clipboard | open the account, select the row, Ctrl+Shift+V: **3** |
+| Link a web address | open the account, right-click the row, Link..., type it, Enter: **5** |
+| See which transactions have documents | **0** (the paperclip column is always there, with a count) |
+| View a receipt | open the account, hover its paperclip: **1** (preview) / click it: **2** (viewer) |
+| Open it in its app | + Enter: **3** |
+| Save a copy | open the account, paperclip, Ctrl+S, Save: **4** |
+| Remove one (undoable) | open the account, paperclip, Delete: **3** |
+| List every document | Ctrl+8: **1** (or Tools > Attachments: 2) |
 
 ## Online price quotes: model and interaction count
 
@@ -900,15 +898,15 @@ closes the card (Esc too, Done); **Space** or a double-click opens the selected 
 settings for a failed one). The dimmed app behind the card is re-pictured when the update finishes, so the holdings
 note and status bar show the finished result, not the progress.
 
-| Sub-task | Ours | Quicken | GnuCash 5.17 |
-|---|---|---|---|
-| Update every quote | **F9** from anywhere, or the holdings' Update online button: **1** (+ Enter to close) | 3 (+1 to close the summary) | 3, and nothing happens without Finance::Quote + Perl |
-| See which failed and why | **0**: in the result list, with what to do | +1 (See a report; reasons are generic) | no feedback |
-| Fix or exclude a failing security | Space on its row (the card starts on it) opens the settings at it, then **3** to turn it off (Shift+Tab, Space, Enter) | 5 | impossible (controls disabled) |
-| A year of daily history | **0** for a new security (with every update); 2 for an existing one (H, Fill a year of history) | 6 | not available |
-| Price history chart | **1** (Enter on the holding, or Ctrl+Shift+H) | 5 | 4, a list with no chart |
-| When were prices updated | **0** (holdings note, the card, each security's last result) | 2 | not shown |
-| Quote source settings | **2** (Investments, Online Quote Settings), all securities on one card | 5 (Tools, One Step Update, Settings, ...) | 5 per security |
+| Sub-task | Steps |
+|---|---|
+| Update every quote | **F9** from anywhere, or the holdings' Update online button: **1** (+ Enter to close) |
+| See which failed and why | **0**: in the result list, with what to do |
+| Fix or exclude a failing security | Space on its row (the card starts on it) opens the settings at it, then **3** to turn it off (Shift+Tab, Space, Enter) |
+| A year of daily history | **0** for a new security (with every update); 2 for an existing one (H, Fill a year of history) |
+| Price history chart | **1** (Enter on the holding, or Ctrl+Shift+H) |
+| When were prices updated | **0** (holdings note, the card, each security's last result) |
+| Quote source settings | **2** (Investments, Online Quote Settings), all securities on one card |
 
 Real check (October 9, 2026, after the close): VTI 381.94, MSFT 535.07, NVDA 229.28, BND 70.22, VXUS 84.82, AAPL 336.64
 stored as Yahoo's `regularMarketPrice` for 10/09, 8 daily closes back-filled for each fixture security (09/30 - 10/09) and
@@ -1035,7 +1033,7 @@ untrusted.
 * Investments: fixed-point shares and prices (128-bit rounding), securities (offline names, validation, rename follows the
   holding account), the reference task (buys with commission, manual price, dividend, FIFO sale: cash 5,025.05, AAPL
   basis 752.47, realized 147.52 posted to Income:Capital Gains, market value and unrealized gain, balance sheet identity),
-  edit and delete with recalculation (GnuCash's end state 10,295.05), FIFO across lots with commissions on both sides,
+  edit and delete with recalculation (end state 10,295.05), FIFO across lots with commissions on both sides,
   a specific lot, overselling refused (also when an edit or delete would break a later sale), re-derived gains after an
   earlier purchase changes, split / reinvest / interest / fee / transfers / add and remove shares, the negative-cash
   warning, price history, undo/redo through snapshot commands, the investment register, migration of a pre-investment

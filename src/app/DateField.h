@@ -1,6 +1,6 @@
 // Date entry for every date box in the app. Typing stays primary: the box is still the plain
 // wxTextCtrl the form created (same tab order, same parsing with tf::Date::parse), and this adds
-//   * Quicken keys in the box: + / = next day, - / _ previous day (only while the box holds a
+//   * Date keys in the box: + / = next day, - / _ previous day (only while the box holds a
 //     complete date, so '-' typed as a separator still types), T today, PgUp / PgDn a month;
 //   * a calendar button inside the box's right edge (mouse only, not a tab stop);
 //   * a popup month calendar under the box, opened by the button, Alt+Down or F4. While it is
